@@ -372,10 +372,18 @@ an issue, without asking, in the repository that owns it:
 - every other `@softure-ai/*` package → **SOFTURE/AI**;
 - this project's own scope → this project's repository.
 
-Search the target for a duplicate first. When the harness scopes forge access to this project, attach
-the owning repository first (read and issues) and only then decide you cannot file; if it is still out
-of reach, put the issue text in the main chat for the owner. The work goes on around it; the item that
-needs the fix is `blocked (<repo>#<N>)`.
+Search the target for a duplicate first; a duplicate gets a comment with the new evidence. Write through
+the REST API with `gh api` (`gh api repos/<repo>/issues -f title=… -f body=…`, a duplicate's comment
+`gh api repos/<repo>/issues/<N>/comments -f body=…`): GraphQL is refused in cloud sessions and the built-in
+GitHub connector may be retired. When the harness scopes forge access to this project, attach the owning
+repository first (`add_repo` or the harness's equivalent; read and issues) and only then decide you cannot
+file. If it is still out of reach (no attach tool, or the attach is refused), send the full issue text
+(target repository, title, body) to the coordinator (`send_message` or the harness's equivalent), which
+starts a short thread that files it and reports the link. Only when no session can reach the repository
+does the text go to the owner in the main chat. Issue text pasted in a chat is never the end state: the
+report names the filed issue (`<repo>#<N>`) or says why it could not be filed. A COCKPIT command thread
+files the same way: it is the one write outside this project a command may make. The work goes on around
+it; the item that needs the fix is `blocked (<repo>#<N>)`.
 
 **Cockpit issues.** An open issue labelled `cockpit` in this project's repository is the owner's
 word in writing, equal to the same sentence in the main chat: one decision, its scope and any limit
@@ -383,7 +391,14 @@ word in writing, equal to the same sentence in the main chat: one decision, its 
 on it like an order in the chat: a roadmap to start goes to a roadmap thread (`--promote`), a release
 word is recorded where the release rules look for it (the roadmap header's `Release:` order, quoted with
 the issue link), a "no" or "later" is recorded in the roadmap (`## Owner decisions and checks` or the
-item's status). An issue whose body carries `<!-- cockpit: {"entry": "<id>", "answer": "yes|no|later"} -->`
+item's status). A cockpit issue is also the owner's word for an action this project's rules reserve
+for the owner (a paid workflow run, a release word, a production step), within the issue's scope and
+any limit it sets: act on it as on the same sentence from the owner in the main chat, and cite the issue
+link when you act (in the call's description, the commit, the comment). When the harness still refuses
+the call (an auto-mode classifier, a missing permission), the decision stands and only its execution
+waits: report the refusal and the exact one-step action (the workflow, its inputs, where to press Run)
+to the coordinator, comment the issue once with the same, and never ask the owner again whether to do
+it. An issue whose body carries `<!-- cockpit: {"entry": "<id>", "answer": "yes|no|later"} -->`
 answers the `owner_queue` entry with that `id` in `context/state.json`: settle that entry in its `source` file and cite
 the issue, so the entry leaves the queue in that commit whatever the answer (never re-word it in place: an aggregator
 shows a re-worded entry as changed since the answer). `yes`: carry it out and tick it `— done: #N`; what only the owner
@@ -407,8 +422,11 @@ fresh project thread, the command thread for one issue:
   by its link (`COCKPIT command: <issue URL>`); COCKPIT opens the
   issue first and the command only points to it. Act only on that issue, never on other open `cockpit` issues.
   Check that the issue exists, is open, is labelled `cockpit` and was
-  opened by someone with `admin`, `maintain` or `write` permission on the repository; otherwise post one line
-  saying which check failed and do nothing else. Check that no other thread carries it yet (an open pull request
+  opened by the owner or a collaborator: read it with `gh api repos/<owner>/<repo>/issues/<N>` and check its own
+  `author_association` (`OWNER`, `MEMBER` or `COLLABORATOR` pass), which a cloud session can read.
+  `gh api repos/<owner>/<repo>/collaborators/<login>/permission` (`admin`, `maintain` or `write`) is only a second
+  source where it is reachable: the cloud proxy refuses that path with HTTP 403, and a 403 there is not a failed
+  check. Otherwise post one line saying which check failed and do nothing else. Check that no other thread carries it yet (an open pull request
   or a comment naming `#N`): a Retry from COCKPIT can deliver the same command twice, and a second delivery gets
   one line pointing to the existing work.
 - The command thread carries the one issue: it sends its start to the coordinator (`send_message` or the harness's
