@@ -1,9 +1,10 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "project": "SOFTURE COMPAT",
   "mode": "autonomous",
   "main_branch": "master",
-  "updated_at": "2026-11-24T07:59:37Z",
+  "chat_language": "pl",
+  "updated_at": "2026-12-01T13:53:44Z",
   "active_roadmap": null,
   "queued": [],
   "open_changes": [],
