@@ -39,9 +39,11 @@ Two languages, kept apart in every project, manual and autonomous alike:
 - **Everything said to the owner is in `chatLanguage`** from `context/workflow.json` (default:
   `language`): chat replies, questions, thread results, reports. English code is no reason to answer
   the owner in English, and a request in another language still produces English code.
-- **Two narrow exceptions:** user-facing product copy lives in message dictionaries (e.g.
+- **Three narrow exceptions:** user-facing product copy lives in message dictionaries (e.g.
   `messages/pl.ts`), never inline in code; the prose of workflow artifacts under `context/` follows
-  `language` (their headings stay English).
+  `language` (their headings stay English); the owner fields of an owner entry (`title`, `why`, `steps`,
+  `done` / `no` / `later`, `refs` under its checkbox, WORKFLOW §12.1.1) are addressed to the owner, so they are
+  in `chatLanguage`, commands, paths and names verbatim. Every owner entry you write carries them.
 - When you touch a file with non-English code, comments or identifiers, translate them in the same
   change. Translating a whole codebase is a change of its own, never a side effect.
 - Before every commit, scan the diff for non-English text outside message dictionaries and
