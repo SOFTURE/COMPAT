@@ -134,7 +134,9 @@ genuinely the owner's: a paid provider call that needs the owner's yes, a secret
 connector only the owner has, a release or production deploy (Releases), and a taste judgement the
 owner reserved for themselves in `change.md` or the PRD. Each becomes a tracked item with the exact
 step and its reason (an `Owner step:` handoff line that `wt-roadmap.py done` writes to the roadmap,
-or an issue), never a free-floating checkbox list. After an owner-approved deploy the run performs
+or an issue), never a free-floating checkbox list. A post-deploy check the run can do (a probe, a free
+draft, a render check) is a run check of the item, never a `## Before the next release` entry, and the
+release word is never written by hand (WORKFLOW §12.1). After an owner-approved deploy the run performs
 the checks it can reach (pipeline run, health endpoint, logs) and closes the item; only a check the
 container truly cannot reach becomes a tracked item naming why. A report never lists manual checks as
 the owner's to-do.

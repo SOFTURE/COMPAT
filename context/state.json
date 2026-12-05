@@ -1,14 +1,15 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "project": "SOFTURE COMPAT",
   "mode": "autonomous",
   "main_branch": "master",
   "chat_language": "pl",
-  "updated_at": "2026-12-01T13:53:44Z",
+  "updated_at": "2026-12-05T02:04:28Z",
   "active_roadmap": null,
   "queued": [],
   "open_changes": [],
   "owner_queue": [],
+  "owner_queue_pending": [],
   "last_release": {
     "version": "v0.14.0",
     "date": "2026-10-08",
