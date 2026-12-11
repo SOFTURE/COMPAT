@@ -17,6 +17,12 @@ and skill or agent instructions. This holds even when the conversation with the 
 - Before every commit, check the diff for Polish (Polish diacritics and Polish words). Treat any hit
   as a failing gate.
 
+## Accepted trade-offs
+
+- A few modules run to 700-850 lines (`sql-migrations/rules.ts`, `seed/seed-statements.ts`,
+  `message-contracts/parse-contracts.ts`, `commands/init.ts`, `client-usage/find-sent-literals.ts`). Each is one
+  cohesive scanner or rule table with its own tests; they stay whole until a change has its own reason to split one.
+
 ## Commits
 
 Commits, pushes and merges follow the operating mode in `context/workflow.json` (`autonomous`): see

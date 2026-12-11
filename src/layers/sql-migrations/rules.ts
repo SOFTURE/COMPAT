@@ -96,7 +96,7 @@ export type SequenceReset = {
 /** The next value the sequence gives after the reset. */
 export type SequenceNext = { kind: "after-max" } | { kind: "value"; value: number } | { kind: "unknown" };
 
-export type MatchContext = {
+type MatchContext = {
   /** Keys (`SqlName.key`) of tables under `SET IDENTITY_INSERT ... ON` earlier in the same migration. */
   identityInsertTables: ReadonlySet<string>;
 };

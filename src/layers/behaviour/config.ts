@@ -9,12 +9,12 @@ export const BEHAVIOUR_FINDING_IDS = ["base-test-failed"] as const;
 /** Stands for the free port of the stack run in `run` and `ready`. */
 export const PORT_PLACEHOLDER = "{port}";
 
-export const DEFAULT_START_TIMEOUT_SECONDS = 1800;
-export const DEFAULT_TEST_TIMEOUT_SECONDS = 3600;
-export const DEFAULT_STOP_TIMEOUT_SECONDS = 600;
-export const DEFAULT_COLLECT_TIMEOUT_SECONDS = 300;
-export const DEFAULT_VERIFY_RUN_TIMEOUT_SECONDS = 120;
-export const DEFAULT_VERIFY_URL_TIMEOUT_SECONDS = 30;
+const DEFAULT_START_TIMEOUT_SECONDS = 1800;
+const DEFAULT_TEST_TIMEOUT_SECONDS = 3600;
+const DEFAULT_STOP_TIMEOUT_SECONDS = 600;
+const DEFAULT_COLLECT_TIMEOUT_SECONDS = 300;
+const DEFAULT_VERIFY_RUN_TIMEOUT_SECONDS = 120;
+const DEFAULT_VERIFY_URL_TIMEOUT_SECONDS = 30;
 /** Stand for the resolved commit and the ref of the side whose stack `verify` probes. */
 export const COMMIT_PLACEHOLDER = "{commit}";
 export const REF_PLACEHOLDER = "{ref}";
@@ -41,7 +41,7 @@ const portUrl = z
 
 const globs = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]);
 
-export const startCommandSchema = z
+const startCommandSchema = z
   .strictObject({
     side: side.default("revision"),
     run: z.string().min(1),
@@ -56,9 +56,7 @@ export const startCommandSchema = z
     message: "needs background: true (a script that exits is done when it exits)",
   });
 
-export type StartCommand = z.infer<typeof startCommandSchema>;
-
-export const testCommandSchema = z.strictObject({
+const testCommandSchema = z.strictObject({
   side: side.default("base"),
   run: z.string().min(1),
   results: z.strictObject({
@@ -69,28 +67,22 @@ export const testCommandSchema = z.strictObject({
   timeoutSeconds: timeoutSeconds.default(DEFAULT_TEST_TIMEOUT_SECONDS),
 });
 
-export type TestCommand = z.infer<typeof testCommandSchema>;
-
-export const stopCommandSchema = z.strictObject({
+const stopCommandSchema = z.strictObject({
   side: side.default("revision"),
   run: z.string().min(1),
   timeoutSeconds: timeoutSeconds.default(DEFAULT_STOP_TIMEOUT_SECONDS),
 });
 
-export type StopCommand = z.infer<typeof stopCommandSchema>;
-
 /**
  * Runs after a failed `start` or `test` and before `stop`, so what only the running stack holds (container logs)
  * survives the teardown; its output is saved next to the other command logs.
  */
-export const collectCommandSchema = z.strictObject({
+const collectCommandSchema = z.strictObject({
   /** Defaults to the side `stop` runs at in that cycle. */
   side: side.optional(),
   run: z.string().min(1),
   timeoutSeconds: timeoutSeconds.default(DEFAULT_COLLECT_TIMEOUT_SECONDS),
 });
-
-export type CollectCommand = z.infer<typeof collectCommandSchema>;
 
 /** The value the stack must report; `{commit}` and `{ref}` expand to the stack side's commit and ref. */
 const expectedIdentity = z.string().min(1).default(COMMIT_PLACEHOLDER);
@@ -100,7 +92,7 @@ const expectedIdentity = z.string().min(1).default(COMMIT_PLACEHOLDER);
  * side it was started at (and not an image built from another tree under a fixed tag). Either a shell command whose
  * stdout must match `expect`, or a URL whose 2xx body must match it.
  */
-export const verifyCommandSchema = z.union([
+const verifyCommandSchema = z.union([
   z.strictObject({
     run: z.string().min(1),
     expect: expectedIdentity,
@@ -112,8 +104,6 @@ export const verifyCommandSchema = z.union([
     timeoutSeconds: timeoutSeconds.default(DEFAULT_VERIFY_URL_TIMEOUT_SECONDS),
   }),
 ]);
-
-export type VerifyCommand = z.infer<typeof verifyCommandSchema>;
 
 export const acceptEntrySchema = z.strictObject({
   /** The full test name; `*` matches any run of characters. */

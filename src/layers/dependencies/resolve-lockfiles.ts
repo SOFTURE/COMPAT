@@ -11,7 +11,7 @@ const NPM_LOCKFILES = ["package-lock.json", "pnpm-lock.yaml"] as const;
 
 const NUGET_LOCKFILE = "packages.lock.json";
 
-export type ResolveOptions = {
+type ResolveOptions = {
   tree: RefTree;
   /** The manifests the source matched, and what they declare. */
   files: string[];
@@ -20,7 +20,7 @@ export type ResolveOptions = {
 };
 
 /** Versions the lockfiles paired with the manifests resolve, and the lockfiles that were read. */
-export type Resolved = { declarations: Declaration[]; lockfiles: string[] };
+type Resolved = { declarations: Declaration[]; lockfiles: string[] };
 
 function getFolder(path: string): string {
   const slash = path.lastIndexOf("/");

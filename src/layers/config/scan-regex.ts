@@ -2,7 +2,7 @@ import type { KeyDeclaration } from "./classify.js";
 import { type CommentStyle, createLineLocator, stripComments } from "./comments.js";
 import { DEFAULT_KEY_TEMPLATE, getTemplatePlaceholders, renderKeyTemplate } from "./config.js";
 
-export type ScanRegexOptions = {
+type ScanRegexOptions = {
   /** A global pattern (with `d` for the key's line) with the named groups the key template uses and an optional `default`. */
   regex: RegExp;
   comments: CommentStyle;

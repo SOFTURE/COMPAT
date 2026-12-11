@@ -12,12 +12,12 @@ import { err, ok, type Result } from "../../result.js";
 import { PORT_PLACEHOLDER, type ServeSource } from "./config.js";
 import { redactUrl } from "./safe-path.js";
 
-export const DEFAULT_SERVE_TIMEOUT_SECONDS = 180;
+const DEFAULT_SERVE_TIMEOUT_SECONDS = 180;
 const OUTPUT_TAIL_LINES = 20;
 /** Stands in for `{port}` while a URL template is redacted; no real request uses it. */
 const DISPLAY_PORT = "65535";
 
-export type ServeSpecOptions = {
+type ServeSpecOptions = {
   source: ServeSource;
   tree: RefTree;
   /** The materialized tree of `tree`; the working directory of the app. */
@@ -27,7 +27,7 @@ export type ServeSpecOptions = {
   env: NodeJS.ProcessEnv;
 };
 
-export type ServedSpec = { file: string; displayPath: string };
+type ServedSpec = { file: string; displayPath: string };
 
 /** The URL template as the report shows it: redacted, with `{port}` kept so both sides read the same. */
 export function getServeDisplayPath(url: string): string {

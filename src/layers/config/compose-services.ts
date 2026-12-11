@@ -4,7 +4,7 @@ import { getIndent, isBlank, maskYamlComments } from "./yaml-text.js";
  * A key a compose service sets in its `environment`, with the 1-based line of the entry and the value as
  * written (`${SHOP_BASE_URL}`), or `null` for a pass-through entry (`- KEY`, `KEY:`).
  */
-export type ServiceVariable = { key: string; line: number; value: string | null };
+type ServiceVariable = { key: string; line: number; value: string | null };
 
 const KEY_LINE = /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"-][^:#]*?))[ \t]*:(?:[ \t]+(.*?))?[ \t\r]*$/;
 

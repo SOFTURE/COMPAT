@@ -3,7 +3,7 @@ import type { CodeDeclaration, CodeSet } from "./classify.js";
 import { type ComposedCodeSource, getTemplateParts } from "./config.js";
 
 /** More codes than this at one ref means the part patterns are too broad. */
-export const MAX_COMPOSED_CODES = 1000;
+const MAX_COMPOSED_CODES = 1000;
 
 /**
  * Builds the codes of a composed source at one ref from the codes its part sources captured there: one code

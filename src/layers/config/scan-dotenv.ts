@@ -1,7 +1,7 @@
 import type { KeyDeclaration } from "./classify.js";
 import { stripComments } from "./comments.js";
 
-export type ScanDotenvOptions = {
+type ScanDotenvOptions = {
   /** When true, a non-empty value is the key's default; otherwise values are placeholders. */
   valuesAreDefaults: boolean;
 };

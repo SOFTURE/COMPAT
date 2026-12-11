@@ -1,4 +1,4 @@
-export type PollUrlOptions = {
+type PollUrlOptions = {
   url: string;
   headers?: Record<string, string>;
   /** Epoch milliseconds after which polling gives up. */
@@ -10,7 +10,7 @@ export type PollUrlOptions = {
   getStopReason?: () => string | null;
 };
 
-export type PollUrlOutcome =
+type PollUrlOutcome =
   | { status: "ready"; body: string }
   | { status: "stopped"; reason: string; lastObservation: string }
   | { status: "timed-out"; lastObservation: string };

@@ -33,11 +33,11 @@ export type SourcedDeclaration = KeyDeclaration & {
 /** Every declaration of every key at one ref, by key identity. */
 export type KeyIndex = Map<string, SourcedDeclaration[]>;
 
-export type ConfigAcceptEntry = { key: string; id: ConfigFindingId; reason: string };
+type ConfigAcceptEntry = { key: string; id: ConfigFindingId; reason: string };
 
-export type AcceptUsage = { entry: ConfigAcceptEntry; count: number };
+type AcceptUsage = { entry: ConfigAcceptEntry; count: number };
 
-export type ClassifyKeysOptions = {
+type ClassifyKeysOptions = {
   base: KeyIndex;
   revision: KeyIndex;
   baseTree: RefTree;

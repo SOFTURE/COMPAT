@@ -6,7 +6,7 @@ export type RefSpec =
   | { kind: "latest-tag"; glob?: string };
 
 export const GITHUB_DEPLOYMENT_PREFIX = "github-deployment:";
-export const GITHUB_WORKFLOW_PREFIX = "github-workflow:";
+const GITHUB_WORKFLOW_PREFIX = "github-workflow:";
 export const LATEST_TAG = "latest-tag";
 
 /**

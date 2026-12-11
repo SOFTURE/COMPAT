@@ -14,7 +14,7 @@ export type ChangedMigration = {
   side: Side;
 };
 
-export type SourceChanges = {
+type SourceChanges = {
   /** Migrations of the revision that the base does not have, in the order they run. */
   newMigrations: Migration[];
   /** Migrations the base already had that the revision edited or removed. */
@@ -25,10 +25,10 @@ export type SourceChanges = {
   baseMigrations: Migration[];
 };
 
-export type ReadSourceOptions = { source: MigrationSource; base: RefTree; revision: RefTree };
+type ReadSourceOptions = { source: MigrationSource; base: RefTree; revision: RefTree };
 
 /** Migration id given to statements of an EF script that sit outside every migration guard. */
-export const UNGUARDED_MIGRATION = "(outside migration guards)";
+const UNGUARDED_MIGRATION = "(outside migration guards)";
 
 function normalizeSql(sql: string): string {
   return sql.replace(/\s+/g, " ");

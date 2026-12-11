@@ -292,7 +292,7 @@ function readParameters(s: Scan, open: number, close: number): Parameter[] {
 }
 
 /** Index of the `,` ending a list item that starts at `start`, or `close`; skips brackets and generics. */
-export function findListEnd(s: Scan, start: number, close: number): number {
+function findListEnd(s: Scan, start: number, close: number): number {
   let angles = 0;
   for (let index = start; index < close; index++) {
     const token = s.tokens[index] as Token;
@@ -308,7 +308,7 @@ export function findListEnd(s: Scan, start: number, close: number): number {
   return close;
 }
 
-export type TypeShape = { typeName?: string; isNullable: boolean; isUndefinable: boolean };
+type TypeShape = { typeName?: string; isNullable: boolean; isUndefinable: boolean };
 
 /** Reads `Foo`, `Foo[]`, `Array<Foo>`, `Foo | null | undefined`; anything else has no type name. */
 export function readTypeShape(tokens: Token[]): TypeShape {

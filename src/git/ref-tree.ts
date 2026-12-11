@@ -24,7 +24,7 @@ export type RefTree = {
   materialize(): Promise<Result<string>>;
 };
 
-export type OpenRefTreeOptions = {
+type OpenRefTreeOptions = {
   repoDir: string;
   ref: string;
   side: Side;
@@ -65,7 +65,7 @@ async function runGit(repoDir: string, args: string[], options: RunGitOptions = 
   return ok(result.value.stdout);
 }
 
-export async function resolveCommit(repoDir: string, ref: string): Promise<Result<string>> {
+async function resolveCommit(repoDir: string, ref: string): Promise<Result<string>> {
   const result = await runGit(repoDir, [
     "rev-parse",
     "--verify",

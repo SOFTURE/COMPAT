@@ -30,7 +30,7 @@ const exposedField = z
     "must be Type.property, for example NotificationDto.type",
   );
 
-export const exposureSchema = z.strictObject({
+const exposureSchema = z.strictObject({
   /** Name of the API (as in `openapi` and `client-usage`) whose DTOs carry the enum. */
   api: z.string().min(1),
   fields: z.array(exposedField).min(1),
@@ -53,7 +53,7 @@ const discoveryPattern = z.string().superRefine((pattern, context) => {
     context.addIssue({ code: "custom", message: "must have a capture group for the enum name" });
 });
 
-export const enumEntrySchema = z.discriminatedUnion("kind", [
+const enumEntrySchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("named"),
     name: identifier,
@@ -72,8 +72,6 @@ export const enumEntrySchema = z.discriminatedUnion("kind", [
     storage,
   }),
 ]);
-
-export type EnumEntry = z.infer<typeof enumEntrySchema>;
 
 export const acceptEntrySchema = z.strictObject({
   id: z.enum(PERSISTED_ENUM_FINDING_IDS),

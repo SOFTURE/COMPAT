@@ -6,7 +6,7 @@ import { parseName } from "../../sql/identifiers.js";
 import type { SqlDialect } from "../../sql/statements.js";
 import type { ClassifiedFinding } from "./classify.js";
 
-export const DEFAULT_PRECONDITIONS_TIMEOUT_SECONDS = 60;
+const DEFAULT_PRECONDITIONS_TIMEOUT_SECONDS = 60;
 
 /** A command that prints `table<TAB>maxId` for the tables listed in `COMPAT_TABLES`, one per line. */
 export const preconditionsSchema = z.strictObject({
@@ -14,10 +14,10 @@ export const preconditionsSchema = z.strictObject({
   timeoutSeconds: z.number().int().positive().max(3600).optional(),
 });
 
-export type PreconditionsSettings = z.infer<typeof preconditionsSchema>;
+type PreconditionsSettings = z.infer<typeof preconditionsSchema>;
 
 /** Production `max(id)` per table key; `null` means the table has no rows. */
-export type MaxIds = Map<string, number | null>;
+type MaxIds = Map<string, number | null>;
 
 const LABEL = "preconditions command";
 

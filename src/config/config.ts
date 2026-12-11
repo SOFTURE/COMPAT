@@ -17,7 +17,7 @@ export type CompatConfig = {
   inactive: InactiveLayer[];
 };
 
-export function buildConfigSchema(layers: Layer[]) {
+function buildConfigSchema(layers: Layer[]) {
   const layerShape: Record<string, z.ZodOptional<z.ZodObject>> = {};
   for (const layer of layers) {
     layerShape[layer.name] = layer.configSchema.extend({ enabled: z.boolean().optional() }).optional();

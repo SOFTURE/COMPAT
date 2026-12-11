@@ -19,7 +19,7 @@ export type SentSite = { path: string; line: number };
 /** Why the call sites could not be proven to always send the property, and where the reader stopped. */
 export type SentStop = { reason: string; site?: SentSite };
 
-export type SentQuery = {
+type SentQuery = {
   sources: readonly SourceFile[];
   /** The generated client function that sends the body. */
   functionName: string;

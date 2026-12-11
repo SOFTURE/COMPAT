@@ -15,9 +15,9 @@ export type EnumMember = {
 export type EnumDeclaration = { name: string; line: number; members: EnumMember[] };
 
 /** An enum the parser found but could not read; the other enums of the file are still returned. */
-export type EnumFailure = { name: string; line: number; error: string };
+type EnumFailure = { name: string; line: number; error: string };
 
-export type ParsedEnums = { declarations: EnumDeclaration[]; failures: EnumFailure[] };
+type ParsedEnums = { declarations: EnumDeclaration[]; failures: EnumFailure[] };
 
 type RawMember = { name: string; line: number; initializer: Token[] };
 

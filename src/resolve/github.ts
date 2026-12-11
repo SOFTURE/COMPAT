@@ -12,7 +12,7 @@ export type GitHubContext = {
   fetch: FetchFn;
 };
 
-export type GitHubContextOptions = { repoDir: string; env: NodeJS.ProcessEnv; fetch?: FetchFn };
+type GitHubContextOptions = { repoDir: string; env: NodeJS.ProcessEnv; fetch?: FetchFn };
 
 const DEFAULT_API_URL = "https://api.github.com";
 const REQUEST_TIMEOUT_MS = 30_000;

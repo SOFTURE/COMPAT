@@ -26,9 +26,9 @@ const SHORT_COMMIT_CHARS = 12;
 export type MaterializedTree = { tree: RefTree; root: string };
 
 /** `baseline` runs the tests against their own side's stack; `check` against the other side's. */
-export type CycleName = "baseline" | "check";
+type CycleName = "baseline" | "check";
 
-export type StackRunOptions = {
+type StackRunOptions = {
   config: BehaviourConfig;
   trees: Record<Side, MaterializedTree>;
   cycle: CycleName;

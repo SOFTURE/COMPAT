@@ -1,7 +1,7 @@
 /** A declared version reduced to what ordering needs; `parts` holds major, minor, patch and revision. */
 export type Version = { parts: [number, number, number, number]; prerelease: string; text: string };
 
-export type Bump = "major" | "minor" | "patch" | "other";
+type Bump = "major" | "minor" | "patch" | "other";
 
 const VERSION = /(?<![\w.])v?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?/;
 

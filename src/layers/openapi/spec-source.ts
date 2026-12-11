@@ -21,7 +21,7 @@ export type ResolvedSpec =
     }
   | { status: "absent"; displayPath: string };
 
-export type ResolveSpecOptions = {
+type ResolveSpecOptions = {
   source: SpecSource;
   tree: RefTree;
   tempDir: string;

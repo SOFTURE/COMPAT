@@ -25,7 +25,7 @@ export function killGroup(pid: number): void {
 }
 
 /** Whether any process of the group led by `pid` still exists (zombies not yet reaped included). */
-export function isGroupAlive(pid: number): boolean {
+function isGroupAlive(pid: number): boolean {
   if (isWindows) return false; // No process groups; the caller waits for the process itself.
   try {
     process.kill(-pid, 0);

@@ -27,7 +27,7 @@ export type MemberChange = {
   revision?: EnumMember;
 };
 
-export type CompareEnumsOptions = {
+type CompareEnumsOptions = {
   enumName: string;
   storage: EnumStorage;
   base: EnumDeclaration;

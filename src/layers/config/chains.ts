@@ -4,14 +4,14 @@ import { CONFIG_LAYER, type KeyIndex, type SourcedDeclaration, toEvidence } from
 import type { ChainAcceptEntry, ConfigChain } from "./config.js";
 import type { KeyIdentity } from "./keys.js";
 
-export const CHAIN_FINDING_ID = "config-chain-missing";
+const CHAIN_FINDING_ID = "config-chain-missing";
 
-export type ChainAcceptUsage = { entry: ChainAcceptEntry; count: number };
+type ChainAcceptUsage = { entry: ChainAcceptEntry; count: number };
 
 /** The keys of one source at both refs, by key identity. */
 export type SourceIndexes = { base: KeyIndex; revision: KeyIndex };
 
-export type CheckChainsOptions = {
+type CheckChainsOptions = {
   chains: ConfigChain[];
   /** Sources scanned at both refs; a source that failed is absent. */
   sources: ReadonlyMap<string, SourceIndexes>;
