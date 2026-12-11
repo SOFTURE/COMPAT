@@ -3,14 +3,14 @@ import { main } from "../../src/main.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { createIo } from "../helpers/stub-layer.js";
 
-const CONTEXT_PATH = "PETSEO.Infrastructure/Persistence/PetseoDbContext.cs";
-const ENUM_PATH = "PETSEO.Domain/Notifications/NotificationType.cs";
+const CONTEXT_PATH = "ACME.Infrastructure/Persistence/AcmeDbContext.cs";
+const ENUM_PATH = "ACME.Domain/Notifications/NotificationType.cs";
 
 /** A DbContext whose `ConfigureEnum<NotificationType>()` call sits on line 188, as in research F7. */
 const dbContext = [
-  "namespace PETSEO.Infrastructure.Persistence;",
+  "namespace ACME.Infrastructure.Persistence;",
   "",
-  "public sealed class PetseoDbContext : DbContext",
+  "public sealed class AcmeDbContext : DbContext",
   "{",
   "    protected override void ConfigureConventions(ModelConfigurationBuilder builder)",
   "    {",
@@ -26,7 +26,7 @@ const dbContext = [
 
 const notificationType = (...extra: string[]) =>
   [
-    "namespace PETSEO.Domain.Notifications;",
+    "namespace ACME.Domain.Notifications;",
     "",
     "public enum NotificationType",
     "{",
@@ -47,7 +47,7 @@ beforeAll(() => {
         [CONTEXT_PATH]: dbContext,
         [ENUM_PATH]: notificationType(),
         // An enum the parser cannot read must not block the others.
-        "PETSEO.Domain/Debug.cs": "enum DebugOnly\n{\n#if DEBUG\n    Trace,\n#endif\n}",
+        "ACME.Domain/Debug.cs": "enum DebugOnly\n{\n#if DEBUG\n    Trace,\n#endif\n}",
       },
       tag: "2.2.4",
     },

@@ -12,7 +12,7 @@ archived_at: 2026-10-07
 ## Intent
 A SOFTURE project can adopt the tool from the README alone, `softure-compat init` writes a starter
 `compat.config.json`, CI runs the gates with oasdiff installed, a publish workflow releases to npm with provenance
-when the owner pushes a tag, and an end-to-end test on a synthetic repository reproduces every in-scope PETSEO
+when the owner pushes a tag, and an end-to-end test on a synthetic repository reproduces every in-scope ACME
 acceptance finding (F1, F2, F4, F5, F6, F7, F10) with its expected class.
 
 ## Context

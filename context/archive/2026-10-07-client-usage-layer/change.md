@@ -19,7 +19,7 @@ live client calls drops to `safe`; a request property every calling ref always s
 a client still uses keeps its class and names the client and ref.
 
 ## Context
-GitHub issue #14, research F2 (`context/archive/2026-10-07-backward-compat-checker/research.md`). PETSEO
+GitHub issue #14, research F2 (`context/archive/2026-10-07-backward-compat-checker/research.md`). ACME
 `2.2.4 → 2.3.4` reports `daysOfWeek` became not nullable, while every mobile build always sends an array; today
 the only answer is a free-text `accept` entry that goes stale silently. Backlog item `client-usage` in
 `context/backlog/later-layers.md`.

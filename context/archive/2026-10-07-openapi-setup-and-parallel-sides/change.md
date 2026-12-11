@@ -14,7 +14,7 @@ Several APIs built from one solution cost one build per side, not one build per 
 no longer wait for each other.
 
 ## Context
-PETSEO has 3 HTTP APIs in one .NET solution; the openapi layer took 3 min 18 s for `2.2.4 -> 2.3.4`, almost all
+ACME has 3 HTTP APIs in one .NET solution; the openapi layer took 3 min 18 s for `2.2.4 -> 2.3.4`, almost all
 of it in 6 sequential build and run cycles (issue #12).
 
 ## Constraints

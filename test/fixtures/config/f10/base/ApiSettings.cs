@@ -1,4 +1,4 @@
-namespace Petseo.Api.Settings;
+namespace Acme.Api.Settings;
 
 public sealed class ApiSettings
 {

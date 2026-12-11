@@ -55,7 +55,7 @@ overwritten. **Why it matters:** only a concurrent writer of the same path trigg
 - 2.1, 2.2: `npx vitest run test/commands/init.test.ts test/main.test.ts` pass; red run before the implementation recorded in the session (18 failures for "unknown command").
 - 3.1-3.4: `npm run build && npm run test:pack` (4 tests), `actionlint` clean, `npm publish --dry-run` lists `dist/cli.js`, `LICENSE`, `README.md`.
 - 4.1, 4.2, 4.4: `npx vitest run test/readme.test.ts` (10 tests); a mutation removing `move-table` from the README made it fail.
-- Open Manual items: 3.5 (owner publishes), 4.3 (owner configures PETSEO from the README). Pending, not findings.
+- Open Manual items: 3.5 (owner publishes), 4.3 (owner configures ACME from the README). Pending, not findings.
 
 ## Triage summary
 Fixed: F1. Accepted: S1, S2. Deferred: -. Withdrawn: -.

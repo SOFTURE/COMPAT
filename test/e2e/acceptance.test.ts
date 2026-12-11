@@ -6,7 +6,7 @@ import { findRealOasdiff, shouldSkipRealOasdiff } from "../helpers/oasdiff.js";
 import { createIo } from "../helpers/stub-layer.js";
 
 /**
- * The PETSEO 2.2.4 -> 2.3.4 acceptance table (context/archive/2026-10-07-backward-compat-checker/research.md §1),
+ * The ACME 2.2.4 -> 2.3.4 acceptance table (context/archive/2026-10-07-backward-compat-checker/research.md §1),
  * reproduced in one run over one synthetic repository with every v1 layer enabled.
  *
  * Not covered by v1, so not asserted: F3 (HTTP binding), F8 (message contracts), F9 (messaging runtime),
@@ -15,14 +15,14 @@ import { createIo } from "../helpers/stub-layer.js";
 
 const read = (path: string) => readFileSync(new URL(`../fixtures/${path}`, import.meta.url), "utf8");
 
-const CONTEXT_PATH = "PETSEO.Infrastructure/Persistence/PetseoDbContext.cs";
-const ENUM_PATH = "PETSEO.Domain/Notifications/NotificationType.cs";
+const CONTEXT_PATH = "ACME.Infrastructure/Persistence/AcmeDbContext.cs";
+const ENUM_PATH = "ACME.Domain/Notifications/NotificationType.cs";
 
 /** A DbContext whose `ConfigureEnum<NotificationType>()` call sits on line 188, as in research F7. */
 const dbContext = [
-  "namespace PETSEO.Infrastructure.Persistence;",
+  "namespace ACME.Infrastructure.Persistence;",
   "",
-  "public sealed class PetseoDbContext : DbContext",
+  "public sealed class AcmeDbContext : DbContext",
   "{",
   "    protected override void ConfigureConventions(ModelConfigurationBuilder builder)",
   "    {",
@@ -34,7 +34,7 @@ const dbContext = [
 
 const notificationType = (...extra: string[]) =>
   [
-    "namespace PETSEO.Domain.Notifications;",
+    "namespace ACME.Domain.Notifications;",
     "",
     "public enum NotificationType",
     "{",
@@ -55,7 +55,7 @@ function files(side: "base" | "revision"): Record<string, string> {
     "deploy/docker-compose.yml": config("docker-compose.yml"),
     ".env.example": config(".env.example"),
     "VPS/ANSIBLE/roles/app/tasks/main.yml": config("main.yml"),
-    "src/Petseo.Api/Settings/ApiSettings.cs": config("ApiSettings.cs"),
+    "src/Acme.Api/Settings/ApiSettings.cs": config("ApiSettings.cs"),
   };
 }
 
@@ -195,7 +195,7 @@ const findLayer = (report: JsonReport, name: string) => {
   return layer;
 };
 
-describe.skipIf(shouldSkipRealOasdiff(oasdiff))("PETSEO acceptance table, all v1 layers in one run", () => {
+describe.skipIf(shouldSkipRealOasdiff(oasdiff))("ACME acceptance table, all v1 layers in one run", () => {
   it("runs every layer and fails the default gate on F2 only", async () => {
     const { exitCode, report } = await check("plain.json");
     expect(exitCode).toBe(1);

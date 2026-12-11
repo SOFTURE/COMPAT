@@ -8,7 +8,7 @@ const fixture = (path: string) =>
   readFileSync(new URL(`../fixtures/dependencies/f9/${path}`, import.meta.url), "utf8");
 const files = (side: "base" | "revision") => ({
   "APP/Directory.Packages.props": fixture(`${side}/Directory.Packages.props`),
-  "APP/src/Petseo.Api/Petseo.Api.csproj": fixture("Petseo.Api.csproj"),
+  "APP/src/Acme.Api/Acme.Api.csproj": fixture("Acme.Api.csproj"),
 });
 
 let repo: TestRepo;

@@ -29,7 +29,7 @@ Grounding: 14/14 paths, 9/9 symbols (`runCheck`, `parseConfig`, `LAYERS`, `openR
 **Problem:** the plan expected exit 0 at the default gate, but F2 is `breaking` and the default `--fail-on` is
 `breaking`, so the run exits 1 (`test/e2e/openapi.test.ts:62` asserts exactly that). The test would encode a wrong
 contract or fail.
-**Fix:** expect exit 1 at the default gate with `openapi` as the only reason, then accept F2 (the PETSEO decision)
+**Fix:** expect exit 1 at the default gate with `openapi` as the only reason, then accept F2 (the ACME decision)
 and expect exit 0 at the default gate and 1 at `--fail-on rollback-risk`.
 **Decision:** Fix now (applied) - Phase 1 step 2, its Done-when bullet and Progress 1.1 rewritten.
 

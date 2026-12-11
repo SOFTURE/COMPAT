@@ -17,8 +17,8 @@ a broker queue during a deploy or a rollback.
 
 ## Context
 GitHub issue #16; backlog item `message-contracts` in `context/backlog/later-layers.md`; research F8 of
-`context/archive/2026-10-07-backward-compat-checker/research.md`. PETSEO `2.2.4 -> 2.3.4`: three new message types
-under `PETSEO.Contract.Internal.Messages/NotificationBroadcasts/`, a new queue `PETSEO.Worker.Sync.Broadcast`, no
+`context/archive/2026-10-07-backward-compat-checker/research.md`. ACME `2.2.4 -> 2.3.4`: three new message types
+under `ACME.Contract.Internal.Messages/NotificationBroadcasts/`, a new queue `ACME.Worker.Sync.Broadcast`, no
 changed contract. The tool must say exactly that (all `safe`). Moving a message to another namespace changes the
 MassTransit message URN and must be `message-renamed`, `breaking`.
 

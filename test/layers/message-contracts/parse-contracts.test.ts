@@ -27,7 +27,7 @@ describe("parseContracts", () => {
     const text = [
       "using System;", // 1
       '[assembly: InternalsVisibleTo("Tests")]', // 2
-      "namespace PETSEO.Contract.Messages;", // 3
+      "namespace ACME.Contract.Messages;", // 3
       "", // 4
       "/// <summary>Sent when a broadcast starts.</summary>", // 5
       "public sealed record BroadcastStarted(", // 6
@@ -41,7 +41,7 @@ describe("parseContracts", () => {
       "}", // 14
     ].join("\n");
     const result = parseClean(text);
-    const type = byName(result, "PETSEO.Contract.Messages.BroadcastStarted");
+    const type = byName(result, "ACME.Contract.Messages.BroadcastStarted");
     expect(type).toMatchObject({
       kind: "record",
       line: 6,

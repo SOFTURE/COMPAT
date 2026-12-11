@@ -16,10 +16,10 @@ int storage is `breaking`, an added member is `rollback-risk` (once a row holds 
 
 ## Context
 Roadmap item CMP-4. Design input: research §4 layer 5. Acceptance fixture: F7 (`NotificationType.TermsChange`
-added, stored as a string via `ConfigureEnum` → `rollback-risk`; evidence `PetseoDbContext.cs:188`).
+added, stored as a string via `ConfigureEnum` → `rollback-risk`; evidence `AcmeDbContext.cs:188`).
 
 The enum list comes from the config, either by name and storage or by discovery: a file glob plus a regex with a
-capture group (PETSEO: every `ConfigureEnum<T>` in the DbContext). Enum declarations are parsed in C# and
+capture group (ACME: every `ConfigureEnum<T>` in the DbContext). Enum declarations are parsed in C# and
 TypeScript, tolerating attributes, comments, explicit values and implicit numbering.
 
 ## Constraints

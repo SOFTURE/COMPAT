@@ -15,7 +15,7 @@ the **base** ref's black-box tests against the **revision**'s running system. A 
 `breaking` finding `base-test-failed`.
 
 ## Context
-PETSEO `2.3.4` rewrote worker jobs to specifications (research F12), switched number parsing from
+ACME `2.3.4` rewrote worker jobs to specifications (research F12), switched number parsing from
 `NumberStyles.Any` to `NumberStyles.Float` (F3) and changed push payloads opened by old app versions (F11). Listed as
 `behaviour` in `context/backlog/later-layers.md`. The background process helper from issue #11
 (`src/process/background-process.ts`) gives guaranteed stops and is reused here.

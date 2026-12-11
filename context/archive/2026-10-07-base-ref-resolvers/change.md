@@ -15,7 +15,7 @@ production). Let `--base` and `--revision` take a resolver that asks GitHub (or 
 not script the lookup and a wrong base never silently compares the wrong pair.
 
 ## Context
-GitHub issue #21. `commands/check.ts` passes the ref to `openRefTree` verbatim. On PETSEO production was found with
+GitHub issue #21. `commands/check.ts` passes the ref to `openRefTree` verbatim. On ACME production was found with
 `gh run list -w deploy-prod.yml` (`2.2.4`) while DEV ran `2.3.4`.
 
 ## Constraints

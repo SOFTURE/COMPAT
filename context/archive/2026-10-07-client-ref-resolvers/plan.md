@@ -8,7 +8,7 @@ Input: change.md, issue #41, `src/resolve/*`, `src/layers/client-usage/{config,c
 "refs": ["github-deployment:prod"]
 "refs": { "workflowRuns": "eas-prod.yml", "since": "2.0.1" }
 ```
-both work in `client-usage`; the second resolves on PETSEO to `2.0.1, 2.0.2, 2.1.1, 2.1.2, 2.2.4`, and the layer
+both work in `client-usage`; the second resolves on ACME to `2.0.1, 2.0.2, 2.1.1, 2.1.2, 2.2.4`, and the layer
 notes read `client "mobile": workflowRuns:eas-prod.yml since 2.0.1 → 2.0.1, 2.0.2, …`.
 
 **Out of scope:** store or Sentry release data (backlog line stays); GitHub Enterprise beyond `GITHUB_API_URL`.
@@ -46,7 +46,7 @@ Rejected: keeping the schema in the client-usage layer and having #48 import fro
 1. `src/resolve/versions.ts` (moved helpers), `resolveWorkflowRuns` in `resolve-ref.ts`.
 2. `src/resolve/ref-list.ts`: schema, `formatRefSelector`, `resolveRefList`.
 
-**Tests:** workflow runs since a version (PETSEO shape with interleaved server tags), since a date (query param),
+**Tests:** workflow runs since a version (ACME shape with interleaved server tags), since a date (query param),
 dedupe of re-runs, pagination, page cap, empty result, HTTP error; ref list mixing a literal, `latest-tag`, a
 deployment and `tags`; schema accepts old forms and rejects unknown keys.
 

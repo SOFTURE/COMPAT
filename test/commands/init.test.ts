@@ -516,8 +516,8 @@ describe("softure-compat init", () => {
     const none = repoWith({ "src/App/Program.cs": "class Program { }\n" });
     expect((await init(none)).written?.layers["message-contracts"]?.enabled).toBe(false);
     const repo = repoWith({
-      "src/PETSEO.Contract.Internal.Messages/Broadcasts/Started.cs": "public record Started(int X);\n",
-      "src/PETSEO.Contract.Internal.Messages/bin/Debug/Gen.cs": "public record Gen(int X);\n",
+      "src/ACME.Contract.Internal.Messages/Broadcasts/Started.cs": "public record Started(int X);\n",
+      "src/ACME.Contract.Internal.Messages/bin/Debug/Gen.cs": "public record Gen(int X);\n",
       "src/Worker/Messages/Done.cs": "public record Done(int X);\n",
       "tests/Orders.Contracts.Tests/Fixtures.cs": "public class Fixtures { }\n",
     });
@@ -527,7 +527,7 @@ describe("softure-compat init", () => {
         {
           name: "contracts",
           language: "csharp",
-          files: ["src/PETSEO.Contract.Internal.Messages/**/*.cs", "src/Worker/Messages/**/*.cs"],
+          files: ["src/ACME.Contract.Internal.Messages/**/*.cs", "src/Worker/Messages/**/*.cs"],
         },
       ],
     });
@@ -535,10 +535,10 @@ describe("softure-compat init", () => {
 
   it("keeps only contract folders whose types travel through the broker (issue #45)", async () => {
     const repo = repoWith({
-      "src/PETSEO.Contract.Internal.Messages/Started.cs": "public record Started(int X);\n",
-      "src/PETSEO.Contract.B2C.Internal.Requests/AddMedicationRequest.cs":
+      "src/ACME.Contract.Internal.Messages/Started.cs": "public record Started(int X);\n",
+      "src/ACME.Contract.B2C.Internal.Requests/AddMedicationRequest.cs":
         "public record AddMedicationRequest(List<DayOfWeek>? DaysOfWeek);\n",
-      "src/PETSEO.Contract.Internal.Requests/GetPetRequest.cs": "public record GetPetRequest(Guid Id);\n",
+      "src/ACME.Contract.Internal.Requests/GetPetRequest.cs": "public record GetPetRequest(Guid Id);\n",
       "src/Billing.Contracts/Invoices/InvoicePaid.cs":
         "public sealed class InvoicePaid { public int Id { get; set; } }\n",
       "src/Billing.Contracts/Invoices/InvoiceDto.cs": "public sealed class InvoiceDto { }\n",
@@ -554,15 +554,15 @@ describe("softure-compat init", () => {
           name: "contracts",
           language: "csharp",
           files: [
+            "src/ACME.Contract.Internal.Messages/**/*.cs",
             "src/Billing.Contracts/**/*.cs",
             "src/Orders.Contracts/**/*.cs",
-            "src/PETSEO.Contract.Internal.Messages/**/*.cs",
           ],
         },
       ],
     });
     expect(stderr).toContain(
-      "skipped: no IConsumer<T>, ConsumeContext<T>, IRequestClient<T>, Publish or Send names a type of src/PETSEO.Contract.B2C.Internal.Requests, src/PETSEO.Contract.Internal.Requests",
+      "skipped: no IConsumer<T>, ConsumeContext<T>, IRequestClient<T>, Publish or Send names a type of src/ACME.Contract.B2C.Internal.Requests, src/ACME.Contract.Internal.Requests",
     );
   });
 

@@ -52,7 +52,7 @@ every file of a large repo to read a few hundred sources; bounded `readFile` con
 | Reading files | one `git grep -l -z -I -w -e enum <commit>` per side (run by the layer through `runProcess`, so `ref-tree.ts` stays untouched) selects the candidate files; only those, plus pinned `file`s, are read with `RefTree.readFile`, at most 16 in flight, one text cache per side | thousands of `.cs` files in a .NET solution; one spawn per file costs 10-20 s per side (plan review W4) | research risks, plan review |
 | Unreadable enums | C# `#region`, `#pragma` and other non-conditional directives are dropped by the tokenizer; an enum with `#if`/`#elif`/`#else`/`#endif` in its body, an unreadable member segment or an unclosed body is a per-enum parse failure; the other enums of the file still parse; a target whose declaration failed to parse fails | never read a parser miss as an empty enum (plan review C1) | plan review |
 | Evaluator width | shifts beyond 64 bits and results of 64 bits or more in magnitude are unknown, not a thrown RangeError; the C# underlying type is not modelled (both refs agree, so comparisons still hold) | a crash must not end the run (plan review S1) | plan review |
-| Evidence | member line at the side it comes from (base for removed, revision for added, both for renamed and renumbered); plus the discovery site (path and line of the first match, revision side when present) | F7 names `PetseoDbContext.cs:188` | research F7 |
+| Evidence | member line at the side it comes from (base for removed, revision for added, both for renamed and renumbered); plus the discovery site (path and line of the first match, revision side when present) | F7 names `AcmeDbContext.cs:188` | research F7 |
 | Accept | `accept: [{ id, enum, member?, reason }]`; `member` matches the member name at either side; an entry without `member` matches only enum-level findings; accepted findings keep their class and never count; notes count the uses and name unused entries | same semantics as the openapi allowlist | CMP-1 plan |
 | Failure handling | every enum is checked even when another fails; errors join into one `failed` result that keeps the findings | same as the openapi layer | CMP-1 |
 | Shared files | only `src/layers/registry.ts` (one import, one entry); `src/config/config.ts` untouched | CMP-2 and CMP-5 edit the same registry in parallel | coordinator brief |
@@ -126,13 +126,13 @@ while another enum still reports its finding; enum added and removed; accept ent
 entry note. E2E through `main`: the F7 repository (C# DbContext with `ConfigureEnum<NotificationType>()` on line
 188 and the generic helper `ConfigureEnum<T>` defined below it, an unrelated enum with `#if`, enum file gaining
 `TermsChange`) with `--fail-on rollback-risk` exits 1 with one `rollback-risk` `enum-member-added` finding whose
-evidence includes `PetseoDbContext.cs:188` and a note for the undeclared `T`; it exits 0 under the default gate and
+evidence includes `AcmeDbContext.cs:188` and a note for the undeclared `T`; it exits 0 under the default gate and
 0 with an accept entry.
 
 **Done when:**
 - Automated: the config and layer tests listed above pass.
 - Automated: the F7 end-to-end test with `--fail-on rollback-risk` exits 1 with exactly one `rollback-risk` finding
-  with evidence at the member line and `PetseoDbContext.cs:188`, and exits 0 with the accept entry.
+  with evidence at the member line and `AcmeDbContext.cs:188`, and exits 0 with the accept entry.
 - Automated: `persisted-enums` is in `LAYERS` and `src/config/config.ts` is unchanged.
 - Automated: Gates green (typecheck, lint, test).
 
@@ -157,7 +157,7 @@ evidence includes `PetseoDbContext.cs:188` and a note for the undeclared `T`; it
   makes visible (plan review W3).
 - `#if` branches in an enum: take all branches or fail? → fail that enum (taking all branches can merge members
   that never coexist; plan review C1).
-- Is `storage` required on discover entries? → yes (no silent default; EF's default is int, PETSEO's is string).
+- Is `storage` required on discover entries? → yes (no silent default; EF's default is int, ACME's is string).
 
 ## Progress
 
@@ -174,6 +174,6 @@ evidence includes `PetseoDbContext.cs:188` and a note for the undeclared `T`; it
 
 #### Automated
 - [x] 2.1 The config and layer tests listed in phase 2 pass — 5364d58
-- [x] 2.2 The F7 end-to-end test with `--fail-on rollback-risk` exits 1 with exactly one `rollback-risk` finding with evidence at the member line and `PetseoDbContext.cs:188`, and exits 0 with the accept entry — 5364d58
+- [x] 2.2 The F7 end-to-end test with `--fail-on rollback-risk` exits 1 with exactly one `rollback-risk` finding with evidence at the member line and `AcmeDbContext.cs:188`, and exits 0 with the accept entry — 5364d58
 - [x] 2.3 `persisted-enums` is in `LAYERS` and `src/config/config.ts` is unchanged — 5364d58
 - [x] 2.4 Gates green (typecheck, lint, test) — 5364d58

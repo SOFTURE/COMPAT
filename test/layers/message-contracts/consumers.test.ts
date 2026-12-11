@@ -13,12 +13,12 @@ const consumer = (extra: Partial<ConsumerSource>): ConsumerSource => ({
 });
 
 const QUEUES = new Map([
-  ["rabbit-endpoint", new Map([["PETSEO.Worker.Sync", ["PETSEO.Worker.Sync"]]])],
+  ["rabbit-endpoint", new Map([["ACME.Worker.Sync", ["ACME.Worker.Sync"]]])],
   [
     "group-queues",
     new Map([
-      ["PETSEO.Worker.Sync.Broadcast", ["PETSEO.Worker.Sync", ".", "Broadcast"]],
-      ["PETSEO.Worker.Sync.Audit", ["PETSEO.Worker.Sync", ".", "Audit"]],
+      ["ACME.Worker.Sync.Broadcast", ["ACME.Worker.Sync", ".", "Broadcast"]],
+      ["ACME.Worker.Sync.Audit", ["ACME.Worker.Sync", ".", "Audit"]],
     ]),
   ],
   ["empty", new Map()],
@@ -35,7 +35,7 @@ describe("resolveConsumerQueue", () => {
   it("returns the one name a regex source gives", () => {
     expect(resolveConsumerQueue(consumer({ queueFrom: "rabbit-endpoint" }), QUEUES, "2.4.0")).toEqual({
       ok: true,
-      value: "PETSEO.Worker.Sync",
+      value: "ACME.Worker.Sync",
     });
   });
 
@@ -45,7 +45,7 @@ describe("resolveConsumerQueue", () => {
       QUEUES,
       "2.4.0",
     );
-    expect(resolved).toEqual({ ok: true, value: "PETSEO.Worker.Sync.Broadcast" });
+    expect(resolved).toEqual({ ok: true, value: "ACME.Worker.Sync.Broadcast" });
   });
 
   it("does not match select against a part of a value", () => {
@@ -66,7 +66,7 @@ describe("resolveConsumerQueue", () => {
       ok: false,
       error:
         'consumer source "broadcast-group": queue source "group-queues" gives 2 queue names at 2.4.0 ' +
-        "(PETSEO.Worker.Sync.Broadcast, PETSEO.Worker.Sync.Audit); set select to pick one",
+        "(ACME.Worker.Sync.Broadcast, ACME.Worker.Sync.Audit); set select to pick one",
     });
   });
 

@@ -18,7 +18,7 @@ removed, upgraded and downgraded packages. A major upgrade, or a minor upgrade o
 runtime, `ignore` drops analyzer and test packages, `accept` works as in other layers.
 
 ## Context
-GitHub issue #17. PETSEO `2.2.4 → 2.3.4` bumped `SOFTURE.MessageBroker.Rabbit` `0.4.0 → 1.2.0`, which replaced the
+GitHub issue #17. ACME `2.2.4 → 2.3.4` bumped `SOFTURE.MessageBroker.Rabbit` `0.4.0 → 1.2.0`, which replaced the
 retry policy (research F9); it was found only by reading `APP/Directory.Packages.props` by hand.
 
 ## Constraints

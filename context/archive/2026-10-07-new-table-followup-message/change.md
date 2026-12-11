@@ -15,7 +15,7 @@ original rule's risk text ("old builds ... start failing", "precondition: ..."),
 
 ## Context
 `classify.ts` prefixed the rule's own message with "on a table created by these migrations, so no old build uses
-it:", also for merged explicit-id inserts. Reported on PETSEO `2.2.4 -> 2.3.4` (issue #23).
+it:", also for merged explicit-id inserts. Reported on ACME `2.2.4 -> 2.3.4` (issue #23).
 
 ## Constraints
 - Classes stay as they are; only the message of new-table follow-ups changes.

@@ -6,7 +6,7 @@ Input: change.md, research.md. Complexity: medium.
 A SOFTURE project can adopt `softure-compat` from the README alone; `softure-compat init` writes a starter
 `compat.config.json` that `check` accepts; CI runs the gates on Node 22 and 24 with oasdiff; a tag `v<version>`
 pushed by the owner publishes `@softure-ai/compat` to npm with provenance; and one end-to-end run over a synthetic
-repository reproduces F1, F2, F4, F5, F6, F7 and F10 of the PETSEO acceptance table with their expected classes.
+repository reproduces F1, F2, F4, F5, F6, F7 and F10 of the ACME acceptance table with their expected classes.
 
 **Out of scope:** publishing, tagging or creating secrets (the owner does it); a JSON Schema file for the config;
 new layers or rules (F3, F8, F9, F11, F12 stay in `context/backlog/later-layers.md`); npm trusted publishing (needs
@@ -28,7 +28,7 @@ no example to follow; publishing from `master` pushes - the owner wants to decid
 **Key decisions:**
 | Decision | Choice | Why | Source |
 | --- | --- | --- | --- |
-| First version | `0.1.0`, tag `v0.1.0` | pre-1.0 while the owner tries it on PETSEO | research |
+| First version | `0.1.0`, tag `v0.1.0` | pre-1.0 while the owner tries it on ACME | research |
 | npm auth | `NPM_TOKEN` secret, `npm publish --provenance --access public` | brief names it; trusted publishing needs an existing package | research |
 | What `init` reads | committed files at `HEAD` | `check` reads commits too; untracked files never reach a release | plan |
 | Undetected layers | written with `enabled: false` and an example | config is valid and shows how to enable each layer | plan |
@@ -40,7 +40,7 @@ no example to follow; publishing from `master` pushes - the owner wants to decid
 **Critical details:** `init` must never enable a source that matches no file: the `config` and `seed` layers fail
 a source whose globs match nothing (research, memory compat-config-layer / compat-seed-layer), so every enabled
 source lists exactly what was found. The acceptance repository keeps the fixtures' paths, because several
-expectations pin evidence lines (F7 `PetseoDbContext.cs:188`, F10 `deploy/docker-compose.yml:7`).
+expectations pin evidence lines (F7 `AcmeDbContext.cs:188`, F10 `deploy/docker-compose.yml:7`).
 
 ## Phase 1: Acceptance run over all five layers
 **Discipline:** test-after (characterises behaviour that already exists). **Files:** `test/e2e/acceptance.test.ts`
@@ -53,7 +53,7 @@ expectations pin evidence lines (F7 `PetseoDbContext.cs:188`, F10 `deploy/docker
 2. The test holds the acceptance table as data: `{ id: "F1", layer, findingId, subject?, class }` per row, and
    asserts each row against the report, plus: every layer `ran`; F4 = every `sql-migrations` finding other than
    `insert-explicit-id` is `safe`; exit code 1 at the default gate with `openapi` as the only gate reason (F2 is
-   breaking by contract); and, with F2 accepted as in the PETSEO decision, exit 0 at the default gate and 1 at
+   breaking by contract); and, with F2 accepted as in the ACME decision, exit 0 at the default gate and 1 at
    `--fail-on rollback-risk` (F7).
 3. It follows the real-oasdiff rule (`describe.skipIf(shouldSkipRealOasdiff(...))`), so CI always runs it.
 
@@ -138,7 +138,7 @@ a compose-only repository, `main` usage errors.
 **Done when:**
 - Automated: `npx vitest run test/readme.test.ts` passes.
 - Automated: Gates green (typecheck, lint, test).
-- Manual: the owner can configure PETSEO from the README alone.
+- Manual: the owner can configure ACME from the README alone.
 
 ## Risks and rollback
 - A publish with a wrong version or from a wrong commit → the tag and `master` checks stop the job before
@@ -191,4 +191,4 @@ a compose-only repository, `main` usage errors.
 - [x] 4.2 Gates green (typecheck, lint, test) — 38c7cad
 
 #### Manual
-- [ ] 4.3 The owner can configure PETSEO from the README alone
+- [ ] 4.3 The owner can configure ACME from the README alone

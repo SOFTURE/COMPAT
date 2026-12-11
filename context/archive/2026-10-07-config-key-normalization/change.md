@@ -13,7 +13,7 @@ archived_at: 2026-10-07
 ## Intent
 The `config` layer compares keys by their exact spelling, so one setting read along the deploy chain as
 `Shop:BaseUrl`, `Shop__BaseUrl`, `SHOP_BASE_URL` and the .NET section `Shop` plus member `BaseUrl` gives one finding
-per spelling (5 findings for one new section on PETSEO `2.2.4 -> 2.3.4`). Keys are normalized to one canonical form
+per spelling (5 findings for one new section on ACME `2.2.4 -> 2.3.4`). Keys are normalized to one canonical form
 before comparison, a `regex` source can build a key from several groups and from an enclosing match, and any source
 can carry a static `prefix`.
 

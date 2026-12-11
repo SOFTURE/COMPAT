@@ -5,7 +5,7 @@ Snapshot: 5fab1de on claude/project-thread-q44ui9 (CMP-3 branch with CMP-4 and C
 
 ## Summary
 All five v1 layers are registered (`src/layers/registry.ts:9`) and each has its own e2e test with research
-fixtures (`test/e2e/*.test.ts`), but no single run covers the whole PETSEO acceptance table. The CLI knows only
+fixtures (`test/e2e/*.test.ts`), but no single run covers the whole ACME acceptance table. The CLI knows only
 `check` (`src/main.ts:75`); there is no `init`. There is no README. CI (`.github/workflows/ci.yml`) already runs
 typecheck, lint, tests with a real oasdiff, build and the pack test; there is no publish workflow.
 `package.json:4` still says `"private": true`, which makes `npm publish` refuse, and the version is `0.0.0`.
@@ -104,11 +104,11 @@ unparsed declarations) does not apply: `init` writes a config, it does not class
 - Which acceptance findings are in scope? F1, F2, F4, F5, F6, F7, F10 (change.md Intent). F3, F8, F9, F11, F12
   need later layers and are documented as not covered.
 - Can one synthetic repository host every fixture? Yes: the fixtures use disjoint paths
-  (`api/`, `db/migrations.sql`, `db/seed.sql`, `PETSEO.*`, `deploy/`, `.env.example`, `VPS/`, `src/`).
+  (`api/`, `db/migrations.sql`, `db/seed.sql`, `ACME.*`, `deploy/`, `.env.example`, `VPS/`, `src/`).
 - Does `npm publish` work today? No: `"private": true` (`package.json:4`).
 
 ## Open questions
-- Version of the first release → decided (auto): `0.1.0`, a pre-1.0 line while the owner tries it on PETSEO.
+- Version of the first release → decided (auto): `0.1.0`, a pre-1.0 line while the owner tries it on ACME.
 - Token or trusted publishing → decided (auto): `NPM_TOKEN` secret, as the brief names it; trusted publishing
   needs the package to exist on npm first, so it is a later switch documented in the README.
 

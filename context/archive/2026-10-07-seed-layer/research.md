@@ -17,7 +17,7 @@ Snapshot: df12940 on claude/project-thread-f6wtg4 (stacked on CMP-2 branch claud
   statement reader; the head patterns are small enough to restate.
 - Seed files are not migrations: the same file runs on every deploy, so the layer must diff the base and revision
   versions of each file (statement by statement, row by row) instead of taking only new files.
-- No PETSEO `seed.sql` is available in this environment; F6 (`seed.sql:493-511`: three new `TermsChange` templates
+- No ACME `seed.sql` is available in this environment; F6 (`seed.sql:493-511`: three new `TermsChange` templates
   under `ON CONFLICT DO UPDATE`) is reproduced as a fixture from the archived research description.
 - No SOFTURE module applies. No data, no external tool.
 

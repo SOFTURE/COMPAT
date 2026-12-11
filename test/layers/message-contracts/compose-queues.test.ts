@@ -25,7 +25,7 @@ describe("composeQueues", () => {
     const composed = composeQueues(
       source,
       found({
-        endpoint: new Map([["PETSEO.Worker.Sync", ENDPOINT]]),
+        endpoint: new Map([["ACME.Worker.Sync", ENDPOINT]]),
         group: new Map([
           ["Broadcast", BROADCAST],
           ["Sync", SYNC],
@@ -36,8 +36,8 @@ describe("composeQueues", () => {
     expect(composed).toEqual({
       ok: true,
       value: new Map([
-        ["PETSEO.Worker.Sync.Broadcast", BROADCAST],
-        ["PETSEO.Worker.Sync.Sync", SYNC],
+        ["ACME.Worker.Sync.Broadcast", BROADCAST],
+        ["ACME.Worker.Sync.Sync", SYNC],
       ]),
     });
   });
@@ -46,12 +46,12 @@ describe("composeQueues", () => {
     const composed = composeQueues(
       source,
       found({
-        endpoint: new Map([["PETSEO.Worker.Sync", ENDPOINT]]),
+        endpoint: new Map([["ACME.Worker.Sync", ENDPOINT]]),
         group: new Map([["Broadcast", BROADCAST]]),
         separator: new Map([["-", { path: "appsettings.json", line: 4 }]]),
       }),
     );
-    expect(composed.ok && [...composed.value.keys()]).toEqual(["PETSEO.Worker.Sync-Broadcast"]);
+    expect(composed.ok && [...composed.value.keys()]).toEqual(["ACME.Worker.Sync-Broadcast"]);
   });
 
   it("takes the site of the last part read from a source, and none when every part is a default", () => {
@@ -60,7 +60,7 @@ describe("composeQueues", () => {
       template: "{group}{separator}{endpoint}",
       parts: {
         group: "group",
-        endpoint: { source: "endpoint", default: "PETSEO" },
+        endpoint: { source: "endpoint", default: "ACME" },
         separator: { default: "." },
       },
     };
@@ -73,7 +73,7 @@ describe("composeQueues", () => {
       { ...groupFirst, parts: { ...groupFirst.parts, group: { source: "group", default: "All" } } },
       found({}),
     );
-    expect(onlyDefaults).toEqual({ ok: true, value: new Map([["All.PETSEO", undefined]]) });
+    expect(onlyDefaults).toEqual({ ok: true, value: new Map([["All.ACME", undefined]]) });
   });
 
   it("gives no name when a part has no value and no default", () => {
@@ -111,7 +111,7 @@ describe("composeQueueParts", () => {
     const composed = composeQueueParts(
       source,
       found({
-        endpoint: new Map([["PETSEO.Worker.Sync", ENDPOINT]]),
+        endpoint: new Map([["ACME.Worker.Sync", ENDPOINT]]),
         group: new Map([
           ["Broadcast", BROADCAST],
           ["Sync", SYNC],
@@ -122,11 +122,8 @@ describe("composeQueueParts", () => {
     expect(composed).toEqual({
       ok: true,
       value: new Map([
-        [
-          "PETSEO.Worker.Sync.Broadcast",
-          { site: BROADCAST, parts: ["PETSEO.Worker.Sync", ".", "Broadcast"] },
-        ],
-        ["PETSEO.Worker.Sync.Sync", { site: SYNC, parts: ["PETSEO.Worker.Sync", ".", "Sync"] }],
+        ["ACME.Worker.Sync.Broadcast", { site: BROADCAST, parts: ["ACME.Worker.Sync", ".", "Broadcast"] }],
+        ["ACME.Worker.Sync.Sync", { site: SYNC, parts: ["ACME.Worker.Sync", ".", "Sync"] }],
       ]),
     });
   });

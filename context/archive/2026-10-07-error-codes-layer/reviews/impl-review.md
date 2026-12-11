@@ -3,7 +3,7 @@
 Reviewed the diff against plan.md and issue #48.
 
 ## Checked
-- Acceptance: `error-codes-layer.test.ts` builds the PETSEO shape (server tags 2.2.4 and 2.3.5, mobile tags 2.0.1 and
+- Acceptance: `error-codes-layer.test.ts` builds the ACME shape (server tags 2.2.4 and 2.3.5, mobile tags 2.0.1 and
   2.2.4 with a growing `constants/api.ts` map). `Shop.Cart.NotFound` is unknown to `mobile-2.0.1` only, and
   `FeatureFlag.General.Disabled` to both refs, each as `error-code-unknown-to-client` (`needs-action`) with the
   declaration line and the lacking maps as evidence; added and removed codes are `safe`.

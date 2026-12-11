@@ -3,8 +3,8 @@ import { main } from "../../src/main.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { createIo } from "../helpers/stub-layer.js";
 
-const MESSAGES = "APP/WEB/BACKEND/API/SHARED/PETSEO.Contract.Internal.Messages";
-const WORKER = "APP/WEB/BACKEND/WORKER/PETSEO.Worker.Sync";
+const MESSAGES = "APP/WEB/BACKEND/API/SHARED/ACME.Contract.Internal.Messages";
+const WORKER = "APP/WEB/BACKEND/WORKER/ACME.Worker.Sync";
 const CONSUMER_GROUPS = `${WORKER}/ConsumerGroups.cs`;
 const APPSETTINGS = `${WORKER}/appsettings.json`;
 
@@ -13,7 +13,7 @@ const appsettings = (rabbit: Record<string, string>) =>
 
 const consumerGroups = (...groups: string[]) =>
   [
-    "namespace PETSEO.Worker.Sync;",
+    "namespace ACME.Worker.Sync;",
     "",
     "public static class ConsumerGroups",
     "{",
@@ -65,8 +65,8 @@ beforeAll(() => {
     {
       files: {
         [`${MESSAGES}/NotificationSent.cs`]:
-          "namespace PETSEO.Contract.Internal.Messages;\n\npublic sealed record NotificationSent(Guid Id);",
-        [APPSETTINGS]: appsettings({ Name: "PETSEO.Worker.Sync", GroupSeparator: "-" }),
+          "namespace ACME.Contract.Internal.Messages;\n\npublic sealed record NotificationSent(Guid Id);",
+        [APPSETTINGS]: appsettings({ Name: "ACME.Worker.Sync", GroupSeparator: "-" }),
         [CONSUMER_GROUPS]: consumerGroups("Notifications"),
       },
       tag: "2.2.4",
@@ -74,7 +74,7 @@ beforeAll(() => {
     {
       // The library upgrade drops the separator setting and its default becomes "."; a group is added.
       files: {
-        [APPSETTINGS]: appsettings({ Name: "PETSEO.Worker.Sync" }),
+        [APPSETTINGS]: appsettings({ Name: "ACME.Worker.Sync" }),
         [CONSUMER_GROUPS]: consumerGroups("Notifications", "Broadcast"),
       },
       tag: "2.3.5",
@@ -114,7 +114,7 @@ describe("message-contracts composed queues (issue #47)", () => {
     const { layer } = await runCheck("2.3.5", "2.3.6");
     expect(layer.status).toBe("ran");
     expect(summarize(layer.findings)).toEqual([
-      ["queue-added", "rollback-risk", "group-queues", "PETSEO.Worker.Sync.Digest"],
+      ["queue-added", "rollback-risk", "group-queues", "ACME.Worker.Sync.Digest"],
     ]);
     expect(layer.findings[0].evidence).toEqual([
       expect.objectContaining({ side: "revision", ref: "2.3.6", path: CONSUMER_GROUPS, line: 7 }),
@@ -131,9 +131,9 @@ describe("message-contracts composed queues (issue #47)", () => {
   it("reports a separator change as every group queue removed and added under its new name", async () => {
     const { layer } = await runCheck("2.2.4", "2.3.5");
     expect(summarize(layer.findings)).toEqual([
-      ["queue-removed", "needs-action", "group-queues", "PETSEO.Worker.Sync-Notifications"],
-      ["queue-added", "rollback-risk", "group-queues", "PETSEO.Worker.Sync.Notifications"],
-      ["queue-added", "rollback-risk", "group-queues", "PETSEO.Worker.Sync.Broadcast"],
+      ["queue-removed", "needs-action", "group-queues", "ACME.Worker.Sync-Notifications"],
+      ["queue-added", "rollback-risk", "group-queues", "ACME.Worker.Sync.Notifications"],
+      ["queue-added", "rollback-risk", "group-queues", "ACME.Worker.Sync.Broadcast"],
     ]);
     expect(layer.findings[0].evidence).toEqual([
       expect.objectContaining({ side: "base", ref: "2.2.4", path: CONSUMER_GROUPS, line: 5 }),

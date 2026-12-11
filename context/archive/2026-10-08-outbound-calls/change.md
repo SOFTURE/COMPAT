@@ -5,7 +5,7 @@ status: archived
 # Change: outbound-calls
 
 Source: issue #111. Report external API hosts and paths the revision starts calling with a credential production
-already has (PETSEO 2.2.4 → 2.3.7: `GoogleGeoLocationResolver` calls `geocode/json` with the Places key).
+already has (ACME 2.2.4 → 2.3.7: `GoogleGeoLocationResolver` calls `geocode/json` with the Places key).
 
 Acceptance:
 1. a host or path captured at the revision and not at the base is `outbound-added`, `needs-action`, with the evidence line;

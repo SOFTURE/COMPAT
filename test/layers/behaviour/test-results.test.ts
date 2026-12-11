@@ -26,7 +26,7 @@ const JUNIT = `<?xml version="1.0"?>
 const TRX = `<?xml version="1.0" encoding="utf-8"?>
 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
   <Results>
-    <UnitTestResult testId="1" testName="PETSEO.Integration.Tests.PetsTests.Returns_count" outcome="Passed"/>
+    <UnitTestResult testId="1" testName="ACME.Integration.Tests.PetsTests.Returns_count" outcome="Passed"/>
     <UnitTestResult testId="2" testName="Parses_query" outcome="Failed">
       <Output><ErrorInfo><Message>Assert.Equal() Failure
 Expected: 1.5
@@ -37,7 +37,7 @@ Actual:   15</Message><StackTrace>at x</StackTrace></ErrorInfo></Output>
     <UnitTestResult testId="5" testName="Not_run" outcome="NotExecuted"/>
   </Results>
   <TestDefinitions>
-    <UnitTest id="1"><TestMethod className="PETSEO.Integration.Tests.PetsTests" name="Returns_count"/></UnitTest>
+    <UnitTest id="1"><TestMethod className="ACME.Integration.Tests.PetsTests" name="Returns_count"/></UnitTest>
     <UnitTest id="2"><TestMethod className="Api.QueryTests, Api.Tests, Version=1.0.0.0" name="Parses_query"/></UnitTest>
   </TestDefinitions>
 </TestRun>`;
@@ -83,8 +83,8 @@ describe("parseTestResults", () => {
       ok: true,
       value: [
         {
-          name: "PETSEO.Integration.Tests.PetsTests.Returns_count",
-          scope: "PETSEO.Integration.Tests.PetsTests",
+          name: "ACME.Integration.Tests.PetsTests.Returns_count",
+          scope: "ACME.Integration.Tests.PetsTests",
           outcome: "passed",
           message: "",
           file: "TestResults/run.trx",
