@@ -10,8 +10,8 @@ evidence, and a gate that counts `failed` layers. The new layer is a pure text j
 It finds enum declarations in C# and TypeScript sources at both refs, parses their members (names, explicit and
 implicit values, attributes and comments in between), and compares them per persisted enum with storage-aware
 rules. The list of persisted enums comes from the config, by name or by discovery (glob + regex with a capture
-group, PETSEO: `ConfigureEnum<T>` in the DbContext). F7 is the acceptance case: a member added to a string-stored
-enum is `rollback-risk`, with the discovery site (`PetseoDbContext.cs:188`) as evidence.
+group, ACME: `ConfigureEnum<T>` in the DbContext). F7 is the acceptance case: a member added to a string-stored
+enum is `rollback-risk`, with the discovery site (`AcmeDbContext.cs:188`) as evidence.
 
 ## Current state
 - Layer contract: `src/layers/layer.ts:20-33` (`Layer`, `defineLayer`), `LayerContext` with `base`, `revision`,

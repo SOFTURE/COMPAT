@@ -8,7 +8,7 @@ const CONSUMERS = "Worker/Consumers";
 
 const contracts = (...extra: string[]) =>
   [
-    "namespace PETSEO.Contract.Internal.Messages;",
+    "namespace ACME.Contract.Internal.Messages;",
     "",
     "public sealed record OrderPlaced(Guid OrderId);",
     "public sealed record OrderShipped(Guid OrderId);",
@@ -19,7 +19,7 @@ const contracts = (...extra: string[]) =>
 
 const consumer = (message: string) =>
   [
-    "namespace PETSEO.Worker.Sync.Consumers;",
+    "namespace ACME.Worker.Sync.Consumers;",
     "",
     `public sealed class ${message}Consumer : IConsumer<${message}>`,
     "{",
@@ -35,14 +35,14 @@ const LAYER = {
       name: "broadcast-group",
       files: `${CONSUMERS}/Broadcast/*.cs`,
       pattern: "IConsumer<(?<message>[\\w.]+)>",
-      queue: "PETSEO.Worker.Sync.Broadcast",
+      queue: "ACME.Worker.Sync.Broadcast",
     },
     {
       kind: "regex",
       name: "default",
       files: `${CONSUMERS}/**/*.cs`,
       pattern: "IConsumer<(?<message>[\\w.]+)>",
-      queue: "PETSEO.Worker.Sync",
+      queue: "ACME.Worker.Sync",
       exclude: ["broadcast-group"],
     },
   ],
@@ -122,8 +122,8 @@ describe("message-contracts consumers", () => {
     );
     expect(layer.notes).toEqual(
       expect.arrayContaining([
-        'consumer source "broadcast-group" (PETSEO.Worker.Sync.Broadcast): 0 consumed message(s) at the base, 1 in the revision',
-        'consumer source "default" (PETSEO.Worker.Sync): 4 consumed message(s) at the base, 4 in the revision',
+        'consumer source "broadcast-group" (ACME.Worker.Sync.Broadcast): 0 consumed message(s) at the base, 1 in the revision',
+        'consumer source "default" (ACME.Worker.Sync): 4 consumed message(s) at the base, 4 in the revision',
       ]),
     );
   });
@@ -147,21 +147,21 @@ describe("message-contracts consumers", () => {
         "needs-action",
         "default",
         "InvoiceIssued",
-        "consumed from PETSEO.Worker.Sync at the base, not in the revision (no consumer left): messages already in PETSEO.Worker.Sync get no consumer; drain it before the deploy, or keep its consumer for one release",
+        "consumed from ACME.Worker.Sync at the base, not in the revision (no consumer left): messages already in ACME.Worker.Sync get no consumer; drain it before the deploy, or keep its consumer for one release",
       ],
       [
         "message-consumer-removed",
         "needs-action",
         "default",
         "OrderPlaced",
-        "consumed from PETSEO.Worker.Sync at the base, not in the revision (no consumer left): messages already in PETSEO.Worker.Sync get no consumer; drain it before the deploy, or keep its consumer for one release",
+        "consumed from ACME.Worker.Sync at the base, not in the revision (no consumer left): messages already in ACME.Worker.Sync get no consumer; drain it before the deploy, or keep its consumer for one release",
       ],
       [
         "message-consumer-moved",
         "needs-action",
         "broadcast-group",
         "OrderShipped",
-        "consumed from PETSEO.Worker.Sync at the base and from PETSEO.Worker.Sync.Broadcast in the revision: messages already in PETSEO.Worker.Sync get no consumer after the deploy, and after a rollback the base build does not consume PETSEO.Worker.Sync.Broadcast; drain PETSEO.Worker.Sync first, or keep the old endpoint for one release",
+        "consumed from ACME.Worker.Sync at the base and from ACME.Worker.Sync.Broadcast in the revision: messages already in ACME.Worker.Sync get no consumer after the deploy, and after a rollback the base build does not consume ACME.Worker.Sync.Broadcast; drain ACME.Worker.Sync first, or keep the old endpoint for one release",
       ],
     ]);
     const moved = layer.findings.find((finding: Finding) => finding.id === "message-consumer-moved");

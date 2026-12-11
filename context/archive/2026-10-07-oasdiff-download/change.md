@@ -14,7 +14,7 @@ A consumer without a Go toolchain gets the `openapi` layer working with no manua
 pinned oasdiff release, verifies it against a checksum shipped in the package and caches it.
 
 ## Context
-Dogfooding on PETSEO (macOS, no Go) needed a manual download, a manual checksum check and
+Dogfooding on ACME (macOS, no Go) needed a manual download, a manual checksum check and
 `layers.openapi.oasdiff.path`. `locateOasdiff` only knew PATH and config; a missing binary skipped the layer.
 
 ## Constraints

@@ -3,7 +3,7 @@
 Input: change.md, issue #46. Complexity: small (1 phase; `init` only).
 
 ## Goal
-- On a PETSEO-like repository, `init` writes the production compose file and the server `.env` example only,
+- On a ACME-like repository, `init` writes the production compose file and the server `.env` example only,
   skips `TESTS/` compose files and the Expo app's `.env.example` and `package.json`, and says so on stderr.
 - With NuGet, `dependencies.ignore` lists the test packages of the issue.
 - Ansible templates, env lookups, asserts and workflow secrets become regex sources; one `deploy` chain has the

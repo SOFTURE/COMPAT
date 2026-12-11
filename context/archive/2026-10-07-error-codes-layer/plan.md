@@ -15,7 +15,7 @@ Input: change.md, research.md, issue #48, `src/resolve/ref-list.ts`, `src/layers
   }]
 }
 ```
-On the PETSEO shape, every code new in the revision that `mobile@2.0.1 … 2.2.4` does not translate becomes
+On the ACME shape, every code new in the revision that `mobile@2.0.1 … 2.2.4` does not translate becomes
 `error-code-unknown-to-client` (`needs-action`) naming the refs that lack it; added and removed codes are `safe`.
 
 **Out of scope:** tying codes to the operations that return them (the issue's "optional precision later"; stays a

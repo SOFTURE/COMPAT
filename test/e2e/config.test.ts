@@ -10,7 +10,7 @@ const files = (side: "base" | "revision") => ({
   "deploy/docker-compose.yml": fixture(side, "docker-compose.yml"),
   ".env.example": fixture(side, ".env.example"),
   "VPS/ANSIBLE/roles/app/tasks/main.yml": fixture(side, "main.yml"),
-  "src/Petseo.Api/Settings/ApiSettings.cs": fixture(side, "ApiSettings.cs"),
+  "src/Acme.Api/Settings/ApiSettings.cs": fixture(side, "ApiSettings.cs"),
 });
 const sources = [
   { kind: "compose" },
@@ -121,7 +121,7 @@ describe("config layer end to end (research F10)", () => {
     expect(baseUrl?.evidence.map((e) => `${e.path}:${e.line}`)).toEqual([
       "VPS/ANSIBLE/roles/app/tasks/main.yml:5",
       "deploy/docker-compose.yml:7",
-      "src/Petseo.Api/Settings/ApiSettings.cs:10",
+      "src/Acme.Api/Settings/ApiSettings.cs:10",
     ]);
   });
 

@@ -3,13 +3,13 @@ import { main } from "../../src/main.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { createIo } from "../helpers/stub-layer.js";
 
-const MESSAGES = "APP/SHARED/PETSEO.Contract.Internal.Messages";
-const ADMIN = "APP/ADMIN/PETSEO.Admin.Api";
-const WORKER = "APP/WORKER/PETSEO.Worker.Sync";
-const TESTS = "APP/TESTS/PETSEO.Integration.Tests";
+const MESSAGES = "APP/SHARED/ACME.Contract.Internal.Messages";
+const ADMIN = "APP/ADMIN/ACME.Admin.Api";
+const WORKER = "APP/WORKER/ACME.Worker.Sync";
+const TESTS = "APP/TESTS/ACME.Integration.Tests";
 
 const message = (name: string) =>
-  ["namespace PETSEO.Contract.Internal.Messages;", "", `public sealed record ${name}(Guid Id);`].join("\n");
+  ["namespace ACME.Contract.Internal.Messages;", "", `public sealed record ${name}(Guid Id);`].join("\n");
 
 const csproj = '<Project Sdk="Microsoft.NET.Sdk"></Project>';
 
@@ -21,10 +21,10 @@ beforeAll(() => {
   repo = createRepo([
     {
       files: {
-        [`${MESSAGES}/PETSEO.Contract.Internal.Messages.csproj`]: csproj,
+        [`${MESSAGES}/ACME.Contract.Internal.Messages.csproj`]: csproj,
         [`${MESSAGES}/NotificationSent.cs`]: message("NotificationSent"),
-        [`${ADMIN}/PETSEO.Admin.Api.csproj`]: csproj,
-        [`${WORKER}/PETSEO.Worker.Sync.csproj`]: csproj,
+        [`${ADMIN}/ACME.Admin.Api.csproj`]: csproj,
+        [`${WORKER}/ACME.Worker.Sync.csproj`]: csproj,
       },
       tag: "2.2.4",
     },
@@ -37,7 +37,7 @@ beforeAll(() => {
         [`${MESSAGES}/BroadcastAudited.cs`]: message("BroadcastAudited"),
         [`${MESSAGES}/BroadcastDraft.cs`]: message("BroadcastDraft"),
         [`${ADMIN}/Events/OnNotificationBroadcastRequestedEvent.cs`]: [
-          "namespace PETSEO.Admin.Api.Events;",
+          "namespace ACME.Admin.Api.Events;",
           "",
           "public sealed class OnNotificationBroadcastRequestedEvent(IPublishEndpoint bus)",
           "{",
@@ -46,7 +46,7 @@ beforeAll(() => {
           "}",
         ].join("\n"),
         [`${WORKER}/Consumers/BroadcastConsumer.cs`]: [
-          "namespace PETSEO.Worker.Sync.Consumers;",
+          "namespace ACME.Worker.Sync.Consumers;",
           "",
           "public sealed class BroadcastConsumer : IConsumer<NotificationBroadcastRequestedMessage>, IConsumer<BroadcastScheduled>",
           "{",
@@ -55,7 +55,7 @@ beforeAll(() => {
           "        context.Publish<BroadcastScheduled>(new { context.Message.Id });",
           "}",
         ].join("\n"),
-        [`${TESTS}/PETSEO.Integration.Tests.csproj`]: csproj,
+        [`${TESTS}/ACME.Integration.Tests.csproj`]: csproj,
         [`${TESTS}/BroadcastTests.cs`]: [
           "public sealed class AuditConsumer : IConsumer<BroadcastAudited> { }",
           "public sealed class BroadcastTests { void Run() => harness.Bus.Publish(new BroadcastAudited(Guid.Empty)); }",
@@ -91,19 +91,19 @@ describe("message-contracts deploy order (issue #105)", () => {
       ]),
     ).toEqual([
       // Published and consumed only by a test project, and named only in a comment: no production publisher.
-      ["message-added", "safe", "PETSEO.Contract.Internal.Messages.BroadcastAudited"],
-      ["message-added", "safe", "PETSEO.Contract.Internal.Messages.BroadcastDraft"],
+      ["message-added", "safe", "ACME.Contract.Internal.Messages.BroadcastAudited"],
+      ["message-added", "safe", "ACME.Contract.Internal.Messages.BroadcastDraft"],
       // Published and consumed by the same project, which deploys as one.
-      ["message-added", "safe", "PETSEO.Contract.Internal.Messages.BroadcastScheduled"],
+      ["message-added", "safe", "ACME.Contract.Internal.Messages.BroadcastScheduled"],
       [
         "message-added",
         "needs-action",
-        "PETSEO.Contract.Internal.Messages.NotificationBroadcastRequestedMessage",
+        "ACME.Contract.Internal.Messages.NotificationBroadcastRequestedMessage",
       ],
     ]);
     expect(layer.findings.at(-1).message).toBe(
-      "the type is new in the revision, published by PETSEO.Admin.Api " +
-        `(${ADMIN}/Events/OnNotificationBroadcastRequestedEvent.cs:6) and consumed by PETSEO.Worker.Sync ` +
+      "the type is new in the revision, published by ACME.Admin.Api " +
+        `(${ADMIN}/Events/OnNotificationBroadcastRequestedEvent.cs:6) and consumed by ACME.Worker.Sync ` +
         `(${WORKER}/Consumers/BroadcastConsumer.cs:3): deploy the consumer (or declare its topology) before the ` +
         "publisher, or messages published in between are dropped; after a rollback, drain or delete its queue",
     );

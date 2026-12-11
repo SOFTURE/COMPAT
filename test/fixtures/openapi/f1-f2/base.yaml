@@ -1,6 +1,6 @@
 openapi: 3.0.3
 info:
-  title: PETSEO B2C (fixture)
+  title: ACME B2C (fixture)
   version: "1"
 paths:
   /api/pets/{petId}/medications:

@@ -17,7 +17,7 @@ both refs and the queue names of configured regex sources, and reports:
 | `message-property-removed`, `message-property-type-changed` | `breaking` |
 | enums declared in the sources | persisted-enums ids and rules, `string` storage by default |
 
-PETSEO F8 is reproduced end to end: three messages and one queue added, all `safe`; a namespace move is
+ACME F8 is reproduced end to end: three messages and one queue added, all `safe`; a namespace move is
 `message-renamed`, `breaking`.
 
 **Out of scope:** ApiCompat on built assemblies (backlog); base types outside the sources; message topology beyond
@@ -81,7 +81,7 @@ helper duplication (two small copies; extract when a third layer needs it).
 1. Parser: `parse-contracts.ts` + tests (every literal form, records, classes, interfaces, nested, generic, partial,
    inheritance, attributes, directives, safety net).
 2. Comparison and layer: `config.ts`, `compare-contracts.ts`, `message-contracts-layer.ts` (queue scanning included), registry
-   line, init detector, README section, unit tests and the PETSEO F8 e2e test.
+   line, init detector, README section, unit tests and the ACME F8 e2e test.
 3. Gates and review: typecheck, lint, test, build + pack test; impl review; archive.
 
 ## Progress

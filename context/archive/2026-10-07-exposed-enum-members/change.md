@@ -18,7 +18,7 @@ it re-classifies the finding: no live client ref branches on the field (switch, 
 with evidence; one does → the class stays and the branch sites become evidence.
 
 ## Context
-GitHub issue #15. PETSEO `2.3.4` adds `NotificationType.TermsChange`, returned in `NotificationDto.type`, which the
+GitHub issue #15. ACME `2.3.4` adds `NotificationType.TermsChange`, returned in `NotificationDto.type`, which the
 exported spec types as `string`, so oasdiff reports nothing. Builds on the refinement contract of #14 (PR #34).
 
 ## Constraints

@@ -7,7 +7,7 @@ describe("message-contracts config", () => {
   it("applies defaults", () => {
     const parsed = messageContractsConfigSchema.parse({
       sources: [source],
-      queues: [{ kind: "regex", name: "q", files: "**/Queues.cs", pattern: '"(PETSEO\\.[\\w.]+)"' }],
+      queues: [{ kind: "regex", name: "q", files: "**/Queues.cs", pattern: '"(ACME\\.[\\w.]+)"' }],
     });
     expect(parsed.sources[0]?.enumStorage).toBe("string");
     expect(parsed.queues?.[0]).toMatchObject({ flags: "", comments: "slash", report: true });
@@ -43,7 +43,7 @@ describe("message-contracts config", () => {
       "a part missing from the template",
       { template: "{endpoint}.{group}", parts: { endpoint: "endpoint", group: "group", separator: "group" } },
     ],
-    ["a template without placeholders", { template: "PETSEO", parts: {} }],
+    ["a template without placeholders", { template: "ACME", parts: {} }],
     [
       "a part with neither source nor default",
       { parts: { endpoint: "endpoint", group: "group", separator: {} } },
@@ -61,7 +61,7 @@ describe("message-contracts config", () => {
     ["an unknown key", { sources: [{ ...source, typo: 1 }] }],
     [
       "a queue pattern without a group",
-      { sources: [source], queues: [{ kind: "regex", name: "q", files: "x", pattern: "PETSEO" }] },
+      { sources: [source], queues: [{ kind: "regex", name: "q", files: "x", pattern: "ACME" }] },
     ],
     [
       "an invalid queue pattern",
@@ -93,7 +93,7 @@ describe("message-contracts config", () => {
       name: "default",
       files: "Consumers/**/*.cs",
       pattern: "IConsumer<(?<message>\\w+)>",
-      queue: "PETSEO.Worker.Sync",
+      queue: "ACME.Worker.Sync",
       ...extra,
     });
 

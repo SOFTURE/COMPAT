@@ -14,7 +14,7 @@ archived_at: 2026-10-07
 solution share one `dotnet build` per side instead of one build per API per side.
 
 ## Context
-On PETSEO `init` proposed five `serve` sources: one was a class library (`dotnet run` fails), one never registers
+On ACME `init` proposed five `serve` sources: one was a class library (`dotnet run` fails), one never registers
 a Swagger document (the layer times out), and the five `dotnet run` commands built the same solution ten times in
 parallel (issue #44).
 

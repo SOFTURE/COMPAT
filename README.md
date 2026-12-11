@@ -406,7 +406,7 @@ of them enabled; it adds no findings of its own. What each live ref calls also s
       "name": "mobile",
       "api": "b2c",
       "refs": { "tags": "mobile-2.*", "since": "2.0.1" },
-      "generatedClient": { "kind": "typescript", "path": "APP/MOBILE/B2C/services/api/petseo.client.ts" },
+      "generatedClient": { "kind": "typescript", "path": "APP/MOBILE/B2C/services/api/acme.client.ts" },
       "sources": ["APP/MOBILE/B2C/{app,components,services,hooks}/**/*.{ts,tsx}"]
     }
   ]
@@ -1066,12 +1066,12 @@ System.Text.Json reads them, and compares the queue names your patterns find.
 ```json
 {
   "sources": [
-    { "name": "internal", "language": "csharp", "files": "src/PETSEO.Contract.Internal.Messages/**/*.cs" }
+    { "name": "internal", "language": "csharp", "files": "src/ACME.Contract.Internal.Messages/**/*.cs" }
   ],
   "queues": [
-    { "kind": "regex", "name": "consumers", "files": "**/ConsumerGroups.cs", "pattern": "\"(?<queue>PETSEO\\.[\\w.]+)\"" }
+    { "kind": "regex", "name": "consumers", "files": "**/ConsumerGroups.cs", "pattern": "\"(?<queue>ACME\\.[\\w.]+)\"" }
   ],
-  "accept": [{ "id": "message-property-added", "subject": "PETSEO.Messages.OrderPlaced.Total", "reason": "consumers deployed first" }]
+  "accept": [{ "id": "message-property-added", "subject": "ACME.Messages.OrderPlaced.Total", "reason": "consumers deployed first" }]
 }
 ```
 
@@ -1123,10 +1123,10 @@ layer compares it at both refs:
 ```json
 {
   "consumers": [
-    { "kind": "regex", "name": "broadcast-group", "files": "src/PETSEO.Worker.Sync/Consumers/**/TermsChange/*.cs",
-      "pattern": "IConsumer<(?<message>\\w+)>", "queue": "PETSEO.Worker.Sync.Broadcast" },
-    { "kind": "regex", "name": "default", "files": "src/PETSEO.Worker.Sync/Consumers/**/*.cs",
-      "pattern": "IConsumer<(?<message>\\w+)>", "queue": "PETSEO.Worker.Sync", "exclude": ["broadcast-group"] }
+    { "kind": "regex", "name": "broadcast-group", "files": "src/ACME.Worker.Sync/Consumers/**/TermsChange/*.cs",
+      "pattern": "IConsumer<(?<message>\\w+)>", "queue": "ACME.Worker.Sync.Broadcast" },
+    { "kind": "regex", "name": "default", "files": "src/ACME.Worker.Sync/Consumers/**/*.cs",
+      "pattern": "IConsumer<(?<message>\\w+)>", "queue": "ACME.Worker.Sync", "exclude": ["broadcast-group"] }
   ]
 }
 ```
@@ -1152,9 +1152,9 @@ consumer. `queueFrom` instead takes the queue from a source of `queues`, resolve
 ```json
 {
   "consumers": [
-    { "kind": "regex", "name": "broadcast-group", "files": "src/PETSEO.Worker.Sync/Consumers/**/TermsChange/*.cs",
+    { "kind": "regex", "name": "broadcast-group", "files": "src/ACME.Worker.Sync/Consumers/**/TermsChange/*.cs",
       "pattern": "IConsumer<(?<message>\\w+)>", "queueFrom": "group-queues", "select": "Broadcast" },
-    { "kind": "regex", "name": "default-endpoint", "files": "src/PETSEO.Worker.Sync/Consumers/**/*.cs",
+    { "kind": "regex", "name": "default-endpoint", "files": "src/ACME.Worker.Sync/Consumers/**/*.cs",
       "pattern": "IConsumer<(?<message>\\w+)>", "queueFrom": "rabbit-endpoint", "exclude": ["broadcast-group"] }
   ]
 }
@@ -1162,7 +1162,7 @@ consumer. `queueFrom` instead takes the queue from a source of `queues`, resolve
 
 `queueFrom` names a `regex` or `composed` queue source (`report: false` ones too). Without `select` the source must
 give exactly one name at the ref. `select` keeps the names of which a part value equals it exactly: for a `composed`
-source the value of any `{part}` (here the `group` part `Broadcast` picks `PETSEO.Worker.Sync.Broadcast`), for a
+source the value of any `{part}` (here the `group` part `Broadcast` picks `ACME.Worker.Sync.Broadcast`), for a
 `regex` source the whole name. When the source, after `select`, gives no name or several at a ref, or the source itself
 failed, the layer fails without consumer findings and names the consumer source, the queue source and the ref. With
 `queueFrom`, an endpoint rename reports every consumer of an existing message as `message-consumer-moved`.
@@ -1221,14 +1221,14 @@ materialized tree of its side.
   "start": { "run": "SCRIPTS/rebuild-integration-stack.sh", "timeoutSeconds": 1800 },
   "verify": { "run": "docker run --rm --entrypoint cat ghcr.io/acme/api:ci /app/REVISION", "expect": "{commit}" },
   "test": {
-    "run": "dotnet test APP/API/TESTS/PETSEO.Integration.Tests --logger trx",
+    "run": "dotnet test APP/API/TESTS/ACME.Integration.Tests --logger trx",
     "results": { "kind": "trx", "path": "**/TestResults/*.trx" }
   },
   "stop": { "run": "docker compose -f VPS/DOCKER/TESTS/docker-compose.integration-tests.yml down -v" },
   "collect": { "run": "docker compose -f VPS/DOCKER/TESTS/docker-compose.integration-tests.yml logs --no-color" },
   "retries": 1,
   "baseline": true,
-  "accept": [{ "test": "PETSEO.Integration.Tests.Legacy.*", "reason": "asserts the old paging on purpose" }]
+  "accept": [{ "test": "ACME.Integration.Tests.Legacy.*", "reason": "asserts the old paging on purpose" }]
 }
 ```
 
@@ -1279,7 +1279,7 @@ commands: nothing in a repository says how its stack starts. The materialized tr
 
 ## What it does not check yet
 
-The v1 acceptance case is the PETSEO 2.2.4 → 2.3.4 release. The tool reproduces its HTTP contract, schema, data
+The v1 acceptance case is the ACME 2.2.4 → 2.3.4 release. The tool reproduces its HTTP contract, schema, data
 migration, seed, persisted enum, configuration and dependency findings (covered by `test/e2e/acceptance.test.ts`), and
 its message contracts and queues (`test/e2e/message-contracts.test.ts`). Query-string binding changes, push payloads
 opened by old app versions and behaviour of refactored code are caught only by your own black-box tests through the

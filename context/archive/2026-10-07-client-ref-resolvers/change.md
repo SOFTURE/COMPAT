@@ -17,7 +17,7 @@ that resolves to the head commits of all successful runs of a workflow, at or ab
 The layer notes name what each resolver resolved to.
 
 ## Context
-GitHub issue #41 (PETSEO: web clients ship with the server, mobile builds come from `eas-prod.yml` runs on tags
+GitHub issue #41 (ACME: web clients ship with the server, mobile builds come from `eas-prod.yml` runs on tags
 interleaved with server tags). Base-ref resolvers come from #21. Issue #48 (`error-codes`) will read client
 translation maps at the same live client refs, so the ref-list schema and resolver live in `src/resolve/`, not in
 the client-usage layer.

@@ -13,7 +13,7 @@ const summary = (declaration: EnumDeclaration | undefined) =>
 describe("parseEnums for C#", () => {
   it("parses attributes, comments, a base type, explicit values and implicit numbering", () => {
     const text = [
-      "namespace Petseo.Domain;", // 1
+      "namespace Acme.Domain;", // 1
       "", // 2
       "/// <summary>Kinds of notifications.</summary>", // 3
       '[Flags, Description("a, {b}")]', // 4

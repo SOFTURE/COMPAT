@@ -15,7 +15,7 @@ production) is checked without a hand-written wrapper script: the tool starts th
 spec, and always stops the app and its children.
 
 ## Context
-Dogfooding on PETSEO `2.2.4 -> 2.3.4` needed a ~20 line bash wrapper per API, with port collisions between the
+Dogfooding on ACME `2.2.4 -> 2.3.4` needed a ~20 line bash wrapper per API, with port collisions between the
 parallel sides, a `401` behind an internal API key, diagnostics that hid the HTTP status, and orphaned processes
 (issue #11). Base and revision are prepared in parallel since issue #12.
 

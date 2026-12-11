@@ -177,7 +177,7 @@ export class MedicationsClient {
     await this.axios.put("/api/medications", body);
   }
 }`,
-      "services/api/petseo.client.ts",
+      "services/api/acme.client.ts",
     );
 
     it("does not read a method declared with a return type as a call", () => {

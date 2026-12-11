@@ -8,8 +8,8 @@ GO
 
 MERGE INTO [dbo].[EmailTemplates] WITH (HOLDLOCK) AS [target]
 USING (VALUES
-    (101, N'Welcome', N'en', N'Welcome to PetSeo', N'Hello {{name}}, welcome aboard.'),
-    (102, N'Welcome', N'en-GB', N'Welcome to PetSeo (UK)', N'Hi {{name}}, welcome.'),
+    (101, N'Welcome', N'en', N'Welcome to Acme', N'Hello {{name}}, welcome aboard.'),
+    (102, N'Welcome', N'en-GB', N'Welcome to Acme (UK)', N'Hi {{name}}, welcome.'),
     (201, N'PasswordReset', N'en', N'Reset your password', N'Use this link: {{link}}'),
     (501, N'TermsChange', N'en', N'Our terms are changing', N'Read the new terms: {{link}}'),
     (502, N'TermsChange', N'en-GB', N'Our terms are changing (UK)', N'New terms: {{link}}'),

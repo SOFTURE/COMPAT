@@ -3,8 +3,8 @@ import { main } from "../../src/main.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { createIo } from "../helpers/stub-layer.js";
 
-const ENUM_PATH = "PETSEO.Domain/Notifications/NotificationType.cs";
-const CLIENT_PATH = "APP/MOBILE/services/api/petseo.client.ts";
+const ENUM_PATH = "ACME.Domain/Notifications/NotificationType.cs";
+const CLIENT_PATH = "APP/MOBILE/services/api/acme.client.ts";
 const SCREEN_PATH = "APP/MOBILE/app/notifications.tsx";
 
 const notificationType = (...extra: string[]) =>

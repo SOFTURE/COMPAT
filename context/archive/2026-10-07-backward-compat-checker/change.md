@@ -17,11 +17,11 @@ contracts, configuration, behaviour). Each finding is classified as `safe`, `nee
 main use case: deploying the server ahead of a mobile app that is still waiting for store review, while older app
 builds keep calling the API.
 
-The tool is a new SOFTURE package published on npm, usable in every SOFTURE project, not only in PETSEO. PETSEO is
+The tool is a new SOFTURE package published on npm, usable in every SOFTURE project, not only in ACME. ACME is
 the first consumer and the acceptance case.
 
 ## Context
-Origin: the owner's request on 2026-10-07, after a manual analysis of PETSEO `2.2.4` (production) against `2.3.4` (DEV).
+Origin: the owner's request on 2026-10-07, after a manual analysis of ACME `2.2.4` (production) against `2.3.4` (DEV).
 The owner wanted 100% certainty that the server could ship before the B2C app passes review. The analysis took one
 long session: oasdiff on locally generated OpenAPI specs, plus three agents reading the migrations, the worker and
 messaging, and every contract the 2.2.4 app uses. The owner then asked for an internet search for existing tools and
@@ -37,15 +37,15 @@ for a CLI, based on Swagger and SQL, so the next release does not need a manual 
 > will create folders in the right directories and you will move the whole analysis of this tool there. I would
 > like it to be an npm tool, available from npm.
 
-What is known today is in `research.md`: the tool landscape, the stacks of the SOFTURE projects, the PETSEO
+What is known today is in `research.md`: the tool landscape, the stacks of the SOFTURE projects, the ACME
 2.2.4 → 2.3.4 findings that serve as acceptance fixtures, and a first design sketch.
 
 ## Constraints
-- **Home:** the repository `SOFTURE/COMPAT`. The change was drafted in PETSEO on 2026-10-07 and moved here the
-  same day; nothing of it stays in PETSEO. PETSEO is the first consumer and the acceptance case (`research.md` §1),
+- **Home:** the repository `SOFTURE/COMPAT`. The change was drafted in ACME on 2026-10-07 and moved here the
+  same day; nothing of it stays in ACME. ACME is the first consumer and the acceptance case (`research.md` §1),
   not the place where the tool is built.
 - **Public repository** (owner's decision, 2026-10-07), so any project can use it. It never holds secrets.
-  `research.md` names PETSEO paths and secret *names* (no values) as acceptance fixtures; that is intended.
+  `research.md` names ACME paths and secret *names* (no values) as acceptance fixtures; that is intended.
 - **Distribution:** an npm package with a `bin`, Node >= 22. Follow the SOFTURE npm conventions of
   `@softure-ai/skills` and `@softure-ai/deploy`: `type: module`, `publishConfig.access: public`,
   `provenance: true`, MIT.
@@ -60,8 +60,8 @@ What is known today is in `research.md`: the tool landscape, the stacks of the S
   repository), binary `softure-compat`, repository `SOFTURE/COMPAT`.
 
 ## Notes
-- 2026-10-07: research written from the PETSEO 2.2.4 → 2.3.4 analysis.
-- 2026-10-07: names decided and the folder moved from PETSEO into `SOFTURE/COMPAT`. Next step: `softure-plan`.
+- 2026-10-07: research written from the ACME 2.2.4 → 2.3.4 analysis.
+- 2026-10-07: names decided and the folder moved from ACME into `SOFTURE/COMPAT`. Next step: `softure-plan`.
 - 2026-10-07: the owner handed the project over for autonomous delivery. The intent above is the product goal of
   roadmap v1 (`context/foundation/roadmap.md`). This change delivers its first item, CMP-1: the core command
   (config, git refs, finding model, reports, exit codes) and the `openapi` layer. The other v1 layers are

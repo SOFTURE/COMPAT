@@ -10,7 +10,7 @@ archived_at: 2026-10-07
 ---
 
 ## Intent
-`softure-compat check` gets a `seed` layer for scripts that run on every deploy (PETSEO `seed.sql`). New upserted rows
+`softure-compat check` gets a `seed` layer for scripts that run on every deploy (ACME `seed.sql`). New upserted rows
 are `safe`; statements that overwrite or delete existing rows, or inserts without a conflict guard, are
 `needs-action`, each with evidence.
 

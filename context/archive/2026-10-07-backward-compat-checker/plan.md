@@ -20,7 +20,7 @@ missing oasdiff binary reads as `skipped`, never as `safe`. The core exposes the
 finding model, the layer registry and the composed config schema that CMP-2 to CMP-5 plug into.
 
 **Out of scope:** the `sql-migrations`, `seed`, `persisted-enums` and `config` layers (CMP-2 to CMP-5); README,
-`init`, the npm publish workflow and the PETSEO end-to-end acceptance fixture (CMP-6); the later layers and a pinned
+`init`, the npm publish workflow and the ACME end-to-end acceptance fixture (CMP-6); the later layers and a pinned
 oasdiff download (`context/backlog/later-layers.md`); removing `"private": true` and bumping the version (CMP-6,
 release is the owner's).
 

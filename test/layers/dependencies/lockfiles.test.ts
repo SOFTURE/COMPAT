@@ -219,7 +219,7 @@ describe("readNugetLock", () => {
     '        "type": "Transitive",',
     '        "resolved": "8.0.0"',
     "      },",
-    '      "Petseo.Domain": { "type": "Project" }',
+    '      "Acme.Domain": { "type": "Project" }',
     "    }",
     "  }",
     "}",

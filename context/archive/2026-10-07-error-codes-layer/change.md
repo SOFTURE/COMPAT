@@ -17,7 +17,7 @@ live client ref cannot translate is `error-code-unknown-to-client` (`needs-actio
 error instead of the message. Added and removed codes are reported as `safe`.
 
 ## Context
-GitHub issue #48 (PETSEO 2.2.4 -> 2.3.5 adds `Shop.Cart.NotFound`, `FeatureFlag.General.Disabled`, five
+GitHub issue #48 (ACME 2.2.4 -> 2.3.5 adds `Shop.Cart.NotFound`, `FeatureFlag.General.Disabled`, five
 `NotificationBroadcast.*` codes and more; old mobile builds translate codes in `constants/api.ts`). The spec types
 the error body as a string, so `openapi` cannot see it, and `persisted-enums` covers stored enums only. Client refs
 reuse `refListSchema` and `resolveRefList` from `src/resolve/ref-list.ts` (#41, PR #60).

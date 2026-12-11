@@ -3,7 +3,7 @@
 Reviewed the diff against plan.md and issue #41.
 
 ## Checked
-- Acceptance: `test/resolve/ref-list.test.ts` resolves the PETSEO shape (`eas-prod.yml` runs on 2.0.1 … 2.2.4 plus a
+- Acceptance: `test/resolve/ref-list.test.ts` resolves the ACME shape (`eas-prod.yml` runs on 2.0.1 … 2.2.4 plus a
   1.9.0 run, a re-run of 2.1.1 and a `main` run) with `since: "2.0.1"` to exactly `2.0.1, 2.0.2, 2.1.1, 2.1.2, 2.2.4`,
   each with the newest run's commit. A date `since` goes to the API as `created=>=…` and is not read as a version.
 - Layer: `client-usage-layer.test.ts` reads refs from `latest-tag:app-*` and from mocked workflow runs by commit,

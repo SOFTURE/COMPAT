@@ -4,13 +4,13 @@ import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js
 import { createIo } from "../helpers/stub-layer.js";
 
 const MESSAGES = "Contracts/Messages.cs";
-const WORKER = "src/PETSEO.Worker.Sync";
+const WORKER = "src/ACME.Worker.Sync";
 const CONSUMERS = `${WORKER}/Consumers`;
 const APPSETTINGS = `${WORKER}/appsettings.json`;
 const GROUPS = `${WORKER}/ConsumerGroups.cs`;
 
 const contracts = [
-  "namespace PETSEO.Contract.Internal.Messages;",
+  "namespace ACME.Contract.Internal.Messages;",
   "",
   "public sealed record OrderPlaced(Guid OrderId);",
   "public sealed record TermsChange(Guid TermsId);",
@@ -18,7 +18,7 @@ const contracts = [
 
 const consumer = (message: string) =>
   [
-    "namespace PETSEO.Worker.Sync.Consumers;",
+    "namespace ACME.Worker.Sync.Consumers;",
     "",
     `public sealed class ${message}Consumer : IConsumer<${message}>`,
     "{",
@@ -31,7 +31,7 @@ const appsettings = (endpoint: string) =>
 
 const consumerGroups = (...groups: string[]) =>
   [
-    "namespace PETSEO.Worker.Sync;",
+    "namespace ACME.Worker.Sync;",
     "",
     "public static class ConsumerGroups",
     "{",
@@ -94,7 +94,7 @@ beforeAll(() => {
     {
       files: {
         [MESSAGES]: contracts,
-        [APPSETTINGS]: appsettings("PETSEO.Worker.Sync"),
+        [APPSETTINGS]: appsettings("ACME.Worker.Sync"),
         [GROUPS]: consumerGroups("Broadcast"),
         [`${CONSUMERS}/Orders/OrderPlacedConsumer.cs`]: consumer("OrderPlaced"),
         [`${CONSUMERS}/TermsChange/TermsChangeConsumer.cs`]: consumer("TermsChange"),
@@ -103,7 +103,7 @@ beforeAll(() => {
     },
     {
       // The release renames the receive endpoint; every consumer stays in its folder.
-      files: { [APPSETTINGS]: appsettings("PETSEO.Worker.Synchronizer") },
+      files: { [APPSETTINGS]: appsettings("ACME.Worker.Synchronizer") },
       tag: "3.1.0",
     },
     {
@@ -126,12 +126,12 @@ beforeAll(() => {
     consumerSource({
       name: "broadcast-group",
       files: `${CONSUMERS}/TermsChange/*.cs`,
-      queue: "PETSEO.Worker.Sync.Broadcast",
+      queue: "ACME.Worker.Sync.Broadcast",
     }),
     consumerSource({
       name: "default-endpoint",
       files: `${CONSUMERS}/**/*.cs`,
-      queue: "PETSEO.Worker.Sync",
+      queue: "ACME.Worker.Sync",
       exclude: ["broadcast-group"],
     }),
   ]);
@@ -166,12 +166,12 @@ describe("message-contracts consumers with queueFrom", () => {
     ]);
     const moved = result.findings.find((finding: Finding) => finding.subject === "TermsChange");
     expect(moved.message).toContain(
-      "consumed from PETSEO.Worker.Sync.Broadcast at the base and from PETSEO.Worker.Synchronizer.Broadcast in the revision",
+      "consumed from ACME.Worker.Sync.Broadcast at the base and from ACME.Worker.Synchronizer.Broadcast in the revision",
     );
     expect(result.notes).toEqual(
       expect.arrayContaining([
-        'consumer source "broadcast-group" (PETSEO.Worker.Sync.Broadcast at the base, PETSEO.Worker.Synchronizer.Broadcast in the revision): 1 consumed message(s) at the base, 1 in the revision',
-        'consumer source "default-endpoint" (PETSEO.Worker.Sync at the base, PETSEO.Worker.Synchronizer in the revision): 1 consumed message(s) at the base, 1 in the revision',
+        'consumer source "broadcast-group" (ACME.Worker.Sync.Broadcast at the base, ACME.Worker.Synchronizer.Broadcast in the revision): 1 consumed message(s) at the base, 1 in the revision',
+        'consumer source "default-endpoint" (ACME.Worker.Sync at the base, ACME.Worker.Synchronizer in the revision): 1 consumed message(s) at the base, 1 in the revision',
       ]),
     );
   });
@@ -194,7 +194,7 @@ describe("message-contracts consumers with queueFrom", () => {
     expect(result.status).toBe("failed");
     expect(result.error).toBe(
       'consumer source "broadcast-group": queue source "group-queues" gives 2 queue names at 3.2.0 ' +
-        "(PETSEO.Worker.Synchronizer.Broadcast, PETSEO.Worker.Synchronizer.Audit); set select to pick one",
+        "(ACME.Worker.Synchronizer.Broadcast, ACME.Worker.Synchronizer.Audit); set select to pick one",
     );
     expect(getConsumerFindings(result.findings)).toEqual([]);
   });

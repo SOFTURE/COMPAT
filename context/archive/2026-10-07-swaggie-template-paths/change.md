@@ -16,7 +16,7 @@ The TypeScript client reader reads every template hole as a path parameter, nest
 the `client-usage` layer fails instead of counting the missing operations as "not called".
 
 ## Context
-GitHub issue #40. On PETSEO `2.2.4 → 2.3.5` the reader returned 28 of 86 operations of the swaggie axios client:
+GitHub issue #40. On ACME `2.2.4 → 2.3.5` the reader returned 28 of 86 operations of the swaggie axios client:
 the tokenizer ended the template literal at the first nested backtick, so every parameterised path was dropped and
 `POST /api/pets/{petId}/medications` was re-classified to `safe` as "not called". Same failure mode as #14 (F2).
 

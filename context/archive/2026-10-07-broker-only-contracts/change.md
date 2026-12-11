@@ -14,7 +14,7 @@ archived_at: 2026-10-07
 `message-property-nullability-changed` explains the risk that matches the property's type kind.
 
 ## Context
-On PETSEO `init` picked five `*Contract*` folders; four hold HTTP request DTOs that `openapi` already covers,
+On ACME `init` picked five `*Contract*` folders; four hold HTTP request DTOs that `openapi` already covers,
 which produced 55 findings instead of 4 on `2.2.4 -> 2.3.5` (issue #45). The nullability message always
 described a value-type failure, also for `List<DayOfWeek>? -> List<DayOfWeek>`.
 

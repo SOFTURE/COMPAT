@@ -2,7 +2,7 @@
 
 Verdict: approved.
 
-- Goal is testable end to end: the issue's PETSEO case (openapi disabled, gate PASS) maps to the check test.
+- Goal is testable end to end: the issue's ACME case (openapi disabled, gate PASS) maps to the check test.
 - Keeping inactive layers out of `LayerResult` avoids touching every layer and the refinement contract.
 - `--require` overriding `--allow-incomplete` is a deliberate tightening; documented in the README so it is not a surprise.
 - JSON stays schema version 1: the new entries carry `findings` and `notes`, so readers that iterate them keep working.

@@ -9,8 +9,8 @@ ON CONFLICT ("Id") DO NOTHING;
 
 INSERT INTO "EmailTemplates" ("Id", "Type", "Language", "Subject", "Body")
 VALUES
-    (101, 'Welcome', 'en', 'Welcome to PetSeo', 'Hello {{name}}, welcome aboard.'),
-    (102, 'Welcome', 'en-GB', 'Welcome to PetSeo (UK)', 'Hi {{name}}, welcome.'),
+    (101, 'Welcome', 'en', 'Welcome to Acme', 'Hello {{name}}, welcome aboard.'),
+    (102, 'Welcome', 'en-GB', 'Welcome to Acme (UK)', 'Hi {{name}}, welcome.'),
     (201, 'PasswordReset', 'en', 'Reset your password', 'Use this link: {{link}}'),
     (501, 'TermsChange', 'en', 'Our terms are changing', 'Read the new terms: {{link}}'),
     (502, 'TermsChange', 'en-GB', 'Our terms are changing (UK)', 'New terms: {{link}}'),

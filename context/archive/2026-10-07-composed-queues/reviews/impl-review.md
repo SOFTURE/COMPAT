@@ -9,7 +9,7 @@ Verdict: approved.
   queue as removed.
 - Schema: placeholders and `parts` keys must match, parts must name `regex` sources of the same list, and at least
   one part must read a source; each case has a rejection test.
-- e2e (`test/e2e/composed-queues.test.ts`): a new group gives `PETSEO.Worker.Sync.Digest` only; a separator change
+- e2e (`test/e2e/composed-queues.test.ts`): a new group gives `ACME.Worker.Sync.Digest` only; a separator change
   from `-` to the default `.` removes and re-adds every group queue.
 - Gates: typecheck, lint and the full test suite pass. README section documents the shape, limits and the
   library-default caveat. No non-English text in the diff.

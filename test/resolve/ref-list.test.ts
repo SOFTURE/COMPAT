@@ -24,8 +24,8 @@ const run = (headBranch: string | null, headSha: string) => ({
 const runsPath = (page: number, query = "") =>
   `/actions/workflows/eas-prod.yml/runs?status=success&per_page=100&page=${page}${query}`;
 
-// PETSEO: eas-prod.yml runs on mobile tags only; server tags 2.3.x are interleaved in git but never built.
-const PETSEO_RUNS = {
+// ACME: eas-prod.yml runs on mobile tags only; server tags 2.3.x are interleaved in git but never built.
+const ACME_RUNS = {
   workflow_runs: [
     run("2.2.4", sha("e")),
     run("2.1.2", sha("d")),
@@ -49,7 +49,7 @@ function resolveRuns(since: string | undefined, routes: Record<string, unknown>)
 
 describe("resolveWorkflowRuns", () => {
   it("resolves every successful run since a version, newest run per tag, in version order", async () => {
-    const { result } = resolveRuns("2.0.1", { [runsPath(1)]: PETSEO_RUNS });
+    const { result } = resolveRuns("2.0.1", { [runsPath(1)]: ACME_RUNS });
     expect(await result).toEqual({
       ok: true,
       value: [
@@ -112,7 +112,7 @@ describe("resolveWorkflowRuns", () => {
   });
 
   it("finds nothing when no run is at or above since", async () => {
-    const { result } = resolveRuns("3.0.0", { [runsPath(1)]: PETSEO_RUNS });
+    const { result } = resolveRuns("3.0.0", { [runsPath(1)]: ACME_RUNS });
     expect(await result).toEqual({
       ok: true,
       value: { nothingFound: 'no successful run of workflow "eas-prod.yml" since 3.0.0 in acme/shop' },
@@ -120,7 +120,7 @@ describe("resolveWorkflowRuns", () => {
   });
 
   it("fails on a since that is neither a version nor a date", async () => {
-    const { result } = resolveRuns("next", { [runsPath(1)]: PETSEO_RUNS });
+    const { result } = resolveRuns("next", { [runsPath(1)]: ACME_RUNS });
     expect(await result).toEqual({
       ok: false,
       error: '"since" next holds no version and is not a date (YYYY-MM-DD)',

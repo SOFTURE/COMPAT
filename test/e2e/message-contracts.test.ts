@@ -3,11 +3,11 @@ import { main } from "../../src/main.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { createIo } from "../helpers/stub-layer.js";
 
-const MESSAGES = "APP/WEB/BACKEND/API/SHARED/PETSEO.Contract.Internal.Messages";
-const CONSUMER_GROUPS = "APP/WEB/BACKEND/WORKER/PETSEO.Worker/ConsumerGroups.cs";
+const MESSAGES = "APP/WEB/BACKEND/API/SHARED/ACME.Contract.Internal.Messages";
+const CONSUMER_GROUPS = "APP/WEB/BACKEND/WORKER/ACME.Worker/ConsumerGroups.cs";
 
 const notificationSent = [
-  "namespace PETSEO.Contract.Internal.Messages.Notifications;",
+  "namespace ACME.Contract.Internal.Messages.Notifications;",
   "",
   "public sealed record NotificationSent(Guid NotificationId, NotificationChannel Channel)",
   "{",
@@ -19,19 +19,19 @@ const notificationSent = [
 
 const consumerGroups = (...extra: string[]) =>
   [
-    "namespace PETSEO.Worker;",
+    "namespace ACME.Worker;",
     "",
     "public static class ConsumerGroups",
     "{",
-    '    public const string Notifications = "PETSEO.Worker.Notifications";',
-    '    // public const string Legacy = "PETSEO.Worker.Legacy";',
+    '    public const string Notifications = "ACME.Worker.Notifications";',
+    '    // public const string Legacy = "ACME.Worker.Legacy";',
     ...extra,
     "}",
   ].join("\n");
 
 const broadcast = (name: string, body: string) =>
   [
-    "namespace PETSEO.Contract.Internal.Messages.NotificationBroadcasts;",
+    "namespace ACME.Contract.Internal.Messages.NotificationBroadcasts;",
     "",
     `public sealed record ${name}(${body});`,
   ].join("\n");
@@ -43,7 +43,7 @@ const LAYER = {
       kind: "regex",
       name: "consumer-groups",
       files: "**/ConsumerGroups.cs",
-      pattern: '"(?<queue>PETSEO\\.[\\w.]+)"',
+      pattern: '"(?<queue>ACME\\.[\\w.]+)"',
     },
   ],
 };
@@ -74,7 +74,7 @@ beforeAll(() => {
           "Guid BroadcastId, int Recipients",
         ),
         [CONSUMER_GROUPS]: consumerGroups(
-          '    public const string Broadcast = "PETSEO.Worker.Sync.Broadcast";',
+          '    public const string Broadcast = "ACME.Worker.Sync.Broadcast";',
         ),
       },
       tag: "2.3.4",
@@ -148,18 +148,10 @@ describe("message-contracts layer (research F8)", () => {
         finding.subject,
       ]),
     ).toEqual([
-      ["message-added", "safe", "PETSEO.Contract.Internal.Messages.NotificationBroadcasts.BroadcastCreated"],
-      [
-        "message-added",
-        "safe",
-        "PETSEO.Contract.Internal.Messages.NotificationBroadcasts.BroadcastDelivered",
-      ],
-      [
-        "message-added",
-        "safe",
-        "PETSEO.Contract.Internal.Messages.NotificationBroadcasts.BroadcastScheduled",
-      ],
-      ["queue-added", "rollback-risk", "PETSEO.Worker.Sync.Broadcast"],
+      ["message-added", "safe", "ACME.Contract.Internal.Messages.NotificationBroadcasts.BroadcastCreated"],
+      ["message-added", "safe", "ACME.Contract.Internal.Messages.NotificationBroadcasts.BroadcastDelivered"],
+      ["message-added", "safe", "ACME.Contract.Internal.Messages.NotificationBroadcasts.BroadcastScheduled"],
+      ["queue-added", "rollback-risk", "ACME.Worker.Sync.Broadcast"],
     ]);
     const queue = layer.findings.at(-1);
     expect(queue.scope).toBe("consumer-groups");
@@ -186,10 +178,10 @@ describe("message-contracts layer (research F8)", () => {
       [
         "message-renamed",
         "breaking",
-        "PETSEO.Contract.Internal.Messages.Notifications.NotificationSent -> PETSEO.Contract.Internal.Messages.Delivery.NotificationSent",
+        "ACME.Contract.Internal.Messages.Notifications.NotificationSent -> ACME.Contract.Internal.Messages.Delivery.NotificationSent",
       ],
-      ["enum-removed", "needs-action", "PETSEO.Contract.Internal.Messages.Notifications.NotificationChannel"],
-      ["enum-added", "safe", "PETSEO.Contract.Internal.Messages.Delivery.NotificationChannel"],
+      ["enum-removed", "needs-action", "ACME.Contract.Internal.Messages.Notifications.NotificationChannel"],
+      ["enum-added", "safe", "ACME.Contract.Internal.Messages.Delivery.NotificationChannel"],
     ]);
     expect(layer.findings[0].evidence).toEqual([
       expect.objectContaining({ side: "base", ref: "2.3.4", line: 3 }),

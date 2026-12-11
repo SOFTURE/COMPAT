@@ -3,9 +3,9 @@
 Input: change.md, issue #47. Complexity: medium (1 phase; layer-local).
 
 ## Goal
-- With `rabbit-endpoint` (`PETSEO.Worker.Sync` from `appsettings.json`), `consumer-groups` (`Broadcast` from
+- With `rabbit-endpoint` (`ACME.Worker.Sync` from `appsettings.json`), `consumer-groups` (`Broadcast` from
   `ConsumerGroups.cs`) and a `composed` source `{endpoint}{separator}{group}` with separator default `.`, a new group
-  gives one `queue-added` finding for `PETSEO.Worker.Sync.Broadcast`, and no finding for the raw parts when they are
+  gives one `queue-added` finding for `ACME.Worker.Sync.Broadcast`, and no finding for the raw parts when they are
   marked `report: false`.
 - A separator that changes from `-` to `.` (from a configured source) gives `queue-removed` for every old group queue
   and `queue-added` for every new one.
@@ -19,7 +19,7 @@ reports the upgrade); composing from `composed` sources; `prefix` on regex sourc
 - `queueSourceSchema` is a single `regex` object; `queues[]` checks unique names only. Zod 4 lets a
   `discriminatedUnion` take refined objects.
 - The README test (`test/readme.test.ts`) checks finding ids per layer section; new ids are not needed.
-- The e2e PETSEO fixture (`test/e2e/message-contracts.test.ts`) already has the literal-name case; the layer has no
+- The e2e ACME fixture (`test/e2e/message-contracts.test.ts`) already has the literal-name case; the layer has no
   unit test file, so the composition logic goes to its own module with its own tests.
 
 ## Key decisions
@@ -31,7 +31,7 @@ reports the upgrade); composing from `composed` sources; `prefix` on regex sourc
 | Names | one queue per combination of part values (cartesian product), deduplicated | the issue: one queue per combination |
 | Limit | more than 1000 combinations at one ref fails the source | a too-broad pattern must not explode the report |
 | Part sources | must be `regex` sources declared in `queues`; at least one part has a `source`; placeholders and `parts` keys match exactly | typos fail at load time; a fully constant name is a regex job |
-| Raw parts | regex sources get `report` (default `true`); `false` keeps them scanned and file-checked but gives no finding and may find no name at a ref | otherwise `PETSEO.Worker.Sync` and `Broadcast` are reported as queues; a separator left to its default finds nothing |
+| Raw parts | regex sources get `report` (default `true`); `false` keeps them scanned and file-checked but gives no finding and may find no name at a ref | otherwise `ACME.Worker.Sync` and `Broadcast` are reported as queues; a separator left to its default finds nothing |
 | Evidence | the site of the last part (in template order) whose value came from a source at that ref | the most specific part, usually the group constant |
 | Failures | a part source that failed to scan skips the composed source with an error naming it; coverage like regex (no queue at either ref, queues at the base but none in the revision) | missing data must not invent removed queues |
 | Module | `compose-queues.ts` (pure: values to names), wiring in `message-contracts-layer.ts` | testable without git fixtures |

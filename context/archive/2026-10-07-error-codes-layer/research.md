@@ -11,7 +11,7 @@
   persisted-enums).
 - `test/readme.test.ts` requires a README section per registered layer and lists finding ids by class.
 
-## PETSEO shape (issue)
+## ACME shape (issue)
 - Server: `new Error("Shop.Cart.NotFound", ...)` style constructors in C#; some codes may come from
   `nameof`-based patterns, so the pattern stays user-configured.
 - Client: a map in `constants/api.ts` keyed by the code string (`"Shop.Cart.NotFound": "..."`).
