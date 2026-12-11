@@ -30,7 +30,7 @@ export type TargetDeclaration =
     };
 
 /** Targets of one side, by target identity: the normalized target, or the deploy key id of a deployed key. */
-export type TargetSet = ReadonlyMap<string, TargetDeclaration>;
+type TargetSet = ReadonlyMap<string, TargetDeclaration>;
 
 /** The subject of a finding: the target, or the key a deployed-key target is read from. */
 function getSubject(id: string, declaration: TargetDeclaration): string {

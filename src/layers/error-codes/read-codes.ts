@@ -1,5 +1,5 @@
 /** One code a pattern captured, with the 1-based line of the capture. */
-export type CodeOccurrence = { code: string; line: number };
+type CodeOccurrence = { code: string; line: number };
 
 /** Returns a function that gives the 1-based line of an offset in `text`. */
 export function createLineLocator(text: string): (offset: number) => number {

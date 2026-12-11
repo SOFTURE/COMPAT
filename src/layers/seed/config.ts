@@ -11,7 +11,7 @@ const glob = z
   .refine(isRelative, "must be a relative path or glob")
   .refine(hasNoParent, "must not contain '..'");
 
-export const seedAcceptEntrySchema = z.strictObject({
+const seedAcceptEntrySchema = z.strictObject({
   /** Rule id, for example `update-data`. */
   id: z.string().min(1),
   /** The table as the report shows it, or the file path for `seed-file-removed`; without it the entry covers every finding of the rule. */

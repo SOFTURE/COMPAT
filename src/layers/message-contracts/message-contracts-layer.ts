@@ -27,7 +27,7 @@ import {
 import { compareConsumers } from "./consumers.js";
 import { parseContracts } from "./parse-contracts.js";
 
-export const MESSAGE_CONTRACTS_LAYER = "message-contracts";
+const MESSAGE_CONTRACTS_LAYER = "message-contracts";
 
 const READ_CONCURRENCY = 16;
 

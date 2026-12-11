@@ -9,7 +9,7 @@ import {
   waitForGroupExit,
 } from "./process-groups.js";
 
-export type BackgroundProcessOptions = {
+type BackgroundProcessOptions = {
   /** Shell command line. */
   command: string;
   cwd?: string;

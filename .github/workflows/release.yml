@@ -6,8 +6,9 @@ name: SOFTURE COMPAT - RELEASE
 #   1. npmjs.com       @softure-ai/compat  (with provenance; trusted publishing over OIDC, `NPM_TOKEN` as fallback)
 #   2. GitHub Packages @softure/compat     (GitHub Packages requires the scope to equal the org)
 #   3. GitHub Release  vX.Y.Z              (creates the tag on the released commit; generated notes + the tarball)
-#   4. Major tag       vX                  (moved to the released commit, so `uses: SOFTURE/COMPAT@vX` follows it)
 # Cut a release by bumping the version in a pull request (`npm version minor --no-git-tag-version`) and merging it.
+# There is no moving major tag: the action is used as `SOFTURE/COMPAT@vX.Y.Z`.
+# Third-party actions are pinned by commit SHA (the tag in the comment); bump both together.
 # Every step skips what is already published, so re-running the workflow only fills in what is missing.
 #
 # npm auth: when the npm trusted publisher (repository SOFTURE/COMPAT, workflow `release.yml`) is configured, npm uses
@@ -45,8 +46,8 @@ jobs:
         run: |
           echo "::error::Releases run only from master, not from ${GITHUB_REF}"
           exit 1
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -78,7 +79,7 @@ jobs:
             echo "Version ${VERSION} is fully released; this run only validates."
           fi
           echo "release=${RELEASE}" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.26"
           cache: false
@@ -96,7 +97,7 @@ jobs:
         run: npm run test:pack
       - name: 📦 Pack
         run: npm pack
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package
           path: "*.tgz"
@@ -112,14 +113,15 @@ jobs:
     outputs:
       published: ${{ steps.publish.outputs.published }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           registry-url: https://registry.npmjs.org
+      # Pinned: this job holds `id-token: write`, so it never runs an unreviewed npm. Trusted publishing needs 11.5.1+.
       - name: ⬆️ npm with trusted publishing (OIDC) support
-        run: npm install -g npm@latest
+        run: npm install -g npm@11.21.3
       - run: npm ci
       - name: 🚀 Publish to npmjs.com
         id: publish
@@ -160,8 +162,8 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -197,8 +199,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package
       - name: 📝 Create the tag and the GitHub Release

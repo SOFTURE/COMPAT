@@ -53,7 +53,7 @@ inputs:
     required: false
     default: "22"
   github-token:
-    description: Token for the GitHub resolvers and the pull request comment.
+    description: Token for the GitHub resolvers and the pull request comment. The CLI gets it as `GH_TOKEN`, so the commands the config runs (setup, tests, app start) inherit it; keep the job's permissions minimal.
     required: false
     default: ${{ github.token }}
 
@@ -73,7 +73,7 @@ runs:
   steps:
     - name: Set up Node.js
       if: inputs.node-version != ''
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: ${{ inputs.node-version }}
 
@@ -133,7 +133,7 @@ runs:
 
     - name: Upload the JSON report and the command logs
       if: inputs.artifact == 'true' && steps.check.outputs.json-report != ''
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: softure-compat-report-${{ inputs.comment-key }}
         path: |

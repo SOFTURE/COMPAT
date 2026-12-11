@@ -124,7 +124,7 @@ function toEvidence(tree: RefTree, declarations: Declaration[]): Evidence[] {
     }));
 }
 
-export type ClassifyOptions = {
+type ClassifyOptions = {
   base: PackageIndex;
   revision: PackageIndex;
   baseTree: RefTree;
@@ -134,9 +134,9 @@ export type ClassifyOptions = {
 };
 
 /** The distinct versions of one package at each ref; empty on the side where it is not declared. */
-export type Transition = { before: string[]; after: string[] };
+type Transition = { before: string[]; after: string[] };
 
-export type Classified = { findings: Finding[]; transitions: Map<Finding, Transition>; ignoredCount: number };
+type Classified = { findings: Finding[]; transitions: Map<Finding, Transition>; ignoredCount: number };
 
 /** Findings for every package whose declared versions differ between the refs. */
 export function classifyPackages(options: ClassifyOptions): Classified {

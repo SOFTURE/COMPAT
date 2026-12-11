@@ -5,7 +5,7 @@ export const FAIL_ON_VALUES = ["breaking", "rollback-risk", "needs-action", "nev
 export type FailOn = (typeof FAIL_ON_VALUES)[number];
 
 /** `required` names layers that must have run; anything else about them fails the gate. */
-export type GateOptions = { failOn: FailOn; allowIncomplete: boolean; required?: readonly string[] };
+type GateOptions = { failOn: FailOn; allowIncomplete: boolean; required?: readonly string[] };
 
 export const INACTIVE_STATUSES = ["disabled", "not-configured"] as const;
 
@@ -14,7 +14,7 @@ export type InactiveLayer = { layer: string; status: (typeof INACTIVE_STATUSES)[
 
 export type Gate = { passed: boolean; exitCode: 0 | 1; reasons: string[] };
 
-export type LayerVerdict = FindingClass | "no-findings" | "skipped" | "failed";
+type LayerVerdict = FindingClass | "no-findings" | "skipped" | "failed";
 
 export function getLayerVerdict(result: LayerResult): LayerVerdict {
   if (result.status !== "ran") return result.status;

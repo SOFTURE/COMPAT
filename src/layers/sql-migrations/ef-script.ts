@@ -7,7 +7,7 @@ import {
   splitStatements,
 } from "../../sql/statements.js";
 
-export type EfMigration = { id: string; statements: SqlStatement[] };
+type EfMigration = { id: string; statements: SqlStatement[] };
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -38,7 +38,7 @@ function findBlockEnd({ masked, start, limit, dialect }: FindBlockEndOptions): n
   return end === -1 ? limit : end;
 }
 
-export type EfScript = {
+type EfScript = {
   /** Guarded blocks gathered per migration id, in script order. */
   migrations: EfMigration[];
   /** Statements outside every guard that are not EF bookkeeping (hand-written or appended SQL). */

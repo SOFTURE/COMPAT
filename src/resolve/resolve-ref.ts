@@ -144,7 +144,7 @@ async function resolveWith(
     : resolveWorkflow(context.value, spec.workflow);
 }
 
-export type WorkflowRunsOptions = { workflow: string; since?: string };
+type WorkflowRunsOptions = { workflow: string; since?: string };
 
 /**
  * One ref per successful run of a workflow (a build per tag, typically), in version order: the run's

@@ -15,7 +15,7 @@ export type EvaluatedProperties = {
   skippedImports: string[];
 };
 
-export type EvaluateOptions = { path: string; readFile: ReadMsbuildFile };
+type EvaluateOptions = { path: string; readFile: ReadMsbuildFile };
 
 const DIRECTORY_BUILD_PROPS = "Directory.Build.props";
 const DIRECTORY_PACKAGES_PROPS = "Directory.Packages.props";

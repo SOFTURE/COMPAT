@@ -17,7 +17,7 @@ import {
 } from "./stack-run.js";
 import type { TestCase } from "./test-results.js";
 
-export const BEHAVIOUR_LAYER = "behaviour";
+const BEHAVIOUR_LAYER = "behaviour";
 
 const LISTED_NAMES = 10;
 

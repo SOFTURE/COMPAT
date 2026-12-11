@@ -8,7 +8,7 @@ import { type ClientRefUsage, formatRefs, type RefineSummary, toEvidence } from 
 const MAX_EVIDENCE = 10;
 
 /** A source line of a client ref that branches on an exposed enum. */
-export type BranchSite = { path: string; line: number };
+type BranchSite = { path: string; line: number };
 
 /**
  * The enum branch target of one exposure: the enum, the property names its fields end in and, when the

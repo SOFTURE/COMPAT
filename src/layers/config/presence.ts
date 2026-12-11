@@ -5,7 +5,7 @@ import { err, ok, type Result } from "../../result.js";
 import type { ConfigFindingId } from "./classify.js";
 import type { KeyIdentity } from "./keys.js";
 
-export const DEFAULT_PRESENCE_TIMEOUT_SECONDS = 60;
+const DEFAULT_PRESENCE_TIMEOUT_SECONDS = 60;
 
 /** A command that prints the key names available in the target environment, one per line. */
 export const presenceSchema = z.strictObject({

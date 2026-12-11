@@ -66,9 +66,9 @@ const refListEntrySchema = z.union([gitRef, refSelectorSchema]);
 /** Live builds of a client: a list of entries, or one selector on its own. */
 export const refListSchema = z.union([z.array(refListEntrySchema).min(1), refSelectorSchema]);
 
-export type RefList = z.infer<typeof refListSchema>;
+type RefList = z.infer<typeof refListSchema>;
 
-export type RefListEntry = z.infer<typeof refListEntrySchema>;
+type RefListEntry = z.infer<typeof refListEntrySchema>;
 
 /** The resolver label of an entry, as notes show it, or `undefined` for a literal ref. */
 export function formatRefListEntry(entry: RefListEntry): string | undefined {
@@ -80,7 +80,7 @@ export function formatRefListEntry(entry: RefListEntry): string | undefined {
 }
 
 /** The refs of a list, and notes on what an entry left out or only approximates. */
-export type ResolvedRefList = { refs: ResolvedRef[]; notes: string[] };
+type ResolvedRefList = { refs: ResolvedRef[]; notes: string[] };
 
 /**
  * Resolves every entry to refs; a ref seen twice (same commit, or same name without one) is kept once,

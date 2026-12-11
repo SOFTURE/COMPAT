@@ -9,13 +9,13 @@ import type { MigrationSource } from "./config.js";
 type Writer = NonNullable<MigrationSource["writers"]>[number];
 
 /** The first line of base code outside the migrations that contains a writer pattern of a table. */
-export type WriterHit = { path: string; line: number; pattern: string };
+type WriterHit = { path: string; line: number; pattern: string };
 
 /**
  * Per table key, what the writer search found at the base: a hit, or `null` when no file matched.
  * A table without a configured writer is absent.
  */
-export type WriterSearch = Map<string, WriterHit | null>;
+type WriterSearch = Map<string, WriterHit | null>;
 
 type FindWritersOptions = {
   writers: Writer[];

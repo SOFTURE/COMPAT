@@ -22,7 +22,7 @@ export const SEED_RULE_CLASSES = {
   truncate: "needs-action",
 } as const satisfies Record<string, FindingClass>;
 
-export type SeedRuleId = keyof typeof SEED_RULE_CLASSES;
+type SeedRuleId = keyof typeof SEED_RULE_CLASSES;
 
 /** Why a `row-added` finding is safe; a refinement that finds it unsafe drops this clause. */
 export const ROW_ADDED_SAFE_CLAUSE = "; old builds ignore rows they do not know";
@@ -33,9 +33,9 @@ const LITERAL_RULES: ReadonlySet<SeedRuleId> = new Set(["row-added", "row-change
 /** Keys and evidence lines listed in one finding at most. */
 const MAX_LISTED = 5;
 
-export type ClassifiedFinding = { finding: Finding; object: string };
+type ClassifiedFinding = { finding: Finding; object: string };
 
-export type SeedAcceptEntry = { id: string; object?: string | undefined; reason: string };
+type SeedAcceptEntry = { id: string; object?: string | undefined; reason: string };
 
 type TreeRef = Pick<RefTree, "side" | "ref" | "commit">;
 
@@ -48,7 +48,7 @@ export type SeedFile = {
   revision: SeedStatement[] | null;
 };
 
-export type ClassifySeedSourceOptions = {
+type ClassifySeedSourceOptions = {
   sourceName: string;
   /** Every seed file of the source at either ref. */
   files: SeedFile[];

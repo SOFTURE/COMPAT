@@ -4,7 +4,7 @@ import { ACCEPT_BASES } from "./classify.js";
 import { preconditionsSchema } from "./preconditions.js";
 
 const DEFAULT_INCLUDE = ["**/*.sql"];
-export const DEFAULT_HISTORY_TABLE = "__EFMigrationsHistory";
+const DEFAULT_HISTORY_TABLE = "__EFMigrationsHistory";
 
 const isRelative = (path: string) => !path.startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(path);
 const hasNoParent = (path: string) => !path.split(/[\\/]/).includes("..");
@@ -29,7 +29,7 @@ const glob = z
   .refine(isRelative, "must be a relative glob")
   .refine(hasNoParent, "must not contain '..'");
 
-export const acceptEntrySchema = z
+const acceptEntrySchema = z
   .strictObject({
     /** Rule id, for example `drop-column`. */
     id: z.string().min(1),
@@ -53,7 +53,7 @@ export const acceptEntrySchema = z
  * The code that may write one table outside the migrations: files of the base matching `files`
  * that contain any of `patterns` (plain text, case-sensitive) write it.
  */
-export const writerSchema = z.strictObject({
+const writerSchema = z.strictObject({
   /** The table as the report shows it, for example `dictionaries.PetBreeds`. */
   table: z.string().min(1),
   files: z.array(glob).min(1),

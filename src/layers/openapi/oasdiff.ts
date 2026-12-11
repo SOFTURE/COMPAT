@@ -26,7 +26,7 @@ export type OasdiffSource = "config" | "env" | "path" | "cache" | "download";
 
 export type Oasdiff = { path: string; version: string; source: OasdiffSource };
 
-export type LocateResult = { status: "found"; oasdiff: Oasdiff } | { status: "not-found" };
+type LocateResult = { status: "found"; oasdiff: Oasdiff } | { status: "not-found" };
 
 /**
  * Finds oasdiff. Only a plain `oasdiff` missing from PATH counts as not found (the caller may

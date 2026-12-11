@@ -3,7 +3,7 @@ import { COMMENT_STYLES } from "../config/comments.js";
 import { ENUM_STORAGES } from "../persisted-enums/compare-enums.js";
 import { ENUM_CHANGE_IDS } from "../persisted-enums/config.js";
 
-export const MESSAGE_CHANGE_IDS = [
+const MESSAGE_CHANGE_IDS = [
   "message-added",
   "message-removed",
   "message-renamed",
@@ -22,8 +22,6 @@ export const MESSAGE_CHANGE_IDS = [
 ] as const;
 
 export const MESSAGE_CONTRACT_FINDING_IDS = [...MESSAGE_CHANGE_IDS, ...ENUM_CHANGE_IDS] as const;
-
-export type MessageContractFindingId = (typeof MESSAGE_CONTRACT_FINDING_IDS)[number];
 
 const sourceName = z.string().regex(/^[A-Za-z0-9._-]+$/, "use letters, digits, '.', '_' or '-'");
 
@@ -101,7 +99,7 @@ const composedPartSchema = z.union([
     .refine((part) => part.source !== undefined || part.default !== undefined, "set source, default or both"),
 ]);
 
-export type ComposedPart = z.infer<typeof composedPartSchema>;
+type ComposedPart = z.infer<typeof composedPartSchema>;
 
 export const composedQueueSourceSchema = z
   .strictObject({

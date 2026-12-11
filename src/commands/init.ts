@@ -19,7 +19,7 @@ import {
   isTestPath,
 } from "./init-selection.js";
 
-export type InitOptions = {
+type InitOptions = {
   repoDir?: string;
   /** Where to write the config; relative to the current directory. Default: `<repoDir>/compat.config.json`, as for `check`. */
   configPath?: string;
@@ -27,7 +27,7 @@ export type InitOptions = {
 };
 
 /** One layer of the starter config: detected inputs enable it, otherwise it carries a disabled example. */
-export type StarterLayer = {
+type StarterLayer = {
   name: string;
   config: Record<string, unknown>;
   /** What was found, or why the layer is disabled; printed to stderr. */
@@ -71,7 +71,7 @@ async function listSourceFiles(tree: RefTree, globs: string[]): Promise<Result<s
 }
 
 /** T-SQL batches (`GO`) or `[dbo]` names mean SQL Server; anything else is read as Postgres. */
-export function detectSqlDialect(text: string): SqlDialect {
+function detectSqlDialect(text: string): SqlDialect {
   return /^[ \t]*GO[ \t]*;?[ \t]*$/im.test(text) || /\[dbo\]/i.test(text) ? "sqlserver" : "postgres";
 }
 
@@ -587,7 +587,7 @@ async function detectMessageContracts(tree: RefTree): Promise<Result<StarterLaye
 }
 
 /** Builds the starter config for the committed files of `tree`, one entry per registered layer. */
-export async function buildStarterConfig(tree: RefTree): Promise<Result<StarterLayer[]>> {
+async function buildStarterConfig(tree: RefTree): Promise<Result<StarterLayer[]>> {
   const sqlFiles = await readSqlFiles(tree);
   if (!sqlFiles.ok) return sqlFiles;
   const drizzleFolders = await findDrizzleFolders(tree);

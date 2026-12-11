@@ -15,7 +15,7 @@ const sourceName = z.string().regex(/^[A-Za-z0-9._-]+$/, "use letters, digits, '
 const globs = z.array(z.string().min(1)).min(1);
 
 /** A compiled pattern and the names of its named groups. */
-export type CompiledPattern = { regex: RegExp; groups: ReadonlySet<string> };
+type CompiledPattern = { regex: RegExp; groups: ReadonlySet<string> };
 
 /** Compiles a configured pattern, or returns why it cannot be used. */
 export function compilePattern(pattern: string, flags: string): CompiledPattern | { error: string } {
@@ -45,7 +45,7 @@ export function renderKeyTemplate(template: string, resolve: (group: string) => 
 
 export const DEFAULT_KEY_TEMPLATE = "{key}";
 
-export type CompiledRegexSource = {
+type CompiledRegexSource = {
   regex: RegExp;
   /** Matches before a key whose named groups the key template may also use, e.g. the enclosing settings class. */
   enclosing: RegExp | null;
@@ -167,7 +167,7 @@ export const configSourceSchema = z.discriminatedUnion("kind", [
 
 export type ConfigSource = z.infer<typeof configSourceSchema>;
 
-export const configAcceptEntrySchema = z.strictObject({
+const configAcceptEntrySchema = z.strictObject({
   key: z.string().min(1),
   /** Required, so accepting a new key never also hides a later change of the same key. */
   id: z.enum(CONFIG_FINDING_IDS),
@@ -208,7 +208,7 @@ export const configWatchEntrySchema = z.strictObject({
 
 export type ConfigWatchEntry = z.infer<typeof configWatchEntrySchema>;
 
-export const CHAIN_SCOPES = ["changed", "all"] as const;
+const CHAIN_SCOPES = ["changed", "all"] as const;
 
 /** Sources where every key present in one must be present in all the others. */
 export const configChainSchema = z.strictObject({
@@ -279,5 +279,3 @@ export const configLayerConfigSchema = z
       }
     }
   });
-
-export type ConfigLayerConfig = z.infer<typeof configLayerConfigSchema>;

@@ -1,7 +1,7 @@
 import { type EnumDeclaration, parseEnums } from "../persisted-enums/parse-enums.js";
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
 
-export const CONTRACT_KINDS = ["class", "record", "record struct", "struct", "interface"] as const;
+const CONTRACT_KINDS = ["class", "record", "record struct", "struct", "interface"] as const;
 
 export type ContractKind = (typeof CONTRACT_KINDS)[number];
 
@@ -711,7 +711,7 @@ function joinText(tokens: Token[]): string {
 }
 
 /** Normalized type text: trivia, `global::` and `System.` namespaces dropped, aliases and `Nullable<T>` unified. */
-export function formatType(tokens: Token[]): string {
+function formatType(tokens: Token[]): string {
   const parts: string[] = [];
   let index = 0;
   while (index < tokens.length) {

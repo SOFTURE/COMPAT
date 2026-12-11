@@ -197,7 +197,11 @@ from the same commit, so the action and the CLI never drift apart.
 | `artifact` | `true` | upload the JSON report and the command logs (`--log-dir`) as the artifact `softure-compat-report-<comment-key>` |
 | `package` | the released version | npm package spec of the CLI to run instead (a version or a tarball path) |
 | `node-version` | `22` | Node.js set up for the CLI; empty keeps the job's Node.js |
-| `github-token` | `github.token` | token for the resolvers and the comment |
+| `github-token` | `github.token` | token for the resolvers and the comment; see below |
+
+The token reaches the CLI as `GH_TOKEN`, so every command your config runs (`setup`, tests, the app start) inherits
+it too. Give the job only the permissions the check needs (`contents: read`, `deployments: read`, `actions: read`,
+plus `pull-requests: write` for the comment), or pass a narrower token in `github-token`.
 
 Outputs: `exit-code` (0 passed, 1 gate failed, 2 could not run), `report` (path of the Markdown report) and
 `json-report` (path of the JSON report from the same run). The step

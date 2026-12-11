@@ -11,7 +11,7 @@ const LEVEL_TO_CLASS: Record<number, FindingClass> = { 3: "breaking", 2: "needs-
 
 type FoundSpec = Extract<ResolvedSpec, { status: "found" }>;
 
-export type ClassifyOptions = {
+type ClassifyOptions = {
   apiName: string;
   changes: OasdiffChange[];
   base: RefTree;
@@ -20,7 +20,7 @@ export type ClassifyOptions = {
   revisionSpec: FoundSpec;
 };
 
-export function getOperation(change: OasdiffChange): string | undefined {
+function getOperation(change: OasdiffChange): string | undefined {
   return change.operation && change.path ? `${change.operation} ${change.path}` : undefined;
 }
 
@@ -77,7 +77,7 @@ export function classifyChanges(options: ClassifyOptions): ClassifiedChange[] {
   });
 }
 
-export type AcceptUsage = { entry: AcceptEntry; count: number };
+type AcceptUsage = { entry: AcceptEntry; count: number };
 
 /**
  * Marks findings covered by an accept entry. An entry with an operation matches only that

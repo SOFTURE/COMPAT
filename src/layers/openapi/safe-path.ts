@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { err, ok, type Result } from "../../result.js";
 
-export type ResolvedPath = { status: "found"; path: string } | { status: "absent" };
+type ResolvedPath = { status: "found"; path: string } | { status: "absent" };
 
 /**
  * Resolves a repository-relative path inside a materialized tree and refuses anything that

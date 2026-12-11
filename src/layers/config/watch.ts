@@ -44,7 +44,7 @@ function describeDefaults(declarations: SourcedDeclaration[] | undefined): strin
   return [...values].sort().join(", ");
 }
 
-export type ApplyWatchOptions = {
+type ApplyWatchOptions = {
   watch: ConfigWatchEntry[];
   matching: KeyMatching;
   base: KeyIndex;

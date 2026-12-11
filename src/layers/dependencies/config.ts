@@ -91,5 +91,3 @@ export const dependenciesConfigSchema = z.strictObject({
   ignore: z.array(namePattern).optional(),
   accept: z.array(dependencyAcceptEntrySchema).optional(),
 });
-
-export type DependenciesConfig = z.infer<typeof dependenciesConfigSchema>;

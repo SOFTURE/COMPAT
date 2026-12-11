@@ -3,7 +3,7 @@ import { createLineLocator } from "./declaration.js";
 import { findObjectKeys, isRecord, type LockedVersion, parseJson } from "./lockfile.js";
 
 /** What a NuGet `packages.lock.json` resolves for its project, over every target framework and runtime. */
-export type NugetLockfile = { direct: LockedVersion[]; watched: LockedVersion[] };
+type NugetLockfile = { direct: LockedVersion[]; watched: LockedVersion[] };
 
 const TRANSITIVE_TYPES = new Set(["Transitive", "CentralTransitive"]);
 

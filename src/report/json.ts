@@ -1,7 +1,7 @@
 import { countAccepted, countReclassifiedBy, getLayerVerdict } from "../model/gate.js";
 import type { Report } from "./report.js";
 
-export const JSON_REPORT_SCHEMA_VERSION = 1;
+const JSON_REPORT_SCHEMA_VERSION = 1;
 
 export function renderJson(report: Report): string {
   const document = {

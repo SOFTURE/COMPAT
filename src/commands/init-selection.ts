@@ -28,7 +28,7 @@ const ENVIRONMENT =
   /^[ \t]*environment:[ \t]*(?:\r?\n[ \t]*name:[ \t]*)?["']?([A-Za-z0-9_.-]+)["']?[ \t]*$/gm;
 
 /** A regex config source as `init` writes it. */
-export type DeployRegexSource = {
+type DeployRegexSource = {
   kind: "regex";
   name: string;
   files: string[];
@@ -38,7 +38,7 @@ export type DeployRegexSource = {
 };
 
 /** What the deploy tooling of a repository says about configuration. */
-export type DeployChain = {
+type DeployChain = {
   sources: DeployRegexSource[];
   /** The assert source, when one exists: a key it misses breaks the deploy. */
   required: string | null;

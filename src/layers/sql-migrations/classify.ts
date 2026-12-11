@@ -45,7 +45,7 @@ export type Basis = { holds: true } | { holds: false; reason: string };
 /** What an accept entry may require besides the rule, migration and object. */
 export const ACCEPT_BASES = ["migrations-only"] as const;
 
-export type AcceptEntry = {
+type AcceptEntry = {
   id: string;
   migration: string;
   object?: string | undefined;
@@ -67,7 +67,7 @@ export type BaseExplicitIds = {
   sequenceReset: ScriptLine | null;
 };
 
-export type ClassifyOptions = {
+type ClassifyOptions = {
   sourceName: string;
   dialect: SqlDialect;
   /** New migrations of the revision, in the order they run. */
@@ -377,7 +377,7 @@ export function applyAccept(
 }
 
 /** How many findings an accept entry accepted, and why it refused findings it named when its basis failed. */
-export type AcceptUsage = { entry: AcceptEntry; count: number; refusals: string[] };
+type AcceptUsage = { entry: AcceptEntry; count: number; refusals: string[] };
 
 /** Why an entry's basis does not hold for the finding, or `null` when the entry has none or it holds. */
 function getBasisRefusal(entry: AcceptEntry, item: ClassifiedFinding): string | null {

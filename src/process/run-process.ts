@@ -4,7 +4,7 @@ import { killGroup, trackProcessGroup, untrackProcessGroup } from "./process-gro
 
 export { killAllProcessGroups } from "./process-groups.js";
 
-export type RunProcessOptions = {
+type RunProcessOptions = {
   command: string;
   args?: string[];
   cwd?: string;
@@ -16,9 +16,9 @@ export type RunProcessOptions = {
   stdoutEncoding?: "utf8" | "latin1";
 };
 
-export type ProcessOutput = { exitCode: number; stdout: string; stderr: string };
+type ProcessOutput = { exitCode: number; stdout: string; stderr: string };
 
-export type ProcessError =
+type ProcessError =
   | { kind: "spawn-failed"; code: string; message: string }
   | { kind: "timed-out"; timeoutMs: number; stdout: string; stderr: string };
 

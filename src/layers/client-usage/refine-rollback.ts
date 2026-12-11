@@ -21,7 +21,7 @@ import {
  * clients built from the revision. The value is what clears a call: the property is always sent
  * (`required`), always sent non-null (`not-nullable`), or nothing can (`called`).
  */
-export const ROLLBACK_RULES: Record<string, "required" | "not-nullable" | "called"> = {
+const ROLLBACK_RULES: Record<string, "required" | "not-nullable" | "called"> = {
   "request-property-became-nullable": "not-nullable",
   "request-property-became-optional": "required",
   "request-body-became-nullable": "called",

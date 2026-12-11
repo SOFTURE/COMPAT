@@ -9,11 +9,11 @@ import { type ConsumerSource, compileConsumerPattern } from "./config.js";
 type MessageQueues = Map<string, { source: string; site: Site }>;
 
 /** Which queue consumes which message at one ref, by the message's simple name. */
-export type ConsumerMap = Map<string, MessageQueues>;
+type ConsumerMap = Map<string, MessageQueues>;
 
 type SourceScan = { files: number; messages: number };
 
-export type ConsumerOutcome = { changes: ContractChange[]; notes: string[]; errors: string[] };
+type ConsumerOutcome = { changes: ContractChange[]; notes: string[]; errors: string[] };
 
 type ReadFiles = (tree: RefTree, globs: string | string[]) => Promise<Result<[string, string][]>>;
 
@@ -21,7 +21,7 @@ type ReadFiles = (tree: RefTree, globs: string | string[]) => Promise<Result<[st
  * The queue names each queue source gives at one ref, each with the values it was built from: the part values of a
  * `composed` source, the name itself for a `regex` one. A source that failed is missing.
  */
-export type ResolvedQueues = ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
+type ResolvedQueues = ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
 
 /**
  * The queue a consumer source reads from at one ref: its literal `queue`, or the one name its `queueFrom` source
@@ -76,7 +76,7 @@ function describeRemaining(queues: MessageQueues): string {
 }
 
 /** `Ns.Outer+OrderPlaced` and `OrderPlaced` both read as `OrderPlaced`. */
-export function getSimpleMessageName(name: string): string {
+function getSimpleMessageName(name: string): string {
   return name.split(/[.+]/).at(-1)?.replace(/`\d+$/, "") ?? name;
 }
 

@@ -8,7 +8,7 @@ import { isSamePath, parseOperation } from "./paths.js";
 import type { ClientModel, ClientOperation, TypeMember } from "./read-typescript-client.js";
 
 /** oasdiff checks a client that always sends the property makes harmless, by what "always sends" must mean. */
-export const PROPERTY_RULES: Record<string, "required" | "not-nullable"> = {
+const PROPERTY_RULES: Record<string, "required" | "not-nullable"> = {
   "request-property-became-required": "required",
   "new-required-request-property": "required",
   "request-property-became-not-nullable": "not-nullable",
@@ -86,7 +86,7 @@ function toMemberPath(propertyPath: string[]): string[] | undefined {
 }
 
 /** Where the client proves it always sends the property: the type declaration, or the call sites' literals. */
-export type SentProof = { by: "type"; member: TypeMember } | { by: "call-sites"; sites: SentSite[] };
+type SentProof = { by: "type"; member: TypeMember } | { by: "call-sites"; sites: SentSite[] };
 
 /**
  * How the call always sends the property under `rule`. The generated type mirrors the base contract,

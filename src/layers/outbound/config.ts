@@ -10,7 +10,7 @@ export const OUTBOUND_FINDING_CLASSES = {
 export type OutboundFindingId = keyof typeof OUTBOUND_FINDING_CLASSES;
 
 /** Where a target's configuration key comes from besides a `key` group of the pattern. */
-export const TARGET_KEY_SOURCES = ["appsettings"] as const;
+const TARGET_KEY_SOURCES = ["appsettings"] as const;
 
 const name = z.string().regex(/^[A-Za-z0-9._-]+$/, "use letters, digits, '.', '_' or '-'");
 
@@ -23,7 +23,7 @@ const flags = z
   .default("");
 
 /** The names of the named groups of a pattern; an empty alternative always matches, so every group is listed. */
-export function getPatternGroups(pattern: string, patternFlags: string): Set<string> {
+function getPatternGroups(pattern: string, patternFlags: string): Set<string> {
   return new Set(Object.keys(new RegExp(`(?:${pattern})|`, patternFlags).exec("")?.groups ?? {}));
 }
 
@@ -115,5 +115,3 @@ export const outboundConfigSchema = z.strictObject({
     ),
   accept: z.array(outboundAcceptSchema).optional(),
 });
-
-export type OutboundConfig = z.infer<typeof outboundConfigSchema>;

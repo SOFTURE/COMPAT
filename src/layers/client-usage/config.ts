@@ -9,7 +9,7 @@ const relativePath = z
   .refine((path) => !path.startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(path), "must be a relative path")
   .refine((path) => !path.split(/[\\/]/).includes(".."), "must not contain '..'");
 
-export const generatedClientSchema = z.discriminatedUnion("kind", [
+const generatedClientSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("typescript"), path: relativePath }),
 ]);
 

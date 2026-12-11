@@ -98,9 +98,9 @@ export const composedCodeSourceSchema = z
 
 export type ComposedCodeSource = z.infer<typeof composedCodeSourceSchema>;
 
-export const codeSourceSchema = z.union([regexCodeSourceSchema, composedCodeSourceSchema]);
+const codeSourceSchema = z.union([regexCodeSourceSchema, composedCodeSourceSchema]);
 
-export type CodeSource = z.infer<typeof codeSourceSchema>;
+type CodeSource = z.infer<typeof codeSourceSchema>;
 
 /** Every composed part must name a `regex` source declared in the same `codes` list. */
 function checkComposedParts(codes: CodeSource[], context: z.RefinementCtx): void {

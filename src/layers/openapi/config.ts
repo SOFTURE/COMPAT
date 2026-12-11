@@ -83,12 +83,10 @@ export const apiSchema = z.strictObject({
 });
 
 /** Runs once per side, in the materialized ref, before any spec source of that side. */
-export const setupSchema = z.strictObject({
+const setupSchema = z.strictObject({
   run: z.string().min(1),
   timeoutSeconds: timeoutSeconds.optional(),
 });
-
-export type SetupCommand = z.infer<typeof setupSchema>;
 
 export const openapiConfigSchema = z.strictObject({
   setup: setupSchema.optional(),

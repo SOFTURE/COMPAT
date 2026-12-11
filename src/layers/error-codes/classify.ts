@@ -23,10 +23,10 @@ export type ClientCodes = {
   deployed?: ClientRefCodes;
 };
 
-export type ClassifyErrorCodesOptions = { base: CodeSet; revision: CodeSet; clients: ClientCodes[] };
+type ClassifyErrorCodesOptions = { base: CodeSet; revision: CodeSet; clients: ClientCodes[] };
 
 /** `mobile@2.0.1, 2.1.1`: a client and its refs, as reasons name them. */
-export function formatClientRefs(client: string, refs: readonly { ref: string }[]): string {
+function formatClientRefs(client: string, refs: readonly { ref: string }[]): string {
   return `${client}@${refs.map(({ ref }) => ref).join(", ")}`;
 }
 

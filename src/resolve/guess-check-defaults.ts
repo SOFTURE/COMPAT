@@ -4,9 +4,9 @@ import { type FetchFn, type GitHubContext, getGitHubContext, getRepoJson } from 
 import { GITHUB_DEPLOYMENT_PREFIX, LATEST_TAG } from "./ref-spec.js";
 
 /** The `check` defaults `init` writes, and a line that says how they were chosen. */
-export type CheckGuess = { base: string; revision: string; reason: string };
+type CheckGuess = { base: string; revision: string; reason: string };
 
-export type GuessCheckDefaultsOptions = { repoDir: string; env: NodeJS.ProcessEnv; fetch?: FetchFn };
+type GuessCheckDefaultsOptions = { repoDir: string; env: NodeJS.ProcessEnv; fetch?: FetchFn };
 
 const DEPLOYMENTS_PAGE_SIZE = 100;
 const PRODUCTION_NAME = /prod/i;

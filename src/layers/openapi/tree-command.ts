@@ -2,9 +2,9 @@ import type { RefTree } from "../../git/ref-tree.js";
 import { describeProcessError, getTailLines, runProcess } from "../../process/run-process.js";
 import { err, ok, type Result } from "../../result.js";
 
-export const DEFAULT_COMMAND_TIMEOUT_SECONDS = 600;
+const DEFAULT_COMMAND_TIMEOUT_SECONDS = 600;
 
-export type RunTreeCommandOptions = {
+type RunTreeCommandOptions = {
   /** Shell command line. */
   run: string;
   tree: RefTree;

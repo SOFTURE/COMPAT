@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { err, ok, type Result } from "../../result.js";
 
-export const CACHE_DIR_ENV_VAR = "SOFTURE_COMPAT_CACHE_DIR";
+const CACHE_DIR_ENV_VAR = "SOFTURE_COMPAT_CACHE_DIR";
 export const NO_DOWNLOAD_ENV_VAR = "SOFTURE_COMPAT_NO_DOWNLOAD";
 
 /** True when SOFTURE_COMPAT_NO_DOWNLOAD is set to anything but empty, `0` or `false`. */
@@ -54,9 +54,9 @@ const MAX_ARCHIVE_BYTES = 200 * 1024 * 1024;
 
 export type FetchLike = (url: string, init: { signal: AbortSignal }) => Promise<Response>;
 
-export type ProvidedOasdiff = { path: string; source: "cache" | "download" };
+type ProvidedOasdiff = { path: string; source: "cache" | "download" };
 
-export type ProvideResult =
+type ProvideResult =
   | { status: "provided"; oasdiff: ProvidedOasdiff }
   | { status: "unsupported"; platform: string }
   | { status: "not-cached" };

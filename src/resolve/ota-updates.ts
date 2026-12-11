@@ -3,10 +3,10 @@ import { describeProcessError, getTailLines, runProcess } from "../process/run-p
 import { err, ok, type Result } from "../result.js";
 import type { NothingFound, ResolvedRef } from "./resolve-ref.js";
 
-export const DEFAULT_OTA_TIMEOUT_SECONDS = 120;
+const DEFAULT_OTA_TIMEOUT_SECONDS = 120;
 
 /** Prefix of the ref name of an over-the-air update: `ota:<label>`. */
-export const OTA_REF_PREFIX = "ota:";
+const OTA_REF_PREFIX = "ota:";
 
 const COMMIT_PATTERN = /^[0-9a-f]{7,40}$/i;
 
@@ -18,9 +18,9 @@ export const otaUpdatesSchema = z.strictObject({
   timeoutSeconds: z.number().int().positive().max(3600).optional(),
 });
 
-export type OtaUpdatesSettings = z.infer<typeof otaUpdatesSchema>;
+type OtaUpdatesSettings = z.infer<typeof otaUpdatesSchema>;
 
-export type OtaUpdates = { refs: ResolvedRef[]; notes: string[] };
+type OtaUpdates = { refs: ResolvedRef[]; notes: string[] };
 
 /**
  * Reads the output of an OTA command. Each distinct commit becomes one ref labelled `ota:<label>`

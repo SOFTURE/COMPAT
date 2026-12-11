@@ -8,7 +8,7 @@ import { ERROR_CODES_LAYER, type ReturnedBy } from "./config.js";
 
 type Operation = { method: string; path: string };
 
-export type ScopeErrorCodesOptions = {
+type ScopeErrorCodesOptions = {
   returnedBy: readonly ReturnedBy[];
   clients: readonly { name: string; usage?: string[] }[];
   /** What live client refs call; `undefined` when `client-usage` did not run. */
