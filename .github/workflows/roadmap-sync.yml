@@ -1,0 +1,38 @@
+# worktree.cloudState "action" (context/workflow.json): item branches never write context/foundation/roadmap.md or
+# context/state.json; this workflow writes both on master after every merge. Printed by the @softure-ai/skills
+# installer; keep the version in step with package.json and the context-doctor job in ci.yml.
+name: roadmap-sync
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# One run at a time; a queued run is replaced by a newer one, which settles everything the older would have.
+concurrency:
+  group: roadmap-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write  # push the sync commit to the main branch
+  actions: write   # start the context-doctor workflow on the sync commit (a GITHUB_TOKEN push starts no workflow)
+
+jobs:
+  roadmap-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: master
+      - id: sync
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          npx --yes --package @softure-ai/skills@0.45.2 softure-skills roadmap-sync --push
+        env:
+          npm_config_ignore_scripts: "true"
+      - if: steps.sync.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/ci.yml/dispatches" -f ref=master

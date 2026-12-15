@@ -8,7 +8,7 @@
   "gates": { "typecheck": "npm run typecheck", "lint": "npm run lint", "test": "npm test" },
   "integration": { "local": null, "remote": null },
   "migrations": null,
-  "worktree": { "setup": ["npm ci"], "maxParallel": 4 },
+  "worktree": { "setup": ["npm ci"], "maxParallel": 4, "cloudState": "action" },
   "release": { "owner": false },
   "autonomy": {"source": "issues", "merge": "pr", "reports": {"every": 30, "hours": null}}
 }
