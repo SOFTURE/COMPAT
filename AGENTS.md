@@ -283,7 +283,9 @@ Only a "stop" or "pause" from the owner, recorded in memory, holds it back.
   owner-step and release lines from the archived `change.md` (`softure-archive --handoff`). In this
   mode it refuses `Owner check:` lines and `waiting: owner check`: verify them, then re-run it with
   `--verified "<evidence>"`. Only `worktree.cloudState: "branch"` keeps the old flow, where the
-  branch carries its own row.
+  branch carries its own row. With `worktree.cloudState: "action"` nobody runs `open`, `stage`, `ready` or `done`
+  by hand (they print a note): the `roadmap-sync` workflow marks the item done on the main branch right after the
+  merge, and the thread only checks that its row changed (`git log origin/<main> -1 -- context/foundation/roadmap.md`).
 - **Merge the main branch in only when needed** (`autonomy.remergeMain: "when-needed"`, the default).
   After the go, run `softure-worktree/scripts/wt-merge-check.py`. `merge-as-is` (the forge reports the
   pull request mergeable, and since the branch last merged it the main branch brought no migration, no
