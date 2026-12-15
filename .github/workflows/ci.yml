@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [master]
+  # roadmap-sync.yml starts this workflow on its sync commit, which a GITHUB_TOKEN push does not trigger.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
