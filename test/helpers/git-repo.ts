@@ -27,16 +27,22 @@ export function createRepo(commits: Commit[]): TestRepo {
     });
   git("init", "-q", "-b", "main");
   for (const commit of commits) {
+    // One `git add` and one `git rm` per commit, not one per file: every git child costs a process
+    // start, and a fixture of a dozen files made a setup hook overrun its budget on a loaded runner (#166).
+    const added: string[] = [];
+    const removed: string[] = [];
     for (const [path, content] of Object.entries(commit.files)) {
-      const fullPath = join(dir, path);
       if (content === null) {
-        git("rm", "-q", path);
+        removed.push(path);
         continue;
       }
+      const fullPath = join(dir, path);
       mkdirSync(dirname(fullPath), { recursive: true });
       writeFileSync(fullPath, content);
-      git("add", path);
+      added.push(path);
     }
+    if (removed.length > 0) git("rm", "-q", "--", ...removed);
+    if (added.length > 0) git("add", "--", ...added);
     git("commit", "-q", "--allow-empty", "-m", commit.tag ?? "commit");
     if (commit.tag) git("tag", commit.tag);
   }
