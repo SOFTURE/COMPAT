@@ -4,19 +4,10 @@
   "mode": "autonomous",
   "main_branch": "master",
   "chat_language": "pl",
-  "updated_at": "2026-12-17T14:00:13Z",
+  "updated_at": "2026-12-17T14:05:03Z",
   "active_roadmap": null,
   "queued": [],
-  "open_changes": [
-    {
-      "change_id": "roadmap-sync-push-check",
-      "title": null,
-      "status": "new",
-      "roadmap_item": null,
-      "updated": null,
-      "stage": null
-    }
-  ],
+  "open_changes": [],
   "owner_queue": [],
   "owner_queue_pending": [],
   "last_release": {
