@@ -53,7 +53,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: npx --yes --package @softure-ai/skills@0.45.2 softure-skills doctor
+      - run: npx --yes --package @softure-ai/skills@0.46.1 softure-skills doctor
         env:
           npm_config_ignore_scripts: "true"  # run the doctor only, no install into the checkout
 
