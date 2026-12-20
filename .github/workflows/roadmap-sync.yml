@@ -29,7 +29,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          npx --yes --package @softure-ai/skills@0.47.0 softure-skills roadmap-sync --push
+          npx --yes --package @softure-ai/skills@0.48.0 softure-skills roadmap-sync --push
         env:
           npm_config_ignore_scripts: "true"
       - if: steps.sync.outputs.pushed == 'true'
