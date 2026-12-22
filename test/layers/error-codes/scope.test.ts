@@ -199,6 +199,55 @@ describe("scopeErrorCodes", () => {
   });
 });
 
+describe("scopeErrorCodes operation paths", () => {
+  const clients = [{ name: "mobile" }];
+  const [cart] = findings.filter(
+    (finding) => finding.scope === "mobile" && finding.subject === "Shop.Cart.NotFound",
+  );
+  const scope = (operations: string, path: string) => {
+    const scoped = scopeErrorCodes(cart === undefined ? [] : [cart], {
+      returnedBy: [{ codes: ["Shop.*"], api: "b2c", operations: [operations] }],
+      clients,
+      calls: [{ client: "mobile", api: "b2c", ref: "2.0.1", operations: [{ method: "post", path }] }],
+      results: [],
+    });
+    return scoped.findings[0];
+  };
+
+  it("matches a path parameter written as in the spec with the parameter of the client path", () => {
+    for (const operations of [
+      "POST /api/carts/{cartId}/items",
+      "POST /api/Carts/{}/items",
+      "POST /api/carts/*/items",
+      "POST /api/carts/{cartId}/{kind}",
+    ]) {
+      const scoped = scope(operations, "/api/carts/{}/items");
+      expect([operations, scoped?.class]).toEqual([operations, "needs-action"]);
+      expect(scoped?.message).toMatch(
+        /; returned by POST \/api\/carts\/\{\}\/items, which mobile@2.0.1 calls$/,
+      );
+    }
+    expect(scope("POST /api/files/{id}.pdf", "/api/files/{}.pdf")?.class).toBe("needs-action");
+  });
+
+  it("matches a client that prefixes its paths differently from the spec", () => {
+    expect(scope("POST /api/carts/{cartId}/items", "/carts/{}/items")?.class).toBe("needs-action");
+    expect(scope("POST /carts/{cartId}/items", "/v1/api/carts/{}/items")?.class).toBe("needs-action");
+    expect(scope("* /api/shop/**", "/shop/cart/{}")?.class).toBe("needs-action");
+  });
+
+  it("still makes the code safe when the client calls another operation", () => {
+    expect(scope("POST /api/carts/{cartId}/items", "/api/carts/{}")?.class).toBe("safe");
+    expect(scope("POST /api/carts/{cartId}/items", "/api/orders/{}/items")?.class).toBe("safe");
+    expect(scope("POST /api/carts/{cartId}", "/api/pets/{}")?.class).toBe("safe");
+    expect(scope("* /api/shop/**", "/api/pets/{}")?.class).toBe("safe");
+    expect(scope("* /api/notification-broadcasts{,/**}", "/api/pets")?.class).toBe("safe");
+    expect(scope("* /api/notification-broadcasts{,/**}", "/api/notification-broadcasts/{}")?.class).toBe(
+      "needs-action",
+    );
+  });
+});
+
 describe("error-codes returnedBy config", () => {
   it("rejects an operation without a method and path", () => {
     const parsed = errorCodesConfigSchema.safeParse({
