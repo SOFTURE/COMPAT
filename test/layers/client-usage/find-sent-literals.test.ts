@@ -7,6 +7,7 @@ const QUERY = {
   bodyIndex: 0,
   memberPath: ["daysOfWeek"],
   clientTypes: new Map(),
+  clientLiteralTypes: new Set<string>(),
 };
 
 const find = (...sources: SourceFile[]) => findSentLiterals({ ...QUERY, sources });
@@ -305,6 +306,176 @@ const otherSchema = medicationSchema.refine(check);`,
       expect(find(spread, screen)).toEqual(
         stop(`cannot prove data.frequencyMode === "weekdays" ? data.days : [] non-null`, 3),
       );
+    });
+  });
+  describe("a resolver miss never proves the property non-null", () => {
+    const call = (value: string) => `client.postMedication({ daysOfWeek: ${value} });`;
+
+    it.each([
+      [
+        "a destructured local next to a typed parameter of the same name",
+        `
+function describeDays(days: string) { return days.trim(); }
+type FormValues = { days?: string };
+const onSubmit = (values: FormValues) => {
+  const { days } = values;
+  return client.postMedication({ daysOfWeek: days });
+};`,
+        stop("cannot prove days non-null", 6),
+      ],
+      [
+        "a destructured parameter next to a const of the same name",
+        `
+const days = "all";
+type Props = { days?: string };
+export const save = ({ days }: Props) => client.postMedication({ daysOfWeek: days });`,
+        stop("cannot prove days non-null", 4),
+      ],
+      [
+        "a renamed destructured local",
+        `
+function label(days: string) { return days; }
+const onSubmit = (values: { weekdays?: string }) => {
+  const { weekdays: days } = values;
+  return client.postMedication({ daysOfWeek: days });
+};`,
+        stop("cannot prove days non-null", 5),
+      ],
+      [
+        "a catch parameter next to a typed parameter of the same name",
+        `
+function label(days: string) { return days; }
+try { run(); } catch (days) { client.postMedication({ daysOfWeek: days }); }`,
+        stop("cannot prove days non-null", 3),
+      ],
+      [
+        "an imported value next to a typed parameter of the same name",
+        `
+import { days } from "./defaults";
+function label(days: string) { return days; }
+client.postMedication({ daysOfWeek: days });`,
+        stop("cannot prove days non-null", 4),
+      ],
+      [
+        "a parameter typed any",
+        `function f(days: any) { ${call("days")} }`,
+        stop("cannot prove days non-null", 1),
+      ],
+      [
+        "a parameter typed unknown",
+        `function f(days: unknown) { ${call("days")} }`,
+        stop("cannot prove days non-null", 1),
+      ],
+      [
+        "a parameter typed by an alias that holds undefined",
+        `type Maybe = string | undefined;\nfunction f(days: Maybe) { ${call("days")} }`,
+        stop("cannot prove days non-null", 2),
+      ],
+      [
+        "a parameter typed by a generic alias",
+        `function f(days: Maybe<string>) { ${call("days")} }`,
+        stop("cannot prove days non-null", 1),
+      ],
+      [
+        "a parameter typed by a type parameter",
+        `function f<T>(days: T) { ${call("days")} }`,
+        stop("cannot prove days non-null", 1),
+      ],
+      [
+        "a member typed by an alias that holds null",
+        `type Maybe = string | null;\ntype Form = { days: Maybe };\nfunction f(form: Form) { ${call("form.days")} }`,
+        stop("cannot prove form.days non-null", 3),
+      ],
+      [
+        "a negation joined with a value",
+        `function f(off: boolean, form: { days?: string }) { ${call("!off && form.days")} }`,
+        stop("cannot prove ! off && form.days non-null", 1),
+      ],
+      [
+        "a member of a constructed object",
+        `function f(query: string) { ${call('new URLSearchParams(query).get("days")')} }`,
+        stop('cannot prove new URLSearchParams (query).get ("days") non-null', 1),
+      ],
+    ])("stops on %s", (_, text, expected) => {
+      expect(find(source(text))).toEqual(expected);
+    });
+
+    it("stops on a type name that two files declare differently", () => {
+      const owner = source(`export type FormValues = { days: string };`, "app/owner-form.ts");
+      const pet = source(
+        `
+type FormValues = { days?: string };
+export const save = (values: FormValues) => client.postMedication({ daysOfWeek: values.days });`,
+      );
+      expect(find(owner, pet)).toEqual(stop("cannot prove values.days non-null", 3));
+      expect(find(pet, owner)).toEqual(stop("cannot prove values.days non-null", 3));
+    });
+
+    it("stops on a schema type name that two files declare", () => {
+      const schema = (name: string, days: string, path: string) =>
+        source(
+          `const ${name} = z.object({ days: ${days} });\nexport type FormValues = z.infer<typeof ${name}>;`,
+          path,
+        );
+      const screen = source(
+        `const save = (values: FormValues) => client.postMedication({ daysOfWeek: values.days });`,
+      );
+      const owner = schema("ownerSchema", "z.string()", "app/owner.schema.ts");
+      const pet = schema("petSchema", "z.string().optional()", "app/pet.schema.ts");
+      expect(find(owner, screen)).toEqual(ok([{ path: "app/medications.ts", line: 1 }]));
+      expect(find(owner, pet, screen)).toEqual(stop("cannot prove values.days non-null", 1));
+    });
+
+    it("stops on a type name that the sources and the generated client both declare", () => {
+      const text = `
+type Form = { days?: string };
+const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
+      const days = { isOptional: false, isNullable: false, valueTypes: ["string"], line: 1 };
+      const clientTypes = new Map([["Form", new Map([["days", days]])]]);
+      expect(findSentLiterals({ ...QUERY, clientTypes, sources: [source(text)] })).toEqual(
+        stop("cannot prove form.days non-null", 3),
+      );
+    });
+
+    it("stops on the client function imported under another name", () => {
+      const direct = source(`client.postMedication({ daysOfWeek: [] });`);
+      const renamed = source(
+        `import { postMedication as send } from "./client";\nsend({ name: "a" });`,
+        "app/other.ts",
+      );
+      expect(find(direct, renamed)).toEqual(
+        err({
+          reason: "postMedication is used without a call at app/other.ts:1",
+          site: { path: "app/other.ts", line: 1 },
+        }),
+      );
+    });
+
+    it.each([
+      ["a primitive", "function f(days: string) {", "days"],
+      ["an array of an undeclared type", "function f(days: Unknown[]) {", "days"],
+      ["an enum of the sources", "enum Day { Mon }\nfunction f(days: Day) {", "days"],
+      ["a union of literals", 'type Day = "mon" | "tue";\nfunction f(days: Day) {', "days"],
+      ["an object type of the sources", "interface Days { all: boolean }\nfunction f(days: Days) {", "days"],
+      [
+        "a member typed by an enum",
+        "enum Day { Mon }\ntype Form = { day: Day };\nfunction f(form: Form) {",
+        "form.day",
+      ],
+      ["a negation", "function f(off: boolean) {", "!off"],
+      ["a typeof", "function f(days: unknown) {", "typeof days"],
+      ["a constructed object", "function f() {", "new Date()"],
+      ["a constructed object of a namespace", "function f() {", "new dates.Range(1, 2)"],
+    ])("still proves %s", (_, head, value) => {
+      const proved = find(source(`${head} ${call(value)} }`));
+      expect(proved.ok).toBe(true);
+    });
+
+    it("proves a member typed by a literal type of the generated client", () => {
+      const text = `type Form = { day: Day };\nfunction f(form: Form) { ${call("form.day")} }`;
+      const query = { ...QUERY, sources: [source(text)] };
+      expect(findSentLiterals(query)).toEqual(stop("cannot prove form.day non-null", 2));
+      expect(findSentLiterals({ ...query, clientLiteralTypes: new Set(["Day"]) }).ok).toBe(true);
     });
   });
 });

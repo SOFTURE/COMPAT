@@ -221,7 +221,7 @@ function toTypeMembers(members: readonly SchemaMember[], side: Side): Map<string
       isOptional = side === "input";
       if (isNullishLiteral(call.argument)) isNullable = true;
     }
-    types.set(member.name, { isOptional, isNullable, line: member.line });
+    types.set(member.name, { isOptional, isNullable, valueTypes: [], line: member.line });
   }
   return types;
 }

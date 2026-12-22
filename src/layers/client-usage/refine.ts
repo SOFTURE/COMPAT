@@ -117,6 +117,7 @@ export function findAlwaysSent(
     bodyIndex: operation.body.index,
     memberPath,
     clientTypes: usage.model.types,
+    clientLiteralTypes: usage.model.literalTypes,
   });
   return sites.ok ? ok({ by: "call-sites", sites: sites.value }) : sites;
 }

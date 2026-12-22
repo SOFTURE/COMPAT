@@ -190,12 +190,14 @@ describe("readTypescriptClient", () => {
       isOptional: true,
       isNullable: false,
       typeName: "string",
+      valueTypes: ["string"],
       line: 41,
     });
     expect(command?.get("daysOfWeek")).toEqual({
       isOptional: false,
       isNullable: false,
       typeName: "number",
+      valueTypes: [],
       line: 42,
     });
     expect(command?.get("schedule")?.typeName).toBe("Schedule");
@@ -309,6 +311,7 @@ export type Either = MedicationBase | Audit;
       isOptional: false,
       isNullable: false,
       typeName: "DayOfWeek",
+      valueTypes: [],
       line: 2,
     });
     expect(model.types.has("Either")).toBe(false);

@@ -2,6 +2,8 @@ import { err, ok, type Result } from "../../result.js";
 import type { Token } from "../persisted-enums/tokenize.js";
 import {
   isPunctuation,
+  readDeclaredTypeNames,
+  readLiteralTypes,
   readTypeShape,
   readTypes,
   type Scan,
@@ -29,12 +31,21 @@ type SentQuery = {
   memberPath: string[];
   /** Types of the generated client, by name; the sources' own types are added. */
   clientTypes: Map<string, Map<string, TypeMember>>;
+  /** Enums and unions of literals of the generated client; the sources' own are added. */
+  clientLiteralTypes: ReadonlySet<string>;
 };
 
 type File = { path: string; s: Scan };
 /** Tokens `[start, end)` of one file. */
 type Range = { file: File; start: number; end: number };
-type Context = { files: File[]; types: Map<string, Map<string, TypeMember>> };
+type Types = Map<string, Map<string, TypeMember>>;
+type Context = {
+  files: File[];
+  /** Object types by name; a name declared more than once is left out. */
+  types: Types;
+  /** Enums and unions of literals: named types that never hold `null` or `undefined`; as `types`, without doubles. */
+  literalTypes: Set<string>;
+};
 type FunctionNode = { open: number; close: number; bodyEnd: number; name?: string };
 type Binding = { position: number; key?: string };
 
@@ -88,7 +99,13 @@ export function findSentLiterals(query: SentQuery): Result<SentSite[], SentStop>
   for (const [name, members] of readZodTypes(files.map((file) => file.s))) {
     if (!types.has(name)) types.set(name, members);
   }
-  const context: Context = { files, types };
+  const literalTypes = new Set(query.clientLiteralTypes);
+  for (const file of files) for (const name of readLiteralTypes(file.s)) literalTypes.add(name);
+  for (const name of findAmbiguousTypeNames(files, query)) {
+    types.delete(name);
+    literalTypes.delete(name);
+  }
+  const context: Context = { files, types, literalTypes };
   const calls = findCalls(context, query.functionName);
   if (!calls.ok) return calls;
   if (calls.value.length === 0) return err({ reason: `no call of ${query.functionName} in sources` });
@@ -110,6 +127,50 @@ export function findSentLiterals(query: SentQuery): Result<SentSite[], SentStop>
     }
   }
   return ok([...sites.values()]);
+}
+
+/**
+ * Type names declared more than once: in two source files (each form with its own `FormValues`), twice in one,
+ * or in the sources and in the generated client. Such a name is no single type, so it proves nothing.
+ */
+function findAmbiguousTypeNames(files: File[], query: SentQuery): Set<string> {
+  const seen = new Set([...query.clientTypes.keys(), ...query.clientLiteralTypes]);
+  const ambiguous = new Set<string>();
+  for (const file of files) {
+    for (const name of readDeclaredTypeNames(file.s)) {
+      if (seen.has(name)) ambiguous.add(name);
+      seen.add(name);
+    }
+  }
+  return ambiguous;
+}
+
+/** Type names that never hold `null` or `undefined`, and the modifiers and containers a type may wrap them in. */
+const NON_NULLISH_TYPES = new Set([
+  "string",
+  "number",
+  "boolean",
+  "bigint",
+  "symbol",
+  "object",
+  "true",
+  "false",
+  "readonly",
+  "Date",
+  "Record",
+  "Map",
+  "Set",
+]);
+
+/**
+ * Whether every name a value may come from is a type the reader knows to hold neither `null` nor `undefined`: a
+ * primitive, an object type or a literal type of the sources. `any`, `unknown`, a type parameter and an alias
+ * (`Maybe<T>`, `type Name = string | undefined`) are not, so they prove nothing.
+ */
+function isNonNullishType(context: Context, valueTypes: readonly string[]): boolean {
+  return valueTypes.every(
+    (name) => NON_NULLISH_TYPES.has(name) || context.types.has(name) || context.literalTypes.has(name),
+  );
 }
 
 function toSite(range: { file: File }, index: number): SentSite {
@@ -173,7 +234,8 @@ function findCalls(context: Context, name: string, declared?: Range): Result<Ran
         // A declaration of `name` neither calls it nor passes it around.
         if (close >= 0) continue;
       }
-      if (isImported(file, index)) continue;
+      // `import { name as other }` lets the file call it as `other`, which is never looked for.
+      if (isImported(file, index) && !isIdentifier(tokens[index + 1], "as")) continue;
       return stopAt({ file }, index, `${name} is used without a call`);
     }
   }
@@ -638,8 +700,23 @@ function isNonNullish(context: Context, expression: Range): boolean {
     if (first.text === "true" || first.text === "false") return true;
     if (first.text === "null" || first.text === "undefined") return false;
   }
-  if (isIdentifier(first, "new") || isPunctuation(first, "!") || isIdentifier(first, "typeof")) return true;
+  // `!a && b` and `typeof a === "string" && a` evaluate to their right operand.
+  const isAnd = (index: number) => isPunctuation(tokens[index], "&") && isPunctuation(tokens[index + 1], "&");
+  if (findTopLevel(range, isAnd) >= 0) return false;
+  if (isPunctuation(first, "!") || isIdentifier(first, "typeof")) return true;
+  if (isIdentifier(first, "new")) return isConstruction(range);
   return isDeclaredNonNullish(context, range);
+}
+
+/** `new Name(...)` and nothing after it: `new URLSearchParams(q).get("a")` is whatever the member gives. */
+function isConstruction(range: Range): boolean {
+  const { tokens, match } = range.file.s;
+  let cursor = range.start + 1;
+  while (isIdentifier(tokens[cursor]) && isPunctuation(tokens[cursor + 1], ".")) cursor += 2;
+  if (!isIdentifier(tokens[cursor])) return false;
+  cursor++;
+  if (isPunctuation(tokens[cursor], "(")) cursor = (match[cursor] ?? range.end) + 1;
+  return cursor === range.end;
 }
 
 /** `a` or `a.b.c` whose declared types have neither `undefined` nor `null` on the way. */
@@ -663,6 +740,7 @@ function isDeclaredNonNullish(context: Context, range: Range): boolean {
   for (const member of members) {
     const declared: TypeMember | undefined = context.types.get(typeName as string)?.get(member);
     if (declared === undefined || declared.isOptional || declared.isNullable) return false;
+    if (!isNonNullishType(context, declared.valueTypes)) return false;
     typeName = declared.typeName;
   }
   return true;
@@ -670,14 +748,51 @@ function isDeclaredNonNullish(context: Context, range: Range): boolean {
 
 type Declaration = { isNonNullish: boolean; typeName?: string };
 
-/** Every declaration of `name` in the file: typed parameters and `const` / `let` / `var`. */
+/**
+ * Whether the identifier at `index` is bound where the reader reads no type: in a destructuring pattern of a
+ * declaration or of a function's parameters (`const { name } = values`, `({ name }: Props) =>`), as a `catch`
+ * parameter or by an import. A group in a parameter list counts whatever it is, so a doubt reads as a binding.
+ */
+function isUntypedBinding(file: File, index: number): boolean {
+  const { tokens, match } = file.s;
+  if (isImported(file, index)) return true;
+  if (isIdentifier(tokens[index - 2], "catch") && isPunctuation(tokens[index - 1], "(")) return true;
+  let inner = index;
+  for (let open = index - 1; open >= 0; open--) {
+    const token = tokens[open] as Token;
+    if (token.kind !== "punctuation" || !"([{".includes(token.text)) continue;
+    if ((match[open] ?? -1) < inner) continue;
+    if (token.text === "(") {
+      // A group right inside the parentheses of a function: a parameter pattern, or the type of one.
+      const isControl = CONTROL.has(tokens[open - 1]?.text ?? "");
+      return inner !== index && !isControl && readFunction(file, open, match[open] as number) !== undefined;
+    }
+    if (DECLARE.has(tokens[open - 1]?.text ?? "")) return true;
+    inner = open;
+  }
+  return false;
+}
+
+/**
+ * Every declaration of `name` in the file: typed parameters and `const` / `let` / `var`. A binding the reader
+ * reads no type from counts as one that may be `undefined`, so another declaration of the same name elsewhere
+ * in the file never stands in for it.
+ */
 function readDeclarations(context: Context, file: File, name: string): Declaration[] {
   const { tokens, match } = file.s;
   const declarations: Declaration[] = [];
+  tokens.forEach((token, index) => {
+    if (isIdentifier(token, name) && isUntypedBinding(file, index))
+      declarations.push({ isNonNullish: false });
+  });
   const fromAnnotation = (start: number, end: number, isOptional: boolean): Declaration => {
     const shape = readTypeShape(tokens.slice(start, end));
     const declaration: Declaration = {
-      isNonNullish: !isOptional && !shape.isNullable && !shape.isUndefinable,
+      isNonNullish:
+        !isOptional &&
+        !shape.isNullable &&
+        !shape.isUndefinable &&
+        isNonNullishType(context, shape.valueTypes),
     };
     if (shape.typeName !== undefined) declaration.typeName = shape.typeName;
     return declaration;
