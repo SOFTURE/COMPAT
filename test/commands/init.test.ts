@@ -436,11 +436,23 @@ describe("softure-compat init", () => {
         {
           kind: "discover",
           files: "**/*DbContext.cs",
-          pattern: "ConfigureEnum<(?<name>[\\w.]+)>",
+          pattern: "ConfigureEnum<(?<name>[^<>]+)>",
           storage: "string",
         },
       ],
     });
+  });
+
+  it("writes a pattern that captures every C# name of an enum", async () => {
+    const repo = repoWith({
+      "src/AppDbContext.cs": "class AppDbContext { void C(B b) { b.ConfigureEnum<Kind>(); } }\n",
+    });
+    const { written } = await init(repo);
+    const layer = written?.layers["persisted-enums"] as { enums: { pattern: string }[] } | undefined;
+    const pattern = new RegExp(layer?.enums[0]?.pattern ?? "");
+    for (const name of ["Kind", "Domain.CaféState", "Kind?"]) {
+      expect(pattern.exec(`b.ConfigureEnum<${name}>();`)?.groups?.name).toBe(name);
+    }
   });
 
   it("enables only the config sources that match a file", async () => {

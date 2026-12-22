@@ -191,7 +191,7 @@ const DOMAIN_TIGHTENED = pattern(
 );
 /** Statements that may harm an old build in a way no rule judges. */
 const UNJUDGED = pattern(
-  `^(?:(DROP)\\s+(EXTENSION)\\s+(?:IF\\s+EXISTS\\s+)?|(ALTER)\\s+(SEQUENCE)\\s+(?:IF\\s+EXISTS\\s+)?(?=${NAME}\\s+RENAME\\s+TO\\b))${NOT_A_NAME}(${NAME})`,
+  `^(?:(DROP)\\s+(EXTENSION)\\s+(?:IF\\s+EXISTS\\s+)?|(ALTER)\\s+(SEQUENCE)\\s+(?:IF\\s+EXISTS\\s+)?(?=${NAME}\\s+(?:RENAME\\s+TO|SET\\s+SCHEMA)\\b))${NOT_A_NAME}(${NAME})`,
 );
 const TRUNCATE = pattern(`^TRUNCATE\\s+(?:TABLE\\s+)?(?=(?:ONLY\\s+)?${NOT_A_NAME}${NAME})(.*)$`);
 /** One item of a comma-separated list of names; an argument list, `*` or `CASCADE` may follow the name. */
@@ -205,7 +205,7 @@ const INTO_TABLE = pattern(`^\\s*(?:(?:TEMP|TEMPORARY|UNLOGGED|TABLE)\\s+)*(?!FR
 const INSERT = pattern(`^INSERT\\s+(?:INTO\\s+)?(${NAME})\\s*`);
 const IDENTITY_INSERT = pattern(`^SET\\s+IDENTITY_INSERT\\s+(${NAME})\\s+(ON|OFF)\\b`);
 export const ALTER_TABLE = pattern(
-  `^ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${NOT_A_NAME}(${NAME})\\s*\\*?\\s+(.*)$`,
+  `^ALTER\\s+(?:FOREIGN\\s+)?TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${NOT_A_NAME}(${NAME})\\s*\\*?\\s+(.*)$`,
 );
 const ALTER_TYPE = pattern(`^ALTER\\s+TYPE\\s+(${NAME})\\s+(ADD|RENAME)\\s+VALUE\\b`);
 const SCHEMA_TRANSFER = pattern(
@@ -237,6 +237,8 @@ const TSQL_STATEMENT_START =
   /^(?:BEGIN|SET|EXEC|EXECUTE|INSERT|UPDATE|DELETE|MERGE|ALTER|CREATE|DROP|TRUNCATE|SELECT|PRINT|THROW|RAISERROR|RETURN|DECLARE)\b/i;
 /** What may stand before a statement on the same line: the end of an `IF` block with `ELSE`, or the start of a transaction. */
 const TSQL_INLINE_OPENER = /^(?:END\s+ELSE|BEGIN\s+TRAN(?:SACTION)?)\s+/i;
+/** The label of a PL/pgSQL loop or block: `<<batch>>`. */
+const BLOCK_LABEL = /^<<[^<>]+>>/;
 /** The condition of a PL/pgSQL exception handler: names of errors or `SQLSTATE '...'`. */
 const HANDLER_CONDITION =
   /^\s*(?:[a-z_]\w*|SQLSTATE\s+'\w+')(?:\s+OR\s+(?:[a-z_]\w*|SQLSTATE\s+'\w+'))*\s*$/i;
@@ -249,7 +251,7 @@ const HARMLESS_DYNAMIC_SQL =
  * `(?!:?=|,)`: not a PL/pgSQL assignment and not a permission list (`GRANT SELECT, INSERT, ...`).
  */
 const KNOWN_STATEMENT = pattern(
-  `^(ALTER\\s+TABLE|DROP\\s+TABLE|DROP\\s+(?:${OBJECT_KIND})|TRUNCATE|UPDATE|DELETE|MERGE|INSERT|CREATE\\s+UNIQUE\\s+(?:(?:NON)?CLUSTERED\\s+)?INDEX)\\s+(?!:?=|,)\\S`,
+  `^(ALTER\\s+(?:FOREIGN\\s+)?TABLE|DROP\\s+TABLE|DROP\\s+(?:${OBJECT_KIND})|TRUNCATE|UPDATE|DELETE|MERGE|INSERT|CREATE\\s+UNIQUE\\s+(?:(?:NON)?CLUSTERED\\s+)?INDEX)\\s+(?!:?=|,)\\S`,
 );
 const KNOWN_RENAME =
   /^(?:(ALTER\s+TYPE)\s+\S+\s+(?:ADD|RENAME)\s+VALUE\b|(ALTER\s+SCHEMA)\s.*\bTRANSFER\s|(?:EXEC(?:UTE)?\s+(?:@\w+\s*=\s*)?)?(?:(?:[\w[\]]+\s*)?\.\s*)*\[?(sp_rename)\]?\s)/is;
@@ -306,9 +308,12 @@ function unreadableName(subject: string, table: SqlName | null = null): RuleMatc
   );
 }
 
+/** The first words and names of an action, for its message. */
+const ACTION_WORDS = pattern(`^\\w+(?:\\s+${IDENT}){0,5}`);
+
 /** An action of `ALTER TABLE` that no rule judges and that is not known to be harmless. */
 function unjudgedAction(table: SqlName, action: string): RuleMatch {
-  const words = /^\w+(?:\s+[A-Z]\w*){0,5}/i.exec(action)?.[0].replace(/\s+/g, " ") ?? action.slice(0, 40);
+  const words = ACTION_WORDS.exec(action)?.[0].replace(/\s+/g, " ") ?? action.slice(0, 40);
   const message = `changes ${table.display} in a way that no rule judges (${words}): check by hand that old builds can still read and write its rows`;
   return rule("unreadable-sql", table, table.display, message);
 }
@@ -335,10 +340,11 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
     const message = describeSetNotNull(columnObject(table, column));
     return [columnRule("set-not-null", { table, column, message })];
   }
+  // `EXCLUDE` may also be the name of a column.
   const constraint = pattern(
-    `^(?:CONSTRAINT\\s+${IDENT}\\s+)?(PRIMARY\\s+KEY|UNIQUE|FOREIGN\\s+KEY|CHECK|EXCLUDE|DEFAULT|PERIOD\\s+FOR)\\b`,
+    `^(?:CONSTRAINT\\s+${IDENT}\\s+)?(PRIMARY\\s+KEY|UNIQUE|FOREIGN\\s+KEY|CHECK|EXCLUDE(?=\\s*\\(|\\s+USING\\b)|DEFAULT|PERIOD\\s+FOR)\\b`,
   ).exec(body);
-  if (!constraint && /^(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE|NOT)\b/i.test(body)) {
+  if (!constraint && /^(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|NOT)\b/i.test(body)) {
     return [unjudgedAction(table, `ADD ${body}`)];
   }
   if (constraint) {
@@ -667,7 +673,10 @@ function matchInsert({ sql, match, dialect, context }: MatchInsertOptions): Rule
       ]
     : [];
   if (idIndex === -1 && !context.identityInsertTables.has(table.key)) return updates;
-  const values = idIndex === -1 ? null : readValues(source, idIndex, dialect);
+  const listed = idIndex === -1 ? null : readValues(source, idIndex, dialect);
+  // `DEFAULT` takes the next id of the sequence, like an insert without the column.
+  const values = listed?.filter((value) => !/^DEFAULT$/i.test(value)) ?? null;
+  if (values?.length === 0 && listed?.length !== 0) return updates;
   const idColumn = idIndex === -1 ? null : (columns[idIndex] as string);
   const checks = context.existenceChecks ?? new Map();
   const isGuarded =
@@ -1000,8 +1009,17 @@ function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; o
       return { sql: sql.slice(opener), offset: opener };
     }
   } else {
-    const opener = /^(?:IF|ELSIF|ELSEIF)\b.*?\bTHEN\b\s*/is.exec(sql);
-    if (opener) return { sql: sql.slice(opener[0].length), offset: opener[0].length };
+    const label = BLOCK_LABEL.exec(sql)?.[0].length ?? 0;
+    // Splitting the rest again drops the blanks before it and keeps its line.
+    if (label > 0) return { sql: sql.slice(label), offset: label };
+    if (/^(?:IF|ELSIF|ELSEIF)\b/i.test(sql)) {
+      // The `THEN` of a `CASE` in the condition's parentheses is not the one that ends it.
+      const then = /\bTHEN\b/i.exec(blankParentheses(maskLiterals(sql, dialect)));
+      if (then !== null) {
+        const body = sql.slice(then.index + then[0].length).trimStart();
+        return { sql: body, offset: sql.length - body.length };
+      }
+    }
     // `CASE ... WHEN ... THEN` and its later branches; `WHEN <name> THEN` may belong to an exception handler.
     const branch = /^(?:CASE\b.*?\b)?WHEN\b(.*?)\bTHEN\b\s*/is.exec(sql);
     if (branch && (/^CASE\b/i.test(sql) || !HANDLER_CONDITION.test(branch[1] as string))) {
@@ -1140,7 +1158,7 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
     if (objectRename) return [matchObjectRename(objectRename, dialect)];
     const unjudged = UNJUDGED.exec(sql);
     if (unjudged) {
-      const action = unjudged[1] === undefined ? "renames sequence" : "drops extension";
+      const action = unjudged[1] === undefined ? "renames or moves sequence" : "drops extension";
       const { display } = parseName(unjudged[5] as string, dialect);
       const message = `${action} ${display}: check by hand that no old build uses it`;
       return [rule("unreadable-sql", null, display, message)];
@@ -1164,7 +1182,13 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
     if (reset !== null) return [reset];
   }
   const alterTable = ALTER_TABLE.exec(sql);
-  if (alterTable) return matchAlterTable(alterTable[1] as string, alterTable[2] as string, dialect);
+  if (alterTable) {
+    const matches = matchAlterTable(alterTable[1] as string, alterTable[2] as string, dialect);
+    if (!/^ALTER\s+FOREIGN\b/i.test(sql)) return matches;
+    const name = parseName(alterTable[1] as string, dialect);
+    const changedObject = getObjectRef({ kind: "foreign table", name, rest: "", dialect });
+    return matches.map((match) => ({ ...match, changedObject }));
+  }
   const alterType = ALTER_TYPE.exec(sql);
   if (alterType && dialect === "postgres") {
     const name = parseName(alterType[1] as string, dialect);

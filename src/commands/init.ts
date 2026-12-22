@@ -54,7 +54,7 @@ const ENUM_CONVENTION = "ConfigureEnum<";
 const ENUM_DISCOVERY = {
   kind: "discover",
   files: "**/*DbContext.cs",
-  pattern: "ConfigureEnum<(?<name>[\\w.]+)>",
+  pattern: "ConfigureEnum<(?<name>[^<>]+)>",
   storage: "string",
 };
 

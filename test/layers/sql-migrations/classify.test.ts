@@ -51,6 +51,30 @@ describe("classifyMigrations", () => {
       ["add-column safe 0002: dynamic_part.a"],
     ],
     [
+      "reads the escapes of a Postgres string",
+      "postgres",
+      "DO $$ BEGIN EXECUTE 'ALTER TABLE a' || E'\\n' || 'DROP COLUMN b'; EXECUTE E'-- it\\'s gone\\nDROP TABLE c'; END $$;",
+      ["drop-column breaking 0002: a.b", "drop-table breaking 0002: c"],
+    ],
+    [
+      "reads what a labelled loop or block runs",
+      "postgres",
+      "DO $$ BEGIN\n<<batch>>\nLOOP\n  DELETE FROM a WHERE b;\n  EXIT batch WHEN NOT FOUND;\nEND LOOP batch;\n<< x >> FOR i IN 1..2 LOOP DROP TABLE c; END LOOP;\nEND $$;",
+      ["delete-data needs-action 0002: a", "drop-table breaking 0002: c"],
+    ],
+    [
+      "finds the THEN after a CASE in the condition",
+      "postgres",
+      "DO $$ BEGIN IF EXISTS (SELECT 1 FROM x WHERE CASE WHEN a THEN b END) THEN DROP TABLE q; ELSIF (SELECT CASE WHEN a THEN b END) = 'then' THEN\n DROP TABLE \"r\"; END IF; END $$;",
+      ["drop-table breaking 0002: q", "drop-table breaking 0002: r"],
+    ],
+    [
+      "gives no finding for changes of a foreign table that the release creates",
+      "postgres",
+      "CREATE FOREIGN TABLE f (a int) SERVER s; ALTER FOREIGN TABLE f DROP COLUMN a; ALTER FOREIGN TABLE old DROP COLUMN a;",
+      ["drop-column breaking 0002: old.a"],
+    ],
+    [
       "keeps a part that only the database knows between two literals",
       "sqlserver",
       "EXEC('DROP TABLE a' + @b + 'c')",
@@ -1579,4 +1603,9 @@ describe("a dropped T-SQL default of an older column", () => {
       "drop-column breaking 0002: dbo.Orders.Status",
     ]);
   });
+});
+
+it("gives the line of the statement after a label", () => {
+  const sql = "DO $$ BEGIN\n<<batch>>\n\nLOOP\n  DELETE FROM a;\nEND LOOP;\nEND $$;";
+  expect(classify([migration("0002", sql)])[0]?.finding.evidence[0]?.line).toBe(5);
 });

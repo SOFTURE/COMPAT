@@ -282,7 +282,7 @@ check` needs no flags once they are set; a base or revision set in neither place
     "seed": { "sources": [{ "name": "db", "dialect": "postgres", "files": ["db/seed.sql"] }] },
     "persisted-enums": {
       "sources": "**/*.cs",
-      "enums": [{ "kind": "discover", "files": "**/*DbContext.cs", "pattern": "ConfigureEnum<(?<name>[\\w.]+)>", "storage": "string" }]
+      "enums": [{ "kind": "discover", "files": "**/*DbContext.cs", "pattern": "ConfigureEnum<(?<name>[^<>]+)>", "storage": "string" }]
     },
     "config": { "sources": [{ "kind": "compose" }, { "kind": "dotenv" }] },
     "dependencies": { "watch": [{ "name": "SOFTURE.*", "class": "needs-action" }] }
@@ -819,11 +819,12 @@ know whose name still cannot be read (`ALTER TABLE :schema.users ...`, `EXEC sp_
 
 `ADD [CONSTRAINT c] NOT NULL a` (Postgres 18, `NOT VALID` or not) is `set-not-null`. An `ALTER TABLE` action that no
 rule judges is `unreadable-sql`, unless it is known to do old builds no harm (`OWNER TO`, `VALIDATE CONSTRAINT`,
-`CHECK CONSTRAINT`, `REBUILD`): `ENABLE ROW LEVEL SECURITY`, `ALTER COLUMN ... SET GENERATED ALWAYS` or `SWITCH PARTITION`, for example. `ALTER DOMAIN ... SET NOT NULL` and `ALTER DOMAIN ... ADD` are `add-constraint`.
+`CHECK CONSTRAINT`, `REBUILD`): `ENABLE ROW LEVEL SECURITY`, `ALTER COLUMN ... SET GENERATED ALWAYS` or `SWITCH PARTITION`, for example. `ALTER FOREIGN TABLE` is
+read like `ALTER TABLE`. `ALTER DOMAIN ... SET NOT NULL` and `ALTER DOMAIN ... ADD` are `add-constraint`.
 
 Renaming a view, function, procedure, aggregate, type, domain, foreign table or schema, or moving one to another
 schema, is a `drop-object`: the old name is gone. When a later statement gives the old name back, it is
-`object-redefined`. `DROP EXTENSION`, `DETACH PARTITION` and a renamed sequence are `unreadable-sql`, because the script
+`object-redefined`. `DROP EXTENSION`, `DETACH PARTITION` and a renamed or moved sequence are `unreadable-sql`, because the script
 does not show whether an old build needs them; so are a renamed column of a view and a renamed, dropped or altered
 attribute of a type.
 
@@ -959,7 +960,7 @@ Enum members stored in the database must stay readable by both builds. The layer
   "sources": ["src/**/*.cs"],
   "enums": [
     { "kind": "named", "name": "OrderStatus", "storage": "int", "file": "src/Domain/OrderStatus.cs" },
-    { "kind": "discover", "files": "**/*DbContext.cs", "pattern": "ConfigureEnum<(?<name>[\\w.]+)>", "storage": "string" }
+    { "kind": "discover", "files": "**/*DbContext.cs", "pattern": "ConfigureEnum<(?<name>[^<>]+)>", "storage": "string" }
   ],
   "accept": [{ "id": "enum-member-added", "enum": "NotificationType", "member": "TermsChange", "reason": "no rollback below 2.3.4" }]
 }

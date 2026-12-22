@@ -31,6 +31,14 @@ export type DynamicSql =
   | { kind: "literal"; literal: Literal }
   | { kind: "expression"; text: string; firstLiteral: string | null };
 
+/** Whether the string that opens at `index` is a Postgres `E'...'`. */
+function isEscapeString(text: string, index: number, dialect: SqlDialect): boolean {
+  if (dialect !== "postgres" || !/[Ee]/.test(text[index - 1] ?? "")) return false;
+  return !/[\w$]/.test(text[index - 2] ?? "");
+}
+
+const ESCAPED: Record<string, string> = { n: "\n", r: "\n", t: "\t" };
+
 /**
  * When a string or quoted identifier starts at `index`, the index just after it; otherwise -1.
  * Postgres `E'...'` strings use backslash escapes.
@@ -39,11 +47,7 @@ export function skipQuoted(text: string, index: number, dialect: SqlDialect): nu
   const char = text[index];
   if (char !== "'" && char !== '"' && !(char === "[" && dialect === "sqlserver")) return -1;
   const close = char === "[" ? "]" : char;
-  const hasBackslashEscapes =
-    char === "'" &&
-    dialect === "postgres" &&
-    /[Ee]/.test(text[index - 1] ?? "") &&
-    !/[\w$]/.test(text[index - 2] ?? "");
+  const hasBackslashEscapes = char === "'" && isEscapeString(text, index, dialect);
   let end = index + 1;
   while (end < text.length) {
     if (hasBackslashEscapes && text[end] === "\\") {
@@ -127,7 +131,9 @@ function readLiterals(
       continue;
     }
     if (expression[index] === "'") {
-      add(expression.slice(index + 1, end - 1).replaceAll("''", "'"), index, end);
+      const text = expression.slice(index + 1, end - 1).replaceAll("''", "'");
+      const isEscaped = isEscapeString(expression, index, dialect);
+      add(isEscaped ? text.replace(/\\(.)/gs, (_, char) => ESCAPED[char] ?? char) : text, index, end);
     }
     index = end;
   }
