@@ -592,7 +592,7 @@ both refs and each client's translation map at the client's live refs.
 | `flags` | regex flags out of `i`, `m`, `s`, `u` |
 | `clients[].usage` | the [`client-usage`](#client-usage) clients whose calls are this client's, for `returnedBy`; defaults to the one with the same name |
 | `clients[].deployedWith` | optional `"revision"` for a web client deployed with the server: its map files are also read at the revision, and a new code the revision build translates is `safe`, reason `only web@2.2.4 tabs opened before the deploy; web@<revision> translates it` |
-| `returnedBy[]` | `{ codes, api, operations }`: codes (or globs such as `Shop.*`) that only these operations of the `openapi` API return; `operations` are `METHOD /path/glob`, the method may be `*` (`* /api/shop/**`); both take one string or a list |
+| `returnedBy[]` | `{ codes, api, operations }`: codes (or globs such as `Shop.*`) that only these operations of the `openapi` API return; `operations` are `METHOD /path/glob`, the method may be `*` (`* /api/shop/**`), and a path parameter is written as in the spec or as `*` (`POST /api/carts/{cartId}/items`); a client that prefixes its paths differently from the spec (`/carts/...` against `/api/carts/...`) still matches; both take one string or a list |
 | `accept[]` | `{ code, client?, reason }`: accepts `error-code-unknown-to-client` for that code (and client); `code` may be a glob such as `Shop.*` |
 
 | Class | Finding ids |

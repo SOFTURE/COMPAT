@@ -30,12 +30,40 @@ function getAddedOperations(results: readonly LayerResult[] | undefined): Map<st
   return added;
 }
 
+/** A path parameter as a spec writes it (`{cartId}`) or as a client path carries it (`{}`); a glob alternation holds a comma. */
+const PATH_PARAMETER = /\{[^{},/]*\}/g;
+
+/** Whether a glob segment names anything, so a client path matched by it alone is not matched by chance. */
+const hasLiteral = (segment: string) => /[^*?]/.test(segment);
+
+/**
+ * Whether a client path matches the path glob of a `returnedBy` operation. A path parameter of the glob matches
+ * the `{}` of the normalized client path, and a client that prefixes its paths differently from the spec
+ * (`/pets` against `/api/pets`) still matches, as `isSamePath` allows for `openapi` findings: a miss here
+ * would read as "does not call" and turn the finding safe.
+ */
+function matchesPath(callPath: string, glob: string): boolean {
+  const pattern = glob.replace(PATH_PARAMETER, "*");
+  // Client paths are lower-cased, and ASP.NET routes ignore case.
+  const test = (prefix: string, path: string) =>
+    new RegExp(`^${prefix}${globToRegExp(path).source.slice(1)}`, "i").test(callPath);
+  if (test("(?:/[^/]+)*", pattern)) return true;
+  // Segments cannot be dropped from a glob whose alternation spans them.
+  if (pattern.includes("{")) return false;
+  const segments = pattern.split("/").filter((segment) => segment !== "");
+  for (let skipped = 1; skipped < segments.length; skipped++) {
+    const rest = segments.slice(skipped);
+    if (!rest.some(hasLiteral)) break;
+    if (test("", `/${rest.join("/")}`)) return true;
+  }
+  return false;
+}
+
 /** Whether a called operation matches `METHOD /path/glob`; a call with an unknown method matches every method. */
 function matchesOperation(call: Operation, glob: string): boolean {
   const [method, path] = glob.split(" ") as [string, string];
   const isMethod = method === "*" || call.method === "*" || call.method === method.toLowerCase();
-  // Client paths are lower-cased, and ASP.NET routes ignore case.
-  return isMethod && new RegExp(globToRegExp(path).source, "i").test(call.path);
+  return isMethod && matchesPath(call.path, path);
 }
 
 /**
