@@ -1364,7 +1364,9 @@ What counts: every public, non-static `class`, `record`, `record struct`, `struc
 identified by its full name (`Namespace.Outer+Inner`, generic arity as `` `1 ``) or its `[MessageUrn]`. Its wire
 properties are the public instance properties with a public getter and the positional parameters of a record; fields,
 static and computed (`=>`) properties, methods and `[JsonIgnore]` members are not. `[JsonPropertyName]` sets the wire
-name; names are compared case-insensitively. Properties of base types declared in the sources are inherited. Public
+name; names are compared case-insensitively. Properties of base types declared in the sources are inherited, but
+for a member that the message or a base class of it declares itself: `[JsonPropertyName]` or `[JsonIgnore]` on it, or an
+explicit implementation (`Guid IEvent.Id`), decides, not what the interface says. Public
 enums follow the [`persisted-enums`](#persisted-enums) rules under `enumStorage`.
 
 | Finding id | Class |

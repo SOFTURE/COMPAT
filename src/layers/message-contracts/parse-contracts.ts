@@ -37,6 +37,15 @@ export type ContractType = {
   /** Base types and interfaces, normalized like property types. */
   baseTypes: string[];
   properties: ContractProperty[];
+  /** Members that are declared but not on the wire under their own name; they hide what a base type declares. */
+  offWire: OffWireMembers;
+};
+
+export type OffWireMembers = {
+  /** `[JsonIgnore]` members, and computed ones (`=>`) that `[JsonPropertyName]` gives another name. */
+  names: string[];
+  /** `Id` of `Guid IEvent.Id { get; }`: it stands for the member of the interface, so no public one does. */
+  explicit: string[];
 };
 
 export type ContractEnum = { fullName: string; declaration: EnumDeclaration };
@@ -51,6 +60,9 @@ export type ParsedContracts = {
   enums: ContractEnum[];
   failures: ContractFailure[];
 };
+
+/** What the members of a type body and the positional parameters of a record give. */
+type MemberSink = { properties: ContractProperty[]; offWire: OffWireMembers; errors: string[] };
 
 type Scope = {
   namespace: string;
@@ -145,12 +157,7 @@ export function parseContracts(text: string): ParsedContracts {
    * properties and errors) between `start` and `end` (exclusive). Returns `true` when parsing had to
    * stop at unbalanced brackets; nothing after them can be trusted.
    */
-  function walkMembers(
-    start: number,
-    end: number,
-    scope: Scope,
-    sink: { properties: ContractProperty[]; errors: string[] } | null,
-  ): boolean {
+  function walkMembers(start: number, end: number, scope: Scope, sink: MemberSink | null): boolean {
     let namespace = scope.namespace;
     let index = start;
     while (index < end) {
@@ -262,12 +269,7 @@ export function parseContracts(text: string): ParsedContracts {
   }
 
   /** Reads one member; returns `true` when parsing must stop. */
-  function readMember(
-    start: number,
-    end: number,
-    scope: Scope,
-    sink: { properties: ContractProperty[]; errors: string[] } | null,
-  ): boolean {
+  function readMember(start: number, end: number, scope: Scope, sink: MemberSink | null): boolean {
     const attributes: Token[][] = [];
     let index = skipAttributes(start, end, attributes);
     const modifiers = new Set<string>();
@@ -309,8 +311,19 @@ export function parseContracts(text: string): ParsedContracts {
     if (nameToken.kind !== "identifier") return unreadable();
     if (nameToken.text === "this" || nameToken.text === "operator") return false;
     const after = tokens[typeEnd + 1];
-    // An explicit interface member (`IFoo.Bar`), a method or a generic method.
-    if (after?.text === "." || after?.text === "(" || after?.text === "<") return false;
+    // A method or a generic method.
+    if (after?.text === "(") return false;
+    if (after?.text === "." || after?.text === "<") {
+      const explicit = findExplicitMember(typeEnd, end);
+      if (explicit !== undefined) sink.offWire.explicit.push(explicit);
+      return false;
+    }
+    if (after?.text === "=>" && isPublic && !modifiers.has("static")) {
+      const wire = readWireAttributes(attributes, false);
+      if (wire.isIgnored || (wire.name !== null && wire.name !== nameToken.text)) {
+        sink.offWire.names.push(nameToken.text);
+      }
+    }
     // A field or an expression-bodied (computed) property: no wire data.
     if (after?.text === ";" || after?.text === "=" || after?.text === "," || after?.text === "=>")
       return false;
@@ -329,7 +342,12 @@ export function parseContracts(text: string): ParsedContracts {
       sink.errors.push(`property "${nameToken.text}" at line ${nameToken.line} ${wire.error}`);
       return false;
     }
-    if (wire.isIgnored) return false;
+    if (wire.isIgnored) {
+      sink.offWire.names.push(nameToken.text);
+      // The body declares the member, so the record generates none for a positional parameter of that name.
+      sink.properties = sink.properties.filter(({ name }) => name !== nameToken.text);
+      return false;
+    }
     const hasInitializer = tokens[close + 1]?.text === "=";
     sink.properties.push({
       name: nameToken.text,
@@ -340,6 +358,18 @@ export function parseContracts(text: string): ParsedContracts {
       line: nameToken.line,
     });
     return false;
+  }
+
+  /** `Id` of the property `IEvent.Id` or `IEvent<T>.Id` named at `start`; `undefined` for a method. */
+  function findExplicitMember(start: number, end: number): string | undefined {
+    let index = start + 1;
+    for (;;) {
+      if (tokens[index]?.text === "<") index = (skipAngles(index, end) ?? end) + 1;
+      if (tokens[index]?.text !== "." || index + 1 >= end) break;
+      index += 2;
+    }
+    const isProperty = ["{", "=>"].includes(tokens[index]?.text ?? "") && tokens[index - 2]?.text === ".";
+    return isProperty ? tokens[index - 1]?.text : undefined;
   }
 
   /** Reads a type declaration whose keyword is at `start`; returns `true` when parsing must stop. */
@@ -445,7 +475,7 @@ export function parseContracts(text: string): ParsedContracts {
     }
     while (index < end && tokens[index]?.text !== "{" && tokens[index]?.text !== ";") index++;
 
-    const sink = { properties: [] as ContractProperty[], errors: [] as string[] };
+    const sink: MemberSink = { properties: [], offWire: { names: [], explicit: [] }, errors: [] };
     const isRecord = kind === "record" || kind === "record struct";
     if (parameters !== null && isRecord) {
       readPositionalParameters(parameters.start + 1, parameters.end, sink);
@@ -483,16 +513,16 @@ export function parseContracts(text: string): ParsedContracts {
       typeParameters,
       baseTypes,
       properties: [...byName.values()],
+      offWire: {
+        names: sink.offWire.names.filter((name) => !byName.has(name)),
+        explicit: sink.offWire.explicit,
+      },
     });
     return false;
   }
 
   /** The positional parameters of a record, which become its public properties. */
-  function readPositionalParameters(
-    start: number,
-    end: number,
-    sink: { properties: ContractProperty[]; errors: string[] },
-  ): void {
+  function readPositionalParameters(start: number, end: number, sink: MemberSink): void {
     for (const [segmentStart, segmentEnd] of splitTopLevel(start, end)) {
       const attributes: Token[][] = [];
       let index = skipAttributes(segmentStart, segmentEnd, attributes);
@@ -510,7 +540,10 @@ export function parseContracts(text: string): ParsedContracts {
         sink.errors.push(`positional parameter "${nameToken.text}" at line ${nameToken.line} ${wire.error}`);
         continue;
       }
-      if (wire.isIgnored) continue;
+      if (wire.isIgnored) {
+        sink.offWire.names.push(nameToken.text);
+        continue;
+      }
       sink.properties.push({
         name: nameToken.text,
         wireName: wire.name ?? nameToken.text,

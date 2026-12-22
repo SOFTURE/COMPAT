@@ -66,7 +66,15 @@ const getIdentity = (type: ContractType) => type.urn ?? type.fullName;
 
 const getWireKey = (property: ContractProperty) => property.wireName.toLowerCase();
 
-type Flattened = { type: ContractType; bases: Bases };
+type Flattened = {
+  type: ContractType;
+  bases: Bases;
+  /** Members of the type and of its base classes that hide those of the same C# name above them. */
+  hidden: Hidden;
+};
+
+/** `all` hides a member of any base type, `ofInterfaces` only one that an interface declares. */
+type Hidden = { all: ReadonlySet<string>; ofInterfaces: ReadonlySet<string> };
 
 /** Merges partial declarations, rejects other duplicates and flattens base types declared in the sources. */
 export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): ContractIndex {
@@ -87,10 +95,13 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
       failures.push(`"${fullName}" is declared more than once without partial (${places})`);
       continue;
     }
+    const ignored = declarations.flatMap((located) => located.type.offWire.names);
     const properties = new Map<string, ContractProperty>();
     for (const located of declarations) {
       for (const property of located.type.properties) {
-        if (!properties.has(getWireKey(property))) properties.set(getWireKey(property), property);
+        // One part ignores what another one only names as a positional parameter.
+        if (!ignored.includes(property.name) && !properties.has(getWireKey(property)))
+          properties.set(getWireKey(property), property);
       }
     }
     merged.set(fullName, {
@@ -101,6 +112,10 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
         entityName: declarations.find((located) => located.type.entityName !== null)?.type.entityName ?? null,
         baseTypes: [...new Set(declarations.flatMap((located) => located.type.baseTypes))],
         properties: [...properties.values()],
+        offWire: {
+          names: ignored,
+          explicit: declarations.flatMap((located) => located.type.offWire.explicit),
+        },
       },
     });
   }
@@ -111,27 +126,46 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     if (known !== undefined) return known;
     visiting.add(located.type.fullName);
     const properties = new Map(located.type.properties.map((property) => [getWireKey(property), property]));
+    const hidden = {
+      all: new Set([...located.type.properties.map(({ name }) => name), ...located.type.offWire.names]),
+      // In an interface it is a default that a class may still replace with a public member.
+      ofInterfaces: new Set(located.type.kind === "interface" ? [] : located.type.offWire.explicit),
+    };
     const direct: string[] = [];
     const all = new Set<string>();
+    const inherit = (base: LocatedType, baseType: string) => {
+      const isInterface = base.type.kind === "interface";
+      const fill = createTypeFiller(base.type.typeParameters, baseType);
+      const { type, bases, hidden: above } = flatten(base, visiting);
+      for (const name of bases.all) all.add(fill(name));
+      for (const inherited of type.properties) {
+        // What the derived type does with a member decides its place on the wire, also under another wire name.
+        if (hidden.all.has(inherited.name) || (isInterface && hidden.ofInterfaces.has(inherited.name)))
+          continue;
+        const property = { ...inherited, type: fill(inherited.type) };
+        if (!properties.has(getWireKey(property))) properties.set(getWireKey(property), property);
+      }
+      if (isInterface) return;
+      // A base class implements the interfaces next to it in the list.
+      for (const name of above.all) hidden.all.add(name);
+      for (const name of above.ofInterfaces) hidden.ofInterfaces.add(name);
+    };
+    const interfaces: [LocatedType, string][] = [];
     for (const baseType of located.type.baseTypes) {
       const base = resolveBaseType(baseType, located, merged);
       const named = base === undefined ? baseType : nameInFull(base, baseType);
       direct.push(named);
       all.add(named);
       if (base === undefined || visiting.has(base.type.fullName)) continue;
-      const fill = createTypeFiller(base.type.typeParameters, baseType);
-      const { type, bases } = flatten(base, visiting);
-      for (const above of bases.all) all.add(fill(above));
-      for (const inherited of type.properties) {
-        const property = { ...inherited, type: fill(inherited.type) };
-        // A member declared in the derived type wins over the inherited one.
-        if (!properties.has(getWireKey(property))) properties.set(getWireKey(property), property);
-      }
+      if (base.type.kind === "interface") interfaces.push([base, baseType]);
+      else inherit(base, baseType);
     }
+    for (const [base, baseType] of interfaces) inherit(base, baseType);
     visiting.delete(located.type.fullName);
     const result = {
       type: { ...located.type, properties: [...properties.values()] },
       bases: { direct, all },
+      hidden,
     };
     flattened.set(located.type.fullName, result);
     return result;
