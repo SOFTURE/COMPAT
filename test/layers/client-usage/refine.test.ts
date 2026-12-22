@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { isSamePath } from "../../../src/layers/client-usage/paths.js";
-import { readTypescriptClient } from "../../../src/layers/client-usage/read-typescript-client.js";
+import {
+  readIdentifiers,
+  readTypescriptClient,
+} from "../../../src/layers/client-usage/read-typescript-client.js";
 import {
   type ClientRefUsage,
   readPropertyPath,
@@ -247,6 +250,80 @@ export class PetsClient {
       const { revisions } = refineFindings([allOf], [withSources(swaggie, screen)]);
       expect(revisions[0]?.finding.class).toBe("safe");
       expect(revisions[0]?.finding.evidence.at(-1)).toMatchObject({ path: "app/screen1.tsx", line: 1 });
+    });
+
+    describe("a client function that the generated client also calls itself", () => {
+      const ORVAL = `
+export interface CreatePetBody { name: string; tag?: string }
+export const createPet = (createPetBody: CreatePetBody, options?: SecondParameter<typeof customInstance>) => {
+  return customInstance<Pet>({ url: \`/api/pets\`, method: 'POST', data: createPetBody }, options);
+};
+export type CreatePetMutationResult = NonNullable<Awaited<ReturnType<typeof createPet>>>;
+export const getCreatePetMutationOptions = <TContext = unknown>(options?: { mutation?: Options<typeof createPet, TContext> }): Options<typeof createPet, TContext> => {
+  const mutationFn: MutationFunction<Awaited<ReturnType<typeof createPet>>, { data: CreatePetBody }> = (props) => {
+    const { data } = props ?? {};
+    return createPet(data, requestOptions);
+  };
+  return { mutationFn, ...mutationOptions };
+};
+export const useCreatePet = <TContext = unknown>(options?: { mutation?: Options<typeof createPet, TContext> }) => {
+  return useMutation(getCreatePetMutationOptions(options));
+};
+`;
+      const DIRECT = `export const seed = () => createPet({ name: "a", tag: "x" });`;
+      const refine = (client: string, ...texts: string[]) =>
+        refineFindings(
+          [finding({ ...notNullable("tag", "POST /api/pets"), id: "request-property-became-required" })],
+          [
+            usage({
+              model: readTypescriptClient(client),
+              sourceIdentifiers: new Set(texts.flatMap((text) => [...readIdentifiers(text)])),
+              sources: texts.map((text, index) => ({ path: `app/screen${index}.tsx`, text })),
+            }),
+          ],
+        ).revisions[0]?.finding;
+
+      it("keeps the class when the sources also send bodies through the hook", () => {
+        const refined = refine(
+          ORVAL,
+          DIRECT,
+          `const m = useCreatePet();\nm.mutate({ data: { name: "b" } });`,
+        );
+        expect(refined?.class).toBe("breaking");
+        expect(refined?.message).toContain(
+          "(client-usage: createPet is also called by useCreatePet of the generated client)",
+        );
+      });
+
+      it("still proves the direct calls when the sources do not use the hook", () => {
+        expect(refine(ORVAL, DIRECT)?.class).toBe("safe");
+      });
+
+      it.each([
+        [
+          "a helper inside the hook",
+          "const useAdd = () => { const run = (b) => createPet(b); return useM({ run }); };",
+        ],
+        ["a member of an object under another name", "export const useAdd = () => ({ add: createPet });"],
+        ["an alias", "export const add = createPet;"],
+        ["an object passed on", "export const useAdd = () => useRunner({ createPet });"],
+      ])("keeps the class when the function is reached through %s", (_, wrapper) => {
+        const client = `${ORVAL.slice(0, ORVAL.indexOf("export type CreatePetMutationResult"))}${wrapper}`;
+        expect(refine(client, DIRECT, "useAdd(); add({});")?.class).toBe("breaking");
+      });
+
+      it("still proves the calls of a function that a factory returns by its name", () => {
+        const client = `
+export interface CreatePetBody { name: string; tag?: string }
+export interface Shop { createPet: string; owner?: string }
+export const getPetApi = () => {
+  const createPet = (createPetBody: CreatePetBody) => axios.post(\`/api/pets\`, createPetBody, { data: createPetBody });
+  const listPets = () => axios.get(\`/api/pets\`);
+  return { listPets, createPet };
+};
+export const petApi = { createPet };`;
+        expect(refine(client, `getPetApi().createPet({ name: "a", tag: "x" });`)?.class).toBe("safe");
+      });
     });
 
     describe("says where the proof stopped (issue #84)", () => {

@@ -44,7 +44,15 @@ export type ClientModel = {
    * a function without naming it.
    */
   referencedFunctions: Set<string>;
+  /**
+   * By client function, the functions of the generated client that call it, directly or through each other
+   * (`useCreatePet` around `createPet`). `ANY_CALLER` stands for a use outside every function, such as an alias.
+   */
+  wrappers: Map<string, Set<string>>;
 };
+
+/** A use of a client function that no named function of the generated client holds. */
+export const ANY_CALLER = "*";
 
 const OPENERS: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
 const MEMBER_MODIFIERS = new Set([
@@ -617,6 +625,102 @@ function findReferencedFunctions(s: Scan, { operations, declared }: OperationRea
   return referenced;
 }
 
+/** Whether the identifier at `index` is the key of a member: `pets: Pet[]`, `pets?: Pet[]`, `pets!: Pet[]`. */
+function isMemberKey(s: Scan, index: number): boolean {
+  const before = s.tokens[index - 1];
+  if (before === undefined || before.kind === "string" || !MEMBER_START.has(before.text)) return false;
+  const isMarked = isPunctuation(s.tokens[index + 1], "?") || isPunctuation(s.tokens[index + 1], "!");
+  return isPunctuation(s.tokens[index + (isMarked ? 2 : 1)], ":");
+}
+
+/**
+ * Whether the identifier at `index` is a member of an object under its own name (`return { createPet, listPets }`),
+ * so the client's code still has to name it. An object passed to a call may be called there, so it does not count.
+ */
+function isOwnNameMember(s: Scan, index: number): boolean {
+  const isShorthand =
+    ["{", ","].includes(s.tokens[index - 1]?.text ?? "") &&
+    ["}", ","].includes(s.tokens[index + 1]?.text ?? "");
+  if (!isShorthand) return false;
+  let open = index - 1;
+  while (open >= 0 && !isPunctuation(s.tokens[open], "{")) {
+    const { text } = s.tokens[open] as Token;
+    if (text === "(" || text === "[") return false;
+    const start = s.match[open] ?? -1;
+    open = start >= 0 && start < open ? start - 1 : open - 1;
+  }
+  const isArrowResult = isPunctuation(s.tokens[open - 1], "(") && isPunctuation(s.tokens[open - 2], "=>");
+  return isArrowResult || !["(", ",", "["].includes(s.tokens[open - 1]?.text ?? "");
+}
+
+/** Whether the `{` at `open` starts the body of `class Name ... {`. */
+function isClassBody(s: Scan, open: number): boolean {
+  for (let index = open - 1; index >= 0; index--) {
+    const token = s.tokens[index] as Token;
+    if (token.kind === "identifier" && token.text === "class") return true;
+    if (token.kind === "punctuation" && [";", "{", "}", ")", "=>", "="].includes(token.text)) return false;
+  }
+  return false;
+}
+
+/**
+ * The outermost function around `index`, so that a helper inside a hook (`const mutationFn = ...`) reads as the
+ * hook the client's code calls.
+ */
+function findOuterFunction(s: Scan, index: number): string {
+  let name = ANY_CALLER;
+  for (let at = findDeclaration(s, index); at !== undefined; at = findDeclaration(s, at.nameIndex)) {
+    name = at.name;
+    // Nothing holds a top-level function or a method of a top-level class; looking would read the file before it.
+    if (s.paren[at.nameIndex] !== -1) continue;
+    const block = s.block[at.nameIndex] ?? -1;
+    if (block === -1 || (s.block[block] === -1 && isClassBody(s, block))) break;
+  }
+  return name;
+}
+
+/** See `ClientModel.wrappers`. A `typeof createPet`, a declaration and a member under its own name call nothing. */
+function findWrappers(s: Scan, referenced: ReadonlySet<string>): Map<string, Set<string>> {
+  const uses = new Map<string, number[]>();
+  const addUse = (name: string, index: number) => {
+    const known = uses.get(name);
+    if (known === undefined) uses.set(name, [index]);
+    else known.push(index);
+  };
+  s.tokens.forEach((token, index) => {
+    for (const hole of token.holes ?? []) for (const name of readIdentifiers(hole)) addUse(name, index);
+    if (token.kind === "identifier") addUse(token.text, index);
+  });
+  const callers = new Map<string, Set<string>>();
+  const findDirect = (name: string): Set<string> => {
+    let direct = callers.get(name);
+    if (direct !== undefined) return direct;
+    direct = new Set();
+    callers.set(name, direct);
+    for (const index of uses.get(name) ?? []) {
+      const isType = s.tokens[index - 1]?.kind === "identifier" && s.tokens[index - 1]?.text === "typeof";
+      if (isType || isDeclarationName(s, index) || isModuleListName(s, index)) continue;
+      if (isMemberKey(s, index) || isOwnNameMember(s, index)) continue;
+      direct.add(findOuterFunction(s, index));
+    }
+    return direct;
+  };
+  const wrappers = new Map<string, Set<string>>();
+  for (const name of referenced) {
+    const found = new Set<string>();
+    const pending = [name];
+    for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+      for (const caller of findDirect(current)) {
+        if (caller === name || found.has(caller)) continue;
+        found.add(caller);
+        if (caller !== ANY_CALLER) pending.push(caller);
+      }
+    }
+    if (found.size > 0) wrappers.set(name, found);
+  }
+  return wrappers;
+}
+
 /**
  * Strings with a `/` assigned to a URL variable or key (`const url = ...`, `url: ...`) that no operation
  * was read from. Such a string is a request the reader missed, so the caller must not treat its
@@ -903,12 +1007,14 @@ function findGenericEnd(tokens: Token[], open: number): number {
 export function readTypescriptClient(text: string): ClientModel {
   const s = scan(text);
   const read = readOperations(s);
+  const referencedFunctions = findReferencedFunctions(s, read);
   return {
     operations: read.operations,
     unreadUrls: findUnreadUrls(s, read.read),
     types: readTypes(s),
     literalTypes: readLiteralTypes(s),
-    referencedFunctions: findReferencedFunctions(s, read),
+    referencedFunctions,
+    wrappers: findWrappers(s, referencedFunctions),
   };
 }
 

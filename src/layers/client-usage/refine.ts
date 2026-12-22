@@ -5,7 +5,12 @@ import { OPENAPI_LAYER } from "../openapi/classify.js";
 import { CLIENT_USAGE_LAYER } from "./config.js";
 import { findSentLiterals, type SentSite, type SentStop, type SourceFile } from "./find-sent-literals.js";
 import { isSamePath, parseOperation } from "./paths.js";
-import type { ClientModel, ClientOperation, TypeMember } from "./read-typescript-client.js";
+import {
+  ANY_CALLER,
+  type ClientModel,
+  type ClientOperation,
+  type TypeMember,
+} from "./read-typescript-client.js";
 
 /** oasdiff checks a client that always sends the property makes harmless, by what "always sends" must mean. */
 const PROPERTY_RULES: Record<string, "required" | "not-nullable"> = {
@@ -111,6 +116,8 @@ export function findAlwaysSent(
   const member = findDeclaredAlwaysSent(usage.model, operation, memberPath, rule);
   if (member !== undefined) return ok({ by: "type", member });
   if (usage.sources === undefined || operation.functionName === undefined) return err(undefined);
+  const wrapper = findUsedWrapper(usage, operation.functionName);
+  if (wrapper !== undefined) return err({ reason: `${operation.functionName} is also called by ${wrapper}` });
   const sites = findSentLiterals({
     sources: usage.sources,
     functionName: operation.functionName,
@@ -120,6 +127,20 @@ export function findAlwaysSent(
     clientLiteralTypes: usage.model.literalTypes,
   });
   return sites.ok ? ok({ by: "call-sites", sites: sites.value }) : sites;
+}
+
+/**
+ * A function of the generated client that calls `functionName` and that the ref's own code uses, such as the hook
+ * `useCreatePet` around `createPet`: the bodies it sends are not at the call sites of `functionName`.
+ */
+function findUsedWrapper(usage: ClientRefUsage, functionName: string): string | undefined {
+  for (const wrapper of usage.model.wrappers.get(functionName) ?? []) {
+    if (wrapper === ANY_CALLER) return "other code of the generated client";
+    if (usage.sourceIdentifiers === undefined || usage.sourceIdentifiers.has(wrapper)) {
+      return `${wrapper} of the generated client`;
+    }
+  }
+  return undefined;
 }
 
 /** The declaration of the property if the body type always sends it under `rule`, else `undefined`. */

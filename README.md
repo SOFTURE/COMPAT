@@ -529,7 +529,8 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   Then the finding is `safe`, reason `always sent non-null by the call sites of ...`, with the
   literals as evidence. A spread, an argument or value the reader cannot follow, or the client function passed
   around uncalled keeps the class, and the message says where the reader stopped, e.g. `(client-usage: cannot
-  prove data.daysOfWeek non-null at app/pet/[id].tsx:187)`: `no call of <function> in sources`, `<function> is used
+  prove data.daysOfWeek non-null at app/pet/[id].tsx:187)`: `no call of <function> in sources`, `<function> is also
+  called by <hook> of the generated client` (and the sources use that hook or wrapper), `<function> is used
   without a call at <file:line>`, `<function> also occurs in <file> where the reader reads no code` (a template hole, or
   JSX the scanner lost its way in), `cannot follow the body argument at <file:line>`, `cannot follow <param> past
   <function> (<file:line>)` or `cannot prove <expr> non-null at <file:line>`. That line is added as evidence, and
