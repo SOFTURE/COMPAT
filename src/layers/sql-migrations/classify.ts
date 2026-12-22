@@ -1,5 +1,6 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import type { Evidence, Finding } from "../../model/finding.js";
+import { hasUnknownPart, isUnknownName } from "../../sql/dynamic-sql.js";
 import { isSessionName, type SqlName } from "../../sql/identifiers.js";
 import { type SqlDialect, type SqlStatement, splitStatements, splitTsqlLines } from "../../sql/statements.js";
 import {
@@ -8,9 +9,13 @@ import {
   reportRequiredColumns,
   trackColumnRule,
   trackDefaultChange,
+  trackTableRule,
+  trackUnknownDrop,
+  type UnknownDrop,
 } from "./added-columns.js";
 import { type DefaultChange, matchDefaultChanges } from "./column-defaults.js";
 import { type ExistenceChecks, trackExistenceCheck } from "./insert-guards.js";
+import { ObjectList } from "./object-list.js";
 import {
   describeExplicitIds,
   type ExplicitIds,
@@ -25,6 +30,7 @@ import {
   type SequenceReset,
   UNREADABLE_SQL,
 } from "./rules.js";
+import { getLookup, trackVariables, type VariableLookups } from "./variable-lookups.js";
 
 export const SQL_MIGRATIONS_LAYER = "sql-migrations";
 
@@ -85,17 +91,23 @@ type ClassifyOptions = {
   migrations: Migration[];
   /** Keys of the tables that the base's migrations of the same source leave behind. */
   baseTables: ReadonlySet<string>;
+  /** Views, functions, types and other objects that the base's migrations leave behind. */
+  baseObjects: ObjectList;
   revision: Pick<RefTree, "side" | "ref" | "commit">;
   /** Give every statement the class of its rule, as if nothing it changes were made by these migrations. */
   treatsAllAsOld?: boolean;
 };
 
-type LocatedMatch = { match: RuleMatch | SequenceReset | DefaultChange; line: number; order: number };
+type LocatedMatch = {
+  match: RuleMatch | SequenceReset | DefaultChange | UnknownDrop;
+  line: number;
+  order: number;
+};
 
 /**
  * Statement positions across all new migrations of a source, where each object is defined (by key), which ones are
  * new, which names a rename made, and which names older objects lost (by key); `treatsAllAsOld` leaves the lists of
- * new things empty.
+ * new things empty. `existing` holds the objects that these migrations defined and did not drop.
  */
 type Walk = {
   order: number;
@@ -103,46 +115,40 @@ type Walk = {
   newObjects: ObjectList;
   renamedTo: ObjectList;
   oldNames: Set<string>;
+  baseObjects: ObjectList;
+  existing: ObjectList;
   treatsAllAsOld: boolean;
 };
 
-/** Objects by key and signature. A reference without a signature names the only object of its key, whichever it is. */
-class ObjectList {
-  readonly #signatures = new Map<string, Set<string | null>>();
+type CreateWalkOptions = { baseObjects?: ObjectList; treatsAllAsOld?: boolean | undefined };
 
-  add({ key, signature }: ObjectRef): void {
-    this.#signatures.set(key, (this.#signatures.get(key) ?? new Set()).add(signature));
-  }
-
-  has({ key, signature }: ObjectRef): boolean {
-    const signatures = this.#signatures.get(key);
-    return signatures !== undefined && (signature === null || signatures.has(signature));
-  }
-
-  /** Whether the list had the object. */
-  delete(object: ObjectRef): boolean {
-    if (!this.has(object)) return false;
-    if (object.signature === null) this.#signatures.delete(object.key);
-    else {
-      const signatures = this.#signatures.get(object.key);
-      signatures?.delete(object.signature);
-      if (signatures?.size === 0) this.#signatures.delete(object.key);
-    }
-    return true;
-  }
-}
-
-const createWalk = (treatsAllAsOld = false): Walk => ({
+const createWalk = ({
+  baseObjects = new ObjectList(),
+  treatsAllAsOld = false,
+}: CreateWalkOptions = {}): Walk => ({
   order: 0,
   definedAt: new Map(),
   newObjects: new ObjectList(),
   renamedTo: new ObjectList(),
   oldNames: new Set(),
+  baseObjects,
+  existing: new ObjectList(),
   treatsAllAsOld,
 });
 
-/** How deep a statement stands in other statements, and whether nothing around it decides if it runs. */
-type Nesting = { depth: number; alwaysRuns: boolean };
+/**
+ * Whether an older object has the name, or had it. Only the base shows that when a statement dropped the object
+ * without naming it (`DROP ... CASCADE`, dynamic SQL).
+ */
+function isOldObject(walk: Walk, object: ObjectRef): boolean {
+  return walk.oldNames.has(object.key) || walk.baseObjects.has(object);
+}
+
+/**
+ * How deep a statement stands in other statements, whether nothing around it decides if it runs, and the `EXEC` whose
+ * text it is.
+ */
+type Nesting = { depth: number; alwaysRuns: boolean; source?: string };
 
 /** Matches every statement of one migration in order, unwrapping nested SQL. */
 function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): LocatedMatch[] {
@@ -151,6 +157,15 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
   /** Lowercase words of the T-SQL statements that may decide whether a later one runs. */
   const checkedWords = new Set<string>();
   const existenceChecks: ExistenceChecks = new Map();
+  const variables: VariableLookups = new Map();
+  const createUnknownDrop = (source: string, drop: Partial<UnknownDrop> = {}): UnknownDrop => ({
+    kind: "unknown-drop",
+    table: null,
+    lookup: getLookup(variables, source),
+    isConstraint: false,
+    isSystemNamed: false,
+    ...drop,
+  });
   /** Whether a column is added only where it is missing: Postgres needs a `DO` block, T-SQL an `IF` that names it. */
   const isGuarded = (column: string, depth: number): boolean =>
     dialect === "postgres" ? depth > 0 : getWords(column).every((word) => checkedWords.has(word));
@@ -159,16 +174,18 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     for (const part of parts) visit(part, line + part.line - statement.line, nesting);
   };
   const visit = (statement: SqlStatement, line: number, nesting: Nesting): void => {
-    const { depth } = nesting;
+    const { depth, source } = nesting;
     walk.order += 1;
     const defaultChanges = matchDefaultChanges(statement.sql, dialect);
     const defined = getDefinedObject(statement.sql, dialect);
     if (defined !== null) {
       const { object } = defined;
       walk.definedAt.set(object.key, walk.order);
+      walk.existing.add(object);
       // Behind a condition or an exception handler the statement may meet an existing object.
       const alwaysRuns = nesting.alwaysRuns && !(dialect === "sqlserver" && isGuarded(defined.name, depth));
-      if (alwaysRuns && !walk.treatsAllAsOld && !walk.oldNames.has(object.key)) {
+      const isKnown = !isOldObject(walk, object) && !hasUnknownPart(defined.name);
+      if (alwaysRuns && !walk.treatsAllAsOld && isKnown) {
         if (defined.isNew) walk.newObjects.add(object);
         if (defined.isRenamed) walk.renamedTo.add(object);
       }
@@ -176,6 +193,7 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     if (dialect === "sqlserver" && TSQL_CHECK.test(statement.sql)) {
       for (const word of getWords(statement.sql)) checkedWords.add(word);
     }
+    if (dialect === "sqlserver") trackVariables(variables, statement.sql);
     trackExistenceCheck(existenceChecks, statement.sql, dialect);
     for (const match of matchStatement(statement.sql, dialect, {
       identityInsertTables,
@@ -194,14 +212,18 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
           continue;
         if (match.kind === "rule" && match.droppedObject !== undefined) {
           const isNew = walk.newObjects.delete(match.droppedObject);
+          walk.existing.delete(match.droppedObject);
           // A new object stays new under its next name, unless an older object had that name.
-          if (isNew && match.isRename && defined && !walk.oldNames.has(defined.object.key)) {
+          if (isNew && match.isRename && defined && !isOldObject(walk, defined.object)) {
             walk.newObjects.add(defined.object);
           }
           if (walk.renamedTo.delete(match.droppedObject) || isNew) continue;
           walk.oldNames.add(match.droppedObject.key);
         }
         if (!isSessionName(match.table, dialect)) located.push({ match, line, order: walk.order });
+        if (match === UNREADABLE_SQL || (match.kind === "rule" && dropsUnknownDefault(match))) {
+          located.push({ match: createUnknownDrop(statement.sql), line, order: walk.order });
+        }
       } else if (depth < MAX_NESTING) {
         // The text of a T-SQL `EXEC` runs whenever the `EXEC` does; other wrappers hold a condition or a loop.
         const alwaysRuns = nesting.alwaysRuns && match.offset === null;
@@ -211,18 +233,37 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
           visitParts(inner, nestedLine === null ? line : nestedLine + inner.line - 1, {
             depth: depth + 1,
             alwaysRuns,
+            ...(match.offset === null ? { source: statement.sql } : source === undefined ? {} : { source }),
           });
         }
       } else {
         located.push({ match: UNREADABLE_SQL, line, order: walk.order });
+        located.push({ match: createUnknownDrop(statement.sql), line, order: walk.order });
       }
     }
-    for (const match of defaultChanges) located.push({ match, line, order: walk.order });
+    for (const match of defaultChanges) {
+      located.push({ match, line, order: walk.order });
+      if (match.kind !== "constraint-dropped" || dialect !== "sqlserver") continue;
+      const isSystemNamed = SYSTEM_DEFAULT_NAME.test(match.constraint);
+      if (!isSystemNamed && !hasUnknownPart(match.constraint)) continue;
+      const table = isUnknownName(match.table) ? null : match.table;
+      const drop = createUnknownDrop(source ?? "", { table, isConstraint: true, isSystemNamed });
+      located.push({ match: drop, line, order: walk.order });
+    }
   };
   for (const statement of migration.statements) {
     visitParts(statement, statement.line, { depth: 0, alwaysRuns: true });
   }
   return located;
+}
+
+/** The name SQL Server gives a default that the script does not name: `DF__Orders__Code__3B75D760`. */
+const SYSTEM_DEFAULT_NAME = /^DF__/i;
+
+/** Whether dynamic SQL drops the default of a column it does not show. */
+function dropsUnknownDefault({ rule, table, column }: RuleMatch): boolean {
+  if (rule !== "drop-default" || table === null) return false;
+  return isUnknownName(table) || hasUnknownPart(column ?? "");
 }
 
 /** T-SQL statements that hold a condition or prepare the value of one. */
@@ -247,12 +288,17 @@ export function getCreatedTables(migrations: Migration[], dialect: SqlDialect): 
       if (match.kind !== "rule" || match.table === null) continue;
       if (match.rule === "create-table") tables.add(match.table.key);
       if (match.rule === "drop-table") tables.delete(match.table.key);
-      if (match.rule === "rename-table" && match.renamedTo && tables.delete(match.table.key)) {
-        tables.add(match.renamedTo.key);
-      }
+      if (match.renamedTo && tables.delete(match.table.key)) tables.add(match.renamedTo.key);
     }
   }
   return tables;
+}
+
+/** The views, functions, types and other objects that these migrations, given in run order, leave behind. */
+export function getCreatedObjects(migrations: Migration[], dialect: SqlDialect): ObjectList {
+  const walk = createWalk();
+  for (const migration of migrations) matchMigration(migration, dialect, walk);
+  return walk.existing;
 }
 
 /**
@@ -346,11 +392,12 @@ type LocatedSequenceReset = { reset: SequenceReset; line: number; order: number 
  * A column added NOT NULL with a default that a later statement drops is a required column.
  */
 export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[] {
-  const walk = createWalk(options.treatsAllAsOld);
+  const walk = createWalk(options);
   const matched = options.migrations.map((migration) => ({
     migration,
     matches: matchMigration(migration, options.dialect, walk),
   }));
+  /** Names of tables that these migrations did not create. */
   const touched = new Set<string>();
   const created = new Set<string>();
   /** Whether no older table is known to have, or to have had, the name. */
@@ -367,22 +414,34 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
         continue;
       }
       const evidence = buildEvidence(options, migration, line);
+      if (match.kind === "unknown-drop") {
+        trackUnknownDrop(addedColumns, match, evidence);
+        continue;
+      }
       if (match.kind !== "rule") {
         trackDefaultChange(addedColumns, match, evidence);
         continue;
       }
       const tableKey = match.table?.key ?? null;
       const isNewTable = tableKey !== null && created.has(tableKey) && !ADDITIVE_RULES.has(match.rule);
-      if (match.rule === "create-table" && tableKey !== null) {
+      if (match.rule === "create-table" && match.table !== null) {
         // Creating a table of the base only succeeds behind a guard (`IF NOT EXISTS`, `IF OBJECT_ID(...) IS NULL`).
-        if (isUnusedName(tableKey) && !options.treatsAllAsOld) created.add(tableKey);
+        const isNew = isUnusedName(match.table.key) && !isUnknownName(match.table);
+        if (isNew && !options.treatsAllAsOld) created.add(match.table.key);
       }
-      if (match.rule === "rename-table" && match.renamedTo && tableKey !== null && created.has(tableKey)) {
-        // A new table that takes the name of an older one is a table that old builds use.
-        if (isUnusedName(match.renamedTo.key)) created.add(match.renamedTo.key);
+      const isCreated = tableKey !== null && created.has(tableKey);
+      if (tableKey !== null && !isCreated) touched.add(tableKey);
+      if (match.renamedTo && tableKey !== null) {
+        const { key } = match.renamedTo;
+        // A new table that takes the name of an older one is a table that old builds use, and so is an older table
+        // that takes the name a new one had.
+        created.delete(tableKey);
+        if (isCreated && isUnusedName(key) && !isUnknownName(match.renamedTo)) created.add(key);
+        else {
+          created.delete(key);
+          touched.add(key);
+        }
       }
-      if (tableKey !== null) touched.add(tableKey);
-      if (match.renamedTo) touched.add(match.renamedTo.key);
 
       const isRedefined =
         match.droppedObject !== undefined &&
@@ -392,9 +451,8 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
       const newObject = isNewTable ? "table" : isNewColumn ? "column" : null;
       const finding = buildFinding({ options, migration, match, evidence, newObject, isRedefined });
       // Columns of a table created by these migrations need no tracking: no old build uses the table.
-      if (tableKey !== null && !created.has(tableKey)) {
-        trackColumnRule(addedColumns, { match, finding, evidence });
-      }
+      if (!isCreated) trackColumnRule(addedColumns, { match, finding, evidence });
+      trackTableRule(addedColumns, match);
       const item = { finding, migration: migration.id, object: match.object };
       if (match.explicitIds && match.table) {
         const key = `${migration.id}\0${match.table.key}`;
@@ -450,17 +508,17 @@ export function findUnprovenSafe(
   return strict.filter((_, index) => keys[index] !== "" && !known.has(keys[index] as string));
 }
 
-/** The first reset of the inserted table's identity sequence after its last insert that moves it past the ids. */
+/** The last reset of the inserted table's identity sequence after its last insert, when it moves it past the ids. */
 function findSequenceMove({ table, ids, lastOrder, resets }: MergedInsert): LocatedSequenceReset | undefined {
-  return resets.find(
+  const last = resets.findLast(
     ({ reset, order }) =>
       order > lastOrder &&
       reset.table.key === table.key &&
       (reset.column === null ||
         ids.column === null ||
-        reset.column.toLowerCase() === ids.column.toLowerCase()) &&
-      isSequenceMovedPast(reset.next, ids),
+        reset.column.toLowerCase() === ids.column.toLowerCase()),
   );
+  return last !== undefined && isSequenceMovedPast(last.reset.next, ids) ? last : undefined;
 }
 
 /** What a statement changes that the same migrations made, so no old build uses it; `null` for anything older. */

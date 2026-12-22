@@ -8,11 +8,16 @@ import { ALTER_TABLE } from "./rules.js";
  */
 export type DefaultChange =
   | { kind: "default-set"; table: SqlName; column: string; constraint: string | null }
+  | { kind: "default-dropped"; table: SqlName; column: string }
   | { kind: "constraint-dropped"; table: SqlName; constraint: string };
 
 const pattern = (source: string) => new RegExp(source, "is");
 
 const SET_DEFAULT = pattern(`^ALTER\\s+(?:COLUMN\\s+)?(${IDENTIFIER_PATTERN})\\s+SET\\s+DEFAULT\\b`);
+/** Two ways to leave a Postgres column without a value of its own; `DROP DEFAULT` is a rule. */
+const LOSE_VALUE = pattern(
+  `^ALTER\\s+(?:COLUMN\\s+)?(${IDENTIFIER_PATTERN})\\s+(?:SET\\s+DEFAULT\\s+NULL|DROP\\s+EXPRESSION)\\b`,
+);
 const ADD_DEFAULT = pattern(
   `^ADD\\s+(?:CONSTRAINT\\s+(${IDENTIFIER_PATTERN})\\s+)?DEFAULT\\b.*\\bFOR\\s+(${IDENTIFIER_PATTERN})(?:\\s+WITH\\s+VALUES)?$`,
 );
@@ -29,6 +34,7 @@ export function matchDefaultChanges(sql: string, dialect: SqlDialect): DefaultCh
   let isDropList = false;
   let isConstraintList = false;
   for (const action of splitTopLevel(alterTable[2] as string, dialect)) {
+    const lost = LOSE_VALUE.exec(action);
     const set = SET_DEFAULT.exec(action);
     const added = ADD_DEFAULT.exec(action);
     if (/^(?:ADD|ALTER|DROP)\b/i.test(action)) isDropList = /^DROP\b/i.test(action);
@@ -38,7 +44,9 @@ export function matchDefaultChanges(sql: string, dialect: SqlDialect): DefaultCh
     else if (kind) isConstraintList = (kind[1] as string).toUpperCase() === "CONSTRAINT";
     // T-SQL drops a constraint unless the action says `COLUMN`.
     else if (dialect === "sqlserver" && bareDrop) isConstraintList = true;
-    if (set) {
+    if (lost) {
+      changes.push({ kind: "default-dropped", table, column: unquoteIdentifier(lost[1] as string) });
+    } else if (set) {
       const column = unquoteIdentifier(set[1] as string);
       changes.push({ kind: "default-set", table, column, constraint: null });
     } else if (added) {

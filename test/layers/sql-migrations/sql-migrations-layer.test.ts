@@ -215,6 +215,15 @@ describe("sql-migrations layer without migrations at the base path", () => {
     expect(notes).toContain(MISSING_NOTE);
   });
 
+  it("knows a view of the base that a CASCADE dropped unseen", async () => {
+    const { findings } = await check(
+      { "api/db/1.sql": "CREATE TABLE a (id int);\nCREATE VIEW v AS SELECT id FROM a;" },
+      { "api/db/2.sql": "DROP TABLE a CASCADE;\nCREATE VIEW v AS SELECT 1 AS id;\nDROP VIEW v;" },
+      FOLDER,
+    );
+    expect(findings).toEqual(["drop-table breaking 2.sql: a", "drop-object breaking 2.sql: v"]);
+  });
+
   it("is accepted by the source's path", async () => {
     const accept = [{ id: "base-migrations-missing", migration: "api/db", reason: "checked for 2.4" }];
     const after = { "api/db/1.sql": INIT, "api/db/2.sql": DROP };

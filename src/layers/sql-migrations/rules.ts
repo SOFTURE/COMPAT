@@ -72,7 +72,7 @@ export type RuleMatch = {
   mayExist?: boolean;
   /** `rename-column` only: the new name, unquoted. */
   renamedColumn?: string;
-  /** `rename-table` only: the new name. */
+  /** `rename-table` and `move-table` only: the new name. */
   renamedTo?: SqlName;
   /** `drop-object` only: the dropped or renamed object, to recognise a redefinition or an object that is new. */
   droppedObject?: ObjectRef;
@@ -193,7 +193,9 @@ export const ALTER_TABLE = pattern(
   `^ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${NOT_A_NAME}(${NAME})\\s*\\*?\\s+(.*)$`,
 );
 const ALTER_TYPE = pattern(`^ALTER\\s+TYPE\\s+(${NAME})\\s+(ADD|RENAME)\\s+VALUE\\b`);
-const SCHEMA_TRANSFER = pattern(`^ALTER\\s+SCHEMA\\s+${IDENT}\\s+TRANSFER\\s+(?:OBJECT\\s*::\\s*)?(${NAME})`);
+const SCHEMA_TRANSFER = pattern(
+  `^ALTER\\s+SCHEMA\\s+(${IDENT})\\s+TRANSFER\\s+(?:OBJECT\\s*::\\s*)?(${NAME})`,
+);
 /** `EXEC` is optional for the first statement of a batch. */
 const SP_RENAME = pattern(
   `^(?:EXEC(?:UTE)?\\s+)?(?:\\[?sys\\]?\\s*\\.\\s*)?\\[?sp_rename\\]?\\s+(?:@objname\\s*=\\s*)?(${STRING})\\s*,\\s*(?:@newname\\s*=\\s*)?(${STRING})(?:\\s*,\\s*(?:@objtype\\s*=\\s*)?(${STRING}))?`,
@@ -471,14 +473,7 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
       matches.push(rule("unreadable-sql", table, table.display, message));
     } else if (/^SET\s+SCHEMA\b/i.test(action)) {
       verb = "other";
-      matches.push(
-        rule(
-          "move-table",
-          table,
-          table.display,
-          `moves ${table.display} to another schema: old builds still use the old name`,
-        ),
-      );
+      matches.push(matchMove(table, action.replace(/^SET\s+SCHEMA\s+/i, ""), dialect));
     } else if (verb === "add") {
       matches.push(...matchAddition(table, action, dialect));
     } else if (verb === "drop-column" || verb === "drop-constraint") {
@@ -491,6 +486,20 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
     }
   }
   return matches;
+}
+
+/** `schema` is as written. */
+function matchMove(table: SqlName, schema: string, dialect: SqlDialect): RuleMatch {
+  const last = `"${(table.parts.at(-1) ?? "").replaceAll('"', '""')}"`;
+  return {
+    ...rule(
+      "move-table",
+      table,
+      table.display,
+      `moves ${table.display} to another schema: old builds still use the old name`,
+    ),
+    renamedTo: parseName(`${schema}.${last}`, dialect),
+  };
 }
 
 function matchDropColumn(table: SqlName, rest: string): RuleMatch[] {
@@ -1073,15 +1082,7 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   }
   const transfer = SCHEMA_TRANSFER.exec(sql);
   if (transfer) {
-    const name = parseName(transfer[1] as string, dialect);
-    return [
-      rule(
-        "move-table",
-        name,
-        name.display,
-        `moves ${name.display} to another schema: old builds still use the old name`,
-      ),
-    ];
+    return [matchMove(parseName(transfer[2] as string, dialect), transfer[1] as string, dialect)];
   }
   const spRename = SP_RENAME.exec(sql);
   if (spRename) return matchSpRename(spRename, dialect);

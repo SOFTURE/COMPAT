@@ -1,3 +1,4 @@
+import type { SqlName } from "./identifiers.js";
 import { findClosingParen, type SqlDialect } from "./statements.js";
 
 /** Finds SQL that a statement builds and runs as text. Shared by the `sql-migrations` and `seed` layers. */
@@ -129,6 +130,17 @@ export function findDynamicSql(sql: string, dialect: SqlDialect, isNested: boole
 
 /** Stands for the parts of a dynamic statement that only the database knows. */
 const UNKNOWN_PART = "dynamic_part";
+
+/** Whether only the database knows the text: a name that dynamic SQL builds, wholly or in part. */
+export function hasUnknownPart(text: string): boolean {
+  return text.includes(UNKNOWN_PART);
+}
+
+/** Whether two statements with this name may mean different objects. A schema in a variable stays the same one. */
+export function isUnknownName(name: SqlName): boolean {
+  return hasUnknownPart(name.parts.at(-1) ?? "");
+}
+
 const FORMAT_CALL = /^\s*(?:pg_catalog\s*\.\s*)?format\s*\(/i;
 /** A placeholder of Postgres `format(...)`: `%I`, `%s`, `%1$L`. */
 const FORMAT_PLACEHOLDER = /%(?:\d+\$)?-?\d*[ILs]/g;

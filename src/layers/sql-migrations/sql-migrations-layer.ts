@@ -8,6 +8,7 @@ import {
   classifyMigrations,
   findUnprovenSafe,
   getBaseExplicitIds,
+  getCreatedObjects,
   type Migration,
   SQL_MIGRATIONS_LAYER,
 } from "./classify.js";
@@ -64,6 +65,7 @@ async function checkSource(
     dialect: source.dialect,
     migrations: newMigrations,
     baseTables,
+    baseObjects: getCreatedObjects(baseMigrations, source.dialect),
     revision: context.revision,
   };
   const classified = classifyMigrations(classifyOptions);

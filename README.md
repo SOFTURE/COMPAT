@@ -770,15 +770,19 @@ attribute of a type.
 
 A view, function, type or other object that the new migrations create with a plain `CREATE` gives no finding when they
 change, rename or drop it later: no old build uses it. With `CREATE OR REPLACE` or behind a condition the object may be
-older, so its drop stays `drop-object`; so does the drop of another overload of a new Postgres function.
+older, so its drop stays `drop-object`; so does the drop of an object that the base's migrations left behind, of another
+overload of a new Postgres function, and of a name that only the database knows.
 
 Statements on a table created by the same set of new migrations (`CREATE TABLE` or `SELECT ... INTO`) are `safe`, unless
 the base's migrations already left that table behind (a guarded `CREATE TABLE` then changes nothing) or the new table
 takes the name of an older one. So are dropping, renaming or changing the type of a
 column that these migrations add, unless the column may be older (`ADD COLUMN IF NOT EXISTS`, an add behind a condition,
 or a name that an older column had); making it NOT NULL keeps its class. A column that these migrations add as NOT
-NULL with a default, and whose default they drop later (`DROP DEFAULT`, or `DROP CONSTRAINT` of the named default in
-T-SQL), is `add-required-column`, like one added without a default.
+NULL with a default, and whose default they drop later, is `add-required-column`, like one added without a default. In
+T-SQL that is `DROP CONSTRAINT` of the named default, or of a name that the script looks up in
+`sys.default_constraints` by the column's name, as EF Core does before every change of a column. When the script drops a
+constraint without saying whose it is (`EXEC(@sql)`, a `DF__...` name, a lookup by table only), later changes of the
+required columns it adds keep their class.
 
 In T-SQL a statement is recognised after a `;`, a `GO` or at the start of a line, so only the first of several
 statements written on one line without `;` is read.

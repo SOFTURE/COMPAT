@@ -1,6 +1,9 @@
 import type { Evidence, Finding } from "../../model/finding.js";
+import { hasUnknownPart, isUnknownName } from "../../sql/dynamic-sql.js";
+import type { SqlName } from "../../sql/identifiers.js";
 import type { DefaultChange } from "./column-defaults.js";
 import { RULE_CLASSES, type RuleId, type RuleMatch } from "./rules.js";
+import type { VariableLookup } from "./variable-lookups.js";
 
 /** A column the new migrations add to a table that existed before, as their later statements leave it. */
 type AddedColumn = {
@@ -16,6 +19,8 @@ type AddedColumn = {
   defaultConstraint: string | null;
   /** The statement that dropped the default the column was added with; `null` while it has one. */
   defaultDrop: Evidence | null;
+  /** Whether a statement that does not say what it drops may have dropped the default. */
+  hasUnknownDefault: boolean;
 };
 
 type TableColumns = {
@@ -36,6 +41,22 @@ const KNOWN_COLUMN_RULES: ReadonlySet<RuleId> = new Set([
   "alter-column",
 ]);
 
+/**
+ * A statement that may drop the default of a column it does not name: the drop of a constraint whose name only the
+ * database knows, or dynamic SQL that nobody can read.
+ */
+export type UnknownDrop = {
+  kind: "unknown-drop";
+  /** `null` when the statement does not show the table either. */
+  table: SqlName | null;
+  /** What the script looked up to build the statement. */
+  lookup: VariableLookup;
+  /** Whether the statement drops a constraint and nothing else. */
+  isConstraint: boolean;
+  /** Whether the constraint has a name that SQL Server gave, so it is no default that the script named. */
+  isSystemNamed: boolean;
+};
+
 function moveEntry<T>(entries: Map<string, T>, from: string, to: string): void {
   const entry = entries.get(from);
   if (entry === undefined) return;
@@ -50,18 +71,28 @@ export function isAddedColumnChange(columns: AddedColumns, match: RuleMatch): bo
   if (match.table === null || match.column === undefined || !KNOWN_COLUMN_RULES.has(match.rule)) return false;
   const column = columns.get(match.table.key)?.added.get(match.column.toLowerCase());
   if (column === undefined || column.mayExist) return false;
+  if (match.rule === "drop-column") return true;
+  const leavesOptional = match.rule === "alter-column" && match.isRequired !== true;
+  // Nobody knows whether old builds can still insert, so the change is not proven harmless.
+  if (column.isRequired && column.hasUnknownDefault && !leavesOptional) return false;
   // Making an optional column NOT NULL breaks the inserts of old builds, whoever added the column.
-  return match.rule !== "alter-column" || match.isRequired !== true || column.isRequired;
+  return match.rule !== "alter-column" || leavesOptional || column.isRequired;
+}
+
+/** Follows a table to its next name or schema, and forgets one that is dropped. */
+export function trackTableRule(columns: AddedColumns, { rule, table, renamedTo }: RuleMatch): void {
+  if (table === null || (rule !== "drop-table" && renamedTo === undefined)) return;
+  const entry = columns.get(table.key);
+  columns.delete(table.key);
+  if (renamedTo === undefined) return;
+  // What was known under the new name was another table.
+  columns.delete(renamedTo.key);
+  if (entry !== undefined) columns.set(renamedTo.key, entry);
 }
 
 /** Records what a matched rule does to the added columns; the rules of one release come in run order. */
 export function trackColumnRule(columns: AddedColumns, { match, finding, evidence }: TrackRuleOptions): void {
-  if (match.table === null) return;
-  if (match.rule === "rename-table" && match.renamedTo) {
-    moveEntry(columns, match.table.key, match.renamedTo.key);
-    return;
-  }
-  if (match.column === undefined) return;
+  if (match.table === null || match.column === undefined) return;
   const table = columns.get(match.table.key) ?? { added: new Map(), replaced: new Set() };
   columns.set(match.table.key, table);
   const name = match.column.toLowerCase();
@@ -70,9 +101,15 @@ export function trackColumnRule(columns: AddedColumns, { match, finding, evidenc
       finding,
       object: match.object,
       isRequired: match.isRequired === true,
-      mayExist: match.mayExist === true || table.replaced.has(name),
+      mayExist:
+        match.mayExist === true ||
+        table.replaced.has(name) ||
+        // Another statement of this name may mean another column.
+        isUnknownName(match.table) ||
+        hasUnknownPart(name),
       defaultConstraint: match.defaultConstraint ?? null,
       defaultDrop: null,
+      hasUnknownDefault: false,
     });
     return;
   }
@@ -101,11 +138,37 @@ export function trackDefaultChange(columns: AddedColumns, change: DefaultChange,
     if (column === undefined) return;
     column.defaultConstraint = change.constraint;
     column.defaultDrop = null;
+    column.hasUnknownDefault = false;
+    return;
+  }
+  if (change.kind === "default-dropped") {
+    const column = table.added.get(change.column.toLowerCase());
+    if (column !== undefined) column.defaultDrop = evidence;
     return;
   }
   const constraint = change.constraint.toLowerCase();
   for (const column of table.added.values()) {
     if (column.defaultConstraint?.toLowerCase() === constraint) column.defaultDrop = evidence;
+  }
+}
+
+/**
+ * Records a drop that does not name its column. A lookup by column name ties it to that column; without one it may be
+ * the default of any added column of the table.
+ */
+export function trackUnknownDrop(columns: AddedColumns, drop: UnknownDrop, evidence: Evidence): void {
+  const isDefaultDrop = drop.table !== null && drop.isConstraint && drop.lookup.isDefault;
+  for (const [key, table] of columns) {
+    if (drop.table !== null && drop.table.key !== key) continue;
+    // `t.name = 'Orders'` names the table, not a column.
+    const tableNames = key.split(".");
+    const names = [...drop.lookup.names].filter((name) => !tableNames.includes(name));
+    for (const [name, column] of table.added) {
+      if (drop.isSystemNamed && column.defaultConstraint !== null) continue;
+      if (names.length > 0 && !names.includes(name)) continue;
+      if (names.length > 0 && isDefaultDrop) column.defaultDrop = evidence;
+      else column.hasUnknownDefault = true;
+    }
   }
 }
 

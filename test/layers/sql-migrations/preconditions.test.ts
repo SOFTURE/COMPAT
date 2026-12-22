@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openRefTree, type RefTree } from "../../../src/git/ref-tree.js";
 import { classifyMigrations } from "../../../src/layers/sql-migrations/classify.js";
+import { ObjectList } from "../../../src/layers/sql-migrations/object-list.js";
 import {
   applyPreconditions,
   getPreconditionTables,
@@ -80,6 +81,7 @@ describe("applyPreconditions on inserts that existing rows cannot break", () => 
       dialect,
       migrations: [{ id: "2", path: "db/2.sql", statements: splitStatements(sql, dialect) }],
       baseTables: new Set(["public.roles", "dbo.roles"]),
+      baseObjects: new ObjectList(),
       revision: { side: "revision", ref: "v2", commit: "c" },
     });
     applyPreconditions(items, new Map([[dialect === "postgres" ? "public.roles" : "dbo.roles", 417]]));
