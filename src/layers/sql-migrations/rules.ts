@@ -65,8 +65,6 @@ export type RuleMatch = {
   defaultConstraint?: string;
   /** `rename-column` only: the new name, unquoted. */
   renamedColumn?: string;
-  /** `create-table` only: written as `CREATE TABLE IF NOT EXISTS`, so the table may exist already. */
-  ifNotExists?: boolean;
   /** `rename-table` only: the new name. */
   renamedTo?: SqlName;
   /** `drop-object` only: the key of the dropped object, to recognise a redefinition. */
@@ -769,17 +767,8 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   const table = CREATE_TABLE.exec(sql);
   if (table) {
     const name = parseName(table[1] as string, dialect);
-    const ifNotExists = /^CREATE\s.*?\bTABLE\s+IF\s+NOT\s+EXISTS\b/is.test(sql);
     return [
-      {
-        ...rule(
-          "create-table",
-          name,
-          name.display,
-          `creates table ${name.display}; old builds do not use it`,
-        ),
-        ifNotExists,
-      },
+      rule("create-table", name, name.display, `creates table ${name.display}; old builds do not use it`),
     ];
   }
   const index = CREATE_INDEX.exec(sql);

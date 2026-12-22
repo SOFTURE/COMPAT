@@ -78,7 +78,7 @@ async function readFolder(
   const revisionSet = new Set(revisionFiles.value);
   const baseMigrations: Migration[] = [];
   const changed: ChangedMigration[] = [];
-  for (const path of baseFiles.value) {
+  for (const path of [...baseFiles.value].sort(compareRunOrder)) {
     const baseText = await readText(base, path);
     if (!baseText.ok) return baseText;
     const text = baseText.value ?? "";

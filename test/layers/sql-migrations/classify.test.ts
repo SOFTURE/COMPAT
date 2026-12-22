@@ -4,6 +4,7 @@ import {
   type ClassifiedFinding,
   classifyMigrations,
   getBaseExplicitIds,
+  getCreatedTables,
   type Migration,
 } from "../../../src/layers/sql-migrations/classify.js";
 import { type SqlDialect, splitStatements } from "../../../src/sql/statements.js";
@@ -268,6 +269,23 @@ describe("classifyMigrations", () => {
       "add-unique-index needs-action 0002: Pets",
     );
     expect(summary(classify([migration("0002", sql)]))[1]).toBe("add-unique-index safe 0002: Pets");
+  });
+
+  it.each<[string, SqlDialect, string]>([
+    [
+      "a T-SQL IF",
+      "sqlserver",
+      "IF OBJECT_ID(N'dbo.Orders', N'U') IS NULL\n  CREATE TABLE dbo.Orders (Id int, Legacy int)\nGO\n",
+    ],
+    [
+      "a Postgres DO block",
+      "postgres",
+      "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = 'orders') THEN CREATE TABLE dbo.orders (id int); END IF; END $$;\n",
+    ],
+  ])("does not treat a base table created again behind %s as new", (_name, dialect, create) => {
+    const sql = `${create}ALTER TABLE dbo.Orders DROP COLUMN Legacy;`;
+    const items = classify([migration("0002", sql, dialect)], { dialect, baseTables: ["dbo.orders"] });
+    expect(summary(items)[1]).toBe("drop-column breaking 0002: dbo.Orders.Legacy");
   });
 
   it("follows a rename of a table created by the new migrations", () => {
@@ -586,6 +604,19 @@ describe("applyAccept", () => {
     ]);
     expect(findings.map((finding) => finding.accepted !== undefined)).toEqual([true, false]);
     expect(usage.map(({ count }) => count)).toEqual([1, 0]);
+  });
+});
+
+describe("getCreatedTables", () => {
+  it("leaves out tables that a later migration drops and follows renames", () => {
+    const tables = getCreatedTables(
+      [
+        migration("0001", "CREATE TABLE a (id int); CREATE TABLE b (id int); CREATE TABLE c (id int);"),
+        migration("0002", "DROP TABLE a; ALTER TABLE b RENAME TO d;"),
+      ],
+      "postgres",
+    );
+    expect([...tables].sort()).toEqual(["public.c", "public.d"]);
   });
 });
 

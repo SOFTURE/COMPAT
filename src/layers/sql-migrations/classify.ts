@@ -81,7 +81,7 @@ type ClassifyOptions = {
   dialect: SqlDialect;
   /** New migrations of the revision, in the order they run. */
   migrations: Migration[];
-  /** Keys of tables that the base's migrations of the same source create. */
+  /** Keys of the tables that the base's migrations of the same source leave behind. */
   baseTables: ReadonlySet<string>;
   revision: Pick<RefTree, "side" | "ref" | "commit">;
 };
@@ -135,13 +135,18 @@ function countNewlines(text: string): number {
   return count;
 }
 
-/** Keys of the tables that `CREATE TABLE` statements of these migrations name. */
+/** Keys of the tables that these migrations, given in run order, create and do not drop or rename again. */
 export function getCreatedTables(migrations: Migration[], dialect: SqlDialect): Set<string> {
   const tables = new Set<string>();
   const walk: Walk = { order: 0, definedAt: new Map() };
   for (const migration of migrations) {
     for (const { match } of matchMigration(migration, dialect, walk)) {
-      if (match.kind === "rule" && match.rule === "create-table" && match.table) tables.add(match.table.key);
+      if (match.kind !== "rule" || match.table === null) continue;
+      if (match.rule === "create-table") tables.add(match.table.key);
+      if (match.rule === "drop-table") tables.delete(match.table.key);
+      if (match.rule === "rename-table" && match.renamedTo && tables.delete(match.table.key)) {
+        tables.add(match.renamedTo.key);
+      }
     }
   }
   return tables;
@@ -264,8 +269,8 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
       const tableKey = match.table?.key ?? null;
       const isNewTable = tableKey !== null && created.has(tableKey) && !ADDITIVE_RULES.has(match.rule);
       if (match.rule === "create-table" && tableKey !== null) {
-        const mayExist = match.ifNotExists === true && options.baseTables.has(tableKey);
-        if (!touched.has(tableKey) && !mayExist) created.add(tableKey);
+        // Creating a table of the base only succeeds behind a guard (`IF NOT EXISTS`, `IF OBJECT_ID(...) IS NULL`).
+        if (!touched.has(tableKey) && !options.baseTables.has(tableKey)) created.add(tableKey);
       }
       if (match.rule === "rename-table" && match.renamedTo && tableKey !== null && created.has(tableKey)) {
         created.add(match.renamedTo.key);

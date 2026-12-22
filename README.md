@@ -721,7 +721,8 @@ when it is a literal, and as far as its literals show it otherwise (`EXECUTE for
 is a `drop-column`, with `dynamic_part` for what only the database knows). Dynamic SQL that shows no such statement
 (`EXEC(@sql)`) is `unreadable-sql`.
 
-Statements on a table created by the same set of new migrations are `safe`. A column that these migrations add as NOT
+Statements on a table created by the same set of new migrations are `safe`, unless the base's migrations already left
+that table behind (a guarded `CREATE TABLE` then changes nothing). A column that these migrations add as NOT
 NULL with a default, and whose default they drop later (`DROP DEFAULT`, or `DROP CONSTRAINT` of the named default in
 T-SQL), is `add-required-column`, like one added without a default.
 
