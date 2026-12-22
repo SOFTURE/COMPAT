@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { main } from "../../src/main.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { isProcessAlive } from "../helpers/process-state.js";
+import { passTime, restoreClock, useSteerableClock, waitForLine } from "../helpers/steerable-clock.js";
 import { createIo } from "../helpers/stub-layer.js";
 
 const fixture = (name: string) =>
@@ -52,7 +53,10 @@ afterAll(() => repo.cleanup());
 beforeEach(() => {
   scratch = mkdtempSync(join(tmpdir(), "compat-behaviour-"));
 });
-afterEach(() => rmSync(scratch, { recursive: true, force: true }));
+afterEach(() => {
+  restoreClock();
+  rmSync(scratch, { recursive: true, force: true });
+});
 
 async function check(layer: unknown, options: { revision?: string; env?: NodeJS.ProcessEnv } = {}) {
   writeRepoFile(repo, "compat.json", JSON.stringify({ layers: { behaviour: layer } }));
@@ -116,17 +120,23 @@ describe("behaviour layer", () => {
 
   it("runs stop when the stack does not get ready", async () => {
     const stopMarker = join(scratch, "stopped");
-    const { layer } = await check(
+    const requests = join(scratch, "requests");
+    // The timeout is far longer than any app start; the clock passes it once the app has answered 404.
+    useSteerableClock();
+    const checking = check(
       {
-        start: { ...START, ready: "http://127.0.0.1:{port}/missing", timeoutSeconds: 1 },
+        start: { ...START, ready: "http://127.0.0.1:{port}/missing", timeoutSeconds: 120 },
         test: TEST,
         stop: { run: `node -e "require('fs').writeFileSync(process.env.STOP_MARKER, '1')"` },
       },
-      { env: { STOP_MARKER: stopMarker } },
+      { env: { STOP_MARKER: stopMarker, APP_REQUEST_LOG: requests } },
     );
+    await waitForLine(requests, "404 /missing");
+    passTime(120_000);
+    const { layer } = await checking;
     expect(layer.status).toBe("failed");
     expect(layer.error).toContain("start command at revision (2.3.4)");
-    expect(layer.error).toContain("not ready after 1 s (last: HTTP 404)");
+    expect(layer.error).toContain("not ready after 120 s (last: HTTP 404)");
     expect(existsSync(stopMarker)).toBe(true);
   });
 

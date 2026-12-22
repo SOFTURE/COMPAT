@@ -1,8 +1,9 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { findFreePort } from "../../src/process/background-process.js";
 import { pollUrl } from "../../src/process/http-poll.js";
+import { restoreClock, useSteerableClock } from "../helpers/steerable-clock.js";
 
 let server: Server;
 let baseUrl: string;
@@ -38,12 +39,27 @@ afterAll(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
-const soon = (ms: number) => Date.now() + ms;
+beforeEach(() => useSteerableClock());
+afterEach(() => restoreClock());
+
+/** A deadline no test reaches by waiting: polling ends by its outcome, or when the test moves the clock. */
+const FAR_MS = 600_000;
+const farDeadline = () => Date.now() + FAR_MS;
+
+/** A `getStopReason` that never stops polling and runs `act` once `attempts` requests were made. */
+function afterAttempts(attempts: number, act: () => void): () => null {
+  let calls = 0;
+  return () => {
+    if (calls === attempts) act();
+    calls += 1;
+    return null;
+  };
+}
 
 describe("pollUrl", () => {
   it("sends the headers and returns the body of a 2xx answer", async () => {
     expect(
-      await pollUrl({ url: `${baseUrl}/secret`, headers: { "x-key": "k1" }, deadline: soon(2_000) }),
+      await pollUrl({ url: `${baseUrl}/secret`, headers: { "x-key": "k1" }, deadline: farDeadline() }),
     ).toEqual({
       status: "ready",
       body: "secret",
@@ -51,15 +67,30 @@ describe("pollUrl", () => {
   });
 
   it("names the last HTTP status when the deadline passes", async () => {
-    expect(await pollUrl({ url: `${baseUrl}/secret`, deadline: soon(300), intervalMs: 50 })).toEqual({
+    const deadline = farDeadline();
+    expect(
+      await pollUrl({
+        url: `${baseUrl}/secret`,
+        deadline,
+        intervalMs: 20,
+        getStopReason: afterAttempts(1, () => vi.setSystemTime(deadline)),
+      }),
+    ).toEqual({
       status: "timed-out",
       lastObservation: "HTTP 401",
     });
   });
 
   it("keeps the last answer when the deadline cuts the final request short", async () => {
+    const deadline = farDeadline();
     expect(
-      await pollUrl({ url: `${baseUrl}/stalls-after-first`, deadline: soon(300), intervalMs: 50 }),
+      await pollUrl({
+        url: `${baseUrl}/stalls-after-first`,
+        deadline,
+        intervalMs: 20,
+        // The first request is answered; the next one gets what is left until the deadline and never an answer.
+        getStopReason: afterAttempts(1, () => vi.setSystemTime(deadline - 200)),
+      }),
     ).toEqual({
       status: "timed-out",
       lastObservation: "HTTP 404",
@@ -69,8 +100,14 @@ describe("pollUrl", () => {
   it("names a refused connection", async () => {
     const port = await findFreePort();
     if (!port.ok) throw new Error(port.error);
+    const deadline = farDeadline();
     expect(
-      await pollUrl({ url: `http://127.0.0.1:${port.value}/`, deadline: soon(300), intervalMs: 50 }),
+      await pollUrl({
+        url: `http://127.0.0.1:${port.value}/`,
+        deadline,
+        intervalMs: 20,
+        getStopReason: afterAttempts(1, () => vi.setSystemTime(deadline)),
+      }),
     ).toEqual({
       status: "timed-out",
       lastObservation: "connection refused",
@@ -80,7 +117,7 @@ describe("pollUrl", () => {
   it("keeps polling until the body is accepted", async () => {
     const outcome = await pollUrl({
       url: `${baseUrl}/warmup`,
-      deadline: soon(5_000),
+      deadline: farDeadline(),
       intervalMs: 20,
       accept: (body) => body.startsWith("{"),
     });
@@ -92,7 +129,7 @@ describe("pollUrl", () => {
     let attempts = 0;
     const outcome = await pollUrl({
       url: `${baseUrl}/secret`,
-      deadline: soon(5_000),
+      deadline: farDeadline(),
       intervalMs: 20,
       getStopReason: () => (attempts++ >= 2 ? "app exited 1" : null),
     });

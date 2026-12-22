@@ -4,9 +4,10 @@
 // APP_API_KEY: the spec needs an X-Internal-Api-Key header with this value, otherwise 401.
 // APP_IGNORE_TERM=1: SIGTERM is ignored. APP_PID_FILE: the process id is written there.
 // APP_START_DELAY_MS: how long the app "boots" before it listens. APP_EXIT_CODE: exit at once with it.
+// APP_REQUEST_LOG: every answer is appended there as `<status> <url>`, before it is sent.
 // APP_OUTLIVE_PARENT=1: when the spec is requested, the process that started this one (the shell of `run`) is
 // stopped, and the spec is sent once that process is gone, like an answer from something that is not the app.
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 if (process.env.APP_EXIT_CODE) {
@@ -35,19 +36,24 @@ function sendAfterParent(send) {
   else setTimeout(() => sendAfterParent(send), 10);
 }
 const server = createServer((request, response) => {
+  const answer = (status, headers) => {
+    if (process.env.APP_REQUEST_LOG)
+      appendFileSync(process.env.APP_REQUEST_LOG, `${status} ${request.url}\n`);
+    response.writeHead(status, headers);
+  };
   if (request.url === "/hc") {
-    response.writeHead(200);
+    answer(200);
     response.end("Healthy");
     return;
   }
   if (request.url === "/swagger/v1/swagger.json") {
     if (key && request.headers["x-internal-api-key"] !== key) {
-      response.writeHead(401);
+      answer(401);
       response.end();
       return;
     }
     const send = () => {
-      response.writeHead(200, { "content-type": "application/json" });
+      answer(200, { "content-type": "application/json" });
       response.end(spec);
     };
     if (process.env.APP_OUTLIVE_PARENT === "1") {
@@ -58,7 +64,7 @@ const server = createServer((request, response) => {
     }
     return;
   }
-  response.writeHead(404);
+  answer(404);
   response.end();
 });
 setTimeout(
