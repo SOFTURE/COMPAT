@@ -22,7 +22,9 @@ beforeAll(async () => {
     { files: { "api/b2c.yaml": "openapi: 3.0.3", "tools/export.sh": "echo exported" }, tag: "v1" },
   ]);
   symlinkSync("/etc/hostname", join(repo.dir, "escape.yaml"));
-  repo.git("add", "escape.yaml");
+  symlinkSync(join(tmpdir(), "compat-no-such-file.json"), join(repo.dir, "nowhere.json"));
+  symlinkSync(tmpdir(), join(repo.dir, "elsewhere"));
+  repo.git("add", "escape.yaml", "nowhere.json", "elsewhere");
   repo.git("commit", "-q", "-m", "symlink");
   repo.git("tag", "v2");
   tempRoot = await mkdtemp(join(tmpdir(), "compat-spec-source-"));
@@ -84,6 +86,18 @@ describe("resolveSpec", () => {
     expect(await resolveWith({ kind: "file", path: "escape.yaml" })).toEqual({
       ok: false,
       error: 'path "escape.yaml" resolves outside the repository',
+    });
+  });
+
+  it.each([
+    ["nowhere.json", 'path "nowhere.json" is a link to a file that does not exist'],
+    ["elsewhere/compat-no-such-file.json", 'path "elsewhere" resolves outside the repository'],
+  ])("does not run a command whose output %s would land outside the tree", async (output, error) => {
+    const run = "echo ran > ran.txt";
+    expect(await resolveWith({ kind: "command", run, output })).toEqual({ ok: false, error });
+    expect(await resolveWith({ kind: "file", path: "ran.txt" })).toEqual({
+      ok: true,
+      value: { status: "absent", displayPath: "ran.txt" },
     });
   });
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { err, ok, type Result } from "../../result.js";
@@ -161,18 +162,21 @@ async function findMergedBreaks(
   return new Set(breaks.map(getKey));
 }
 
-/** Runs oasdiff on temporary copies next to the specs, so that their relative references still work. */
+/**
+ * Runs oasdiff on temporary copies next to the specs, so that their relative references still work. The folder holds
+ * the files of a ref, so a copy gets a name no ref can know and is only ever created, never written over what is there.
+ */
 async function runOnCopies(
   changelog: Parameters<typeof runOasdiffChangelog>[0],
   specs: Specs,
 ): Promise<Result<OasdiffChange[]>> {
   const toCopy = (file: string, side: string) =>
-    join(dirname(file), `.softure-compat-${side}-${basename(file)}`);
+    join(dirname(file), `.softure-compat-${side}-${randomUUID()}-${basename(file)}`);
   const baseFile = toCopy(changelog.baseFile, "base");
   const revisionFile = toCopy(changelog.revisionFile, "revision");
   try {
-    await writeFile(baseFile, specs.base, "utf8");
-    await writeFile(revisionFile, specs.revision, "utf8");
+    await writeFile(baseFile, specs.base, { flag: "wx" });
+    await writeFile(revisionFile, specs.revision, { flag: "wx" });
     return await runOasdiffChangelog({ ...changelog, baseFile, revisionFile });
   } finally {
     await Promise.all([baseFile, revisionFile].map((file) => rm(file, { force: true })));
