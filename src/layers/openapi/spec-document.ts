@@ -23,9 +23,9 @@ export function findSpecDeclaration(text: string): SpecDeclaration | null {
 
 /**
  * Whether oasdiff can compare the document. It reads any JSON or YAML as a spec: of a Swagger 2.0 document it sees
- * the paths and parameters but no schema, and of any other file nothing, so both would compare as "no change".
+ * the paths and parameters but no schema, and of any other file nothing, so both would compare as "no change". Returns the version it declares.
  */
-export function checkSpecDocument(text: string): Result<void> {
+export function checkSpecDocument(text: string): Result<string> {
   const declaration = findSpecDeclaration(text);
   if (declaration === null) return err('is not an OpenAPI document: it has no top-level "openapi" key');
   if (declaration.key === "swagger") {
@@ -36,5 +36,5 @@ export function checkSpecDocument(text: string): Result<void> {
   if (!/^3(?:\.|$)/.test(declaration.version)) {
     return err(`declares openapi "${declaration.version}"; only OpenAPI 3.x documents are compared`);
   }
-  return ok(undefined);
+  return ok(declaration.version);
 }

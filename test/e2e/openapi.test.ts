@@ -108,3 +108,57 @@ describe("openapi layer without oasdiff", () => {
     );
   });
 });
+
+describe.skipIf(shouldSkipRealOasdiff(oasdiff))(
+  "openapi layer across OpenAPI versions with real oasdiff",
+  () => {
+    const spec = (openapi: string, name: object) =>
+      JSON.stringify({
+        openapi,
+        info: { title: "t", version: "1" },
+        paths: {
+          "/pets": {
+            post: {
+              requestBody: {
+                content: {
+                  "application/json": { schema: { type: "object", properties: { name } } },
+                },
+              },
+              responses: { "200": { description: "ok" } },
+            },
+          },
+        },
+      });
+    const NULLABLE_30 = { type: "string", nullable: true };
+    const NULLABLE_31 = { type: ["null", "string"] };
+
+    it.each([
+      ["the same contract", spec("3.1.1", NULLABLE_31), []],
+      [
+        "a property that is no longer nullable",
+        spec("3.1.1", { type: "string" }),
+        ["request-property-became-not-nullable"],
+      ],
+    ])("compares 3.0 with 3.1: %s", async (_, revision, expected) => {
+      const versions = createRepo([
+        { files: { "api.json": spec("3.0.1", NULLABLE_30) }, tag: "2.2.4" },
+        { files: { "api.json": revision }, tag: "2.3.4" },
+      ]);
+      try {
+        const api = { name: "pets", source: { kind: "file", path: "api.json" } };
+        writeRepoFile(
+          versions,
+          "c.json",
+          JSON.stringify({ layers: { openapi: { apis: [api], oasdiff: { path: oasdiff ?? "oasdiff" } } } }),
+        );
+        const run = createIo(versions.dir);
+        await main(check("c.json", "--format", "json"), run.io);
+        const [layer] = JSON.parse(run.stdout()).layers;
+        expect(layer.status).toBe("ran");
+        expect(layer.findings.map(({ id }: { id: string }) => id)).toEqual(expected);
+      } finally {
+        versions.cleanup();
+      }
+    });
+  },
+);

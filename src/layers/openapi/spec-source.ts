@@ -19,6 +19,8 @@ export type ResolvedSpec =
       root: string | null;
       /** How the spec is named in the report. */
       displayPath: string;
+      /** The `openapi` version the document declares (`3.0.1`). */
+      version?: string;
     }
   | { status: "absent"; displayPath: string };
 
@@ -41,7 +43,9 @@ export async function resolveSpec(options: ResolveSpecOptions): Promise<Result<R
     return err(`cannot read ${resolved.value.displayPath} (${(error as NodeJS.ErrnoException).code})`);
   }
   const checked = checkSpecDocument(text);
-  return checked.ok ? resolved : err(`${resolved.value.displayPath} ${checked.error}`);
+  return checked.ok
+    ? ok({ ...resolved.value, version: checked.value })
+    : err(`${resolved.value.displayPath} ${checked.error}`);
 }
 
 function resolveSource(options: ResolveSpecOptions): Promise<Result<ResolvedSpec>> {

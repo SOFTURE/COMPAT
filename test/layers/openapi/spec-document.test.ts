@@ -3,12 +3,12 @@ import { checkSpecDocument } from "../../../src/layers/openapi/spec-document.js"
 
 describe("checkSpecDocument", () => {
   it.each([
-    ["JSON", '{"info":{},"openapi":"3.0.1"}'],
-    ["JSON with a BOM", '\uFEFF{"openapi":"3.1.0"}'],
-    ["YAML", "# a comment\ninfo:\n  title: x\nopenapi: 3.0.3\n"],
-    ["YAML with quotes", "\"openapi\": '3.1.0' # latest\n"],
-  ])("accepts OpenAPI 3 as %s", (_, text) => {
-    expect(checkSpecDocument(text)).toEqual({ ok: true, value: undefined });
+    ["JSON", '{"info":{},"openapi":"3.0.1"}', "3.0.1"],
+    ["JSON with a BOM", '\uFEFF{"openapi":"3.1.0"}', "3.1.0"],
+    ["YAML", "# a comment\ninfo:\n  title: x\nopenapi: 3.0.3\n", "3.0.3"],
+    ["YAML with quotes", "\"openapi\": '3.1.0' # latest\n", "3.1.0"],
+  ])("accepts OpenAPI 3 as %s and returns its version", (_, text, version) => {
+    expect(checkSpecDocument(text)).toEqual({ ok: true, value: version });
   });
 
   it.each([

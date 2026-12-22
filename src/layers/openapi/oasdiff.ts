@@ -38,7 +38,8 @@ export async function locateOasdiff(options: {
   env: NodeJS.ProcessEnv;
   repoDir: string;
 }): Promise<Result<LocateResult>> {
-  const fromEnv = options.env[OASDIFF_ENV_VAR];
+  // An empty value (`${{ vars.X }}` that is not set) means no value.
+  const fromEnv = options.env[OASDIFF_ENV_VAR] || undefined;
   const configured = options.configuredPath ?? fromEnv;
   const source: OasdiffSource =
     options.configuredPath !== undefined ? "config" : fromEnv !== undefined ? "env" : "path";
@@ -89,12 +90,18 @@ export async function runOasdiffChangelog(options: {
   baseFile: string;
   revisionFile: string;
   args?: string[];
+  /**
+   * The documents declare different 3.x versions, which write the same contract differently (`nullable: true` in
+   * 3.0, `type: [string, "null"]` in 3.1); oasdiff then has to bring both to one version first.
+   */
+  isCrossVersion?: boolean;
   env: NodeJS.ProcessEnv;
 }): Promise<Result<OasdiffChange[]>> {
   // User args first, so the fixed output format always wins.
   const args = [
     "changelog",
     ...(options.args ?? []),
+    ...(options.isCrossVersion ? ["--auto-upgrade"] : []),
     "--format",
     "json",
     "--",

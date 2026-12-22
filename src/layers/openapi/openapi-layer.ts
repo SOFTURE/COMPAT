@@ -223,6 +223,7 @@ async function checkApi(options: CheckApiOptions): Promise<Result<ApiOutcome>> {
     baseFile: base.file,
     revisionFile: revision.file,
     args: context.config.oasdiff?.args,
+    isCrossVersion: getMinorVersion(base.version) !== getMinorVersion(revision.version),
     env: context.env,
   });
   if (!changes.ok) return changes;
@@ -235,6 +236,11 @@ async function checkApi(options: CheckApiOptions): Promise<Result<ApiOutcome>> {
     revisionSpec: revision,
   });
   return applyAcceptToOutcome(api, classified);
+}
+
+/** `3.0` of `3.0.1`. */
+function getMinorVersion(version: string | undefined): string | undefined {
+  return version?.split(".").slice(0, 2).join(".");
 }
 
 function applyAcceptToOutcome(
