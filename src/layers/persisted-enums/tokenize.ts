@@ -279,7 +279,17 @@ export function tokenize(
   function isRegexInHole(start: number): boolean {
     let before = index - 1;
     while (before >= start && /\s/.test(text[before] as string)) before--;
-    return before < start || REGEX_AFTER_PUNCTUATION.has(text[before] as string);
+    if (before < start) return true;
+    return REGEX_AFTER_PUNCTUATION.has(text[before] as string) && !endsOperand(before);
+  }
+
+  /** Whether the sign at `at` ends an operand, so a `/` behind it divides: `total! / 20`, `index++ / 2`. */
+  function endsOperand(at: number): boolean {
+    if (/[+-]/.test(text[at] ?? "")) return text[at - 1] === text[at];
+    // `return !/a/.test(text)`
+    if (text[at] !== "!") return false;
+    const [word] = /[\w$]*$/.exec(text.slice(Math.max(0, at - 20), at)) as RegExpExecArray;
+    return word === "" ? [")", "]"].includes(text[at - 1] ?? "") : !REGEX_AFTER_KEYWORDS.has(word);
   }
 
   /** Whether the quote at `index` follows a word or a `}` directly, as in `Don't` and `{name}'s` of JSX text. */
@@ -291,6 +301,8 @@ export function tokenize(
 
   function isRegexStart(previous: Token | undefined): boolean {
     if (previous === undefined) return true;
+    if (["!", "+", "-"].includes(previous.text) && endsOperand(text.lastIndexOf(previous.text, index)))
+      return false;
     if (previous.kind === "punctuation") return REGEX_AFTER_PUNCTUATION.has(previous.text);
     return previous.kind === "identifier" && REGEX_AFTER_KEYWORDS.has(previous.text);
   }
