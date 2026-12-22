@@ -1,3 +1,4 @@
+import { type DynamicSql, findDynamicSql, skipQuoted } from "../../sql/dynamic-sql.js";
 import {
   IDENTIFIER_PATTERN,
   NAME_PATTERN,
@@ -111,26 +112,6 @@ const IF_NOT_EXISTS = /^IF\s+NOT\s+EXISTS\s*\(/i;
 const LOOP_OPENER = /^(?:WHILE|FOR|FOREACH|LOOP)\b/i;
 const WRITE_WORD = /\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE)\b/i;
 const NOT_A_WRITE = /^(?:GRANT|REVOKE|CREATE|ALTER|DROP|COMMENT|EXPLAIN)\b/i;
-/** T-SQL `EXEC (...)`: dynamic SQL given as an expression in parentheses. */
-const TSQL_EXEC_EXPRESSION = /^EXEC(?:UTE)?\s*\(/i;
-/** T-SQL `EXEC sp_executesql`, optionally schema-qualified, with an optional `@stmt =` name. */
-const TSQL_SP_EXECUTESQL =
-  /^EXEC(?:UTE)?\s+(?:(?:\[?\w+\]?)?\.){0,2}\[?sp_executesql\]?(?![\w$#@])\s*(?:@stmt\s*=\s*)?/i;
-/** PL/pgSQL `EXECUTE <expression>` inside a `DO` body. */
-const PLPGSQL_EXECUTE = /^EXECUTE\b\s*/i;
-/** What may follow the literal of a PL/pgSQL `EXECUTE` without changing the executed text. */
-const PLPGSQL_EXECUTE_TAIL = /^(?:$|(?:USING|INTO)\b)/i;
-const DOLLAR_QUOTE = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/;
-
-/** A string literal: its unescaped text, the offset of its first character of text, and the index after it. */
-type Literal = { text: string; offset: number; end: number };
-
-/**
- * Dynamic SQL found at the start of a statement: a body given as one literal, or an expression the
- * reader cannot evaluate (a variable, a concatenation, a `format(...)` call).
- */
-type DynamicSql = { kind: "literal"; literal: Literal } | { kind: "expression"; firstLiteral: string | null };
-
 /** An open `IF`/`BEGIN` block; `guard` is the normalised `IF NOT EXISTS (...)` condition of a guarding block. */
 type Block = { guard: string | null };
 
@@ -198,35 +179,6 @@ function getRest(piece: Piece, prefixLength: number): Piece {
     sql: rest.trim(),
     line: piece.line + countNewlines(piece.sql.slice(0, prefixLength + leading)),
   };
-}
-
-/**
- * When a string or quoted identifier starts at `index`, the index just after it; otherwise -1.
- * Postgres `E'...'` strings use backslash escapes.
- */
-function skipQuoted(text: string, index: number, dialect: SqlDialect): number {
-  const char = text[index];
-  if (char !== "'" && char !== '"' && !(char === "[" && dialect === "sqlserver")) return -1;
-  const close = char === "[" ? "]" : char;
-  const hasBackslashEscapes =
-    char === "'" &&
-    dialect === "postgres" &&
-    /[Ee]/.test(text[index - 1] ?? "") &&
-    !/[\w$]/.test(text[index - 2] ?? "");
-  let end = index + 1;
-  while (end < text.length) {
-    if (hasBackslashEscapes && text[end] === "\\") {
-      end += 2;
-      continue;
-    }
-    if (text[end] === close) {
-      if (text[end + 1] !== close) return end + 1;
-      end += 2;
-      continue;
-    }
-    end += 1;
-  }
-  return text.length;
 }
 
 /** Index of the `)` closing the `(` at `open`, scanning only from `open` (linear for long `VALUES` lists); -1 when unclosed. */
@@ -486,69 +438,6 @@ function readMerge(piece: Piece, match: RegExpExecArray, dialect: SqlDialect): S
   };
 }
 
-/**
- * Reads the string literal starting at `start` (after whitespace): `'...'`, T-SQL `N'...'` or a
- * Postgres dollar quote. `null` for anything else, including Postgres `E'...'`, whose backslash
- * escapes could change the text and its lines.
- */
-function readLiteral(sql: string, start: number, dialect: SqlDialect): Literal | null {
-  let index = start;
-  while (/\s/.test(sql[index] ?? "")) index += 1;
-  if (dialect === "sqlserver" && /[Nn]/.test(sql[index] ?? "") && sql[index + 1] === "'") index += 1;
-  if (sql[index] === "'") {
-    const end = skipQuoted(sql, index, dialect);
-    if (end > sql.length || sql[end - 1] !== "'" || end - index < 2) return null;
-    return { text: sql.slice(index + 1, end - 1).replaceAll("''", "'"), offset: index + 1, end };
-  }
-  const tag = dialect === "postgres" ? DOLLAR_QUOTE.exec(sql.slice(index))?.[0] : undefined;
-  if (tag === undefined) return null;
-  const close = sql.indexOf(tag, index + tag.length);
-  if (close === -1) return null;
-  return { text: sql.slice(index + tag.length, close), offset: index + tag.length, end: close + tag.length };
-}
-
-/** The text of the first string literal in `text`, or `null`. */
-function findFirstLiteral(text: string, dialect: SqlDialect): string | null {
-  const quote = text.indexOf("'");
-  if (quote === -1) return null;
-  return text.slice(quote + 1, skipQuoted(text, quote, dialect) - 1);
-}
-
-/** Reads `expression` (the text after the dynamic-SQL keyword) as one literal followed by `isTail`, or as an expression. */
-function readDynamicBody(
-  sql: string,
-  start: number,
-  dialect: SqlDialect,
-  isTail: (rest: string) => boolean,
-): DynamicSql {
-  const literal = readLiteral(sql, start, dialect);
-  if (literal && isTail(sql.slice(literal.end).trim())) return { kind: "literal", literal };
-  return { kind: "expression", firstLiteral: findFirstLiteral(sql.slice(start), dialect) };
-}
-
-/**
- * Dynamic SQL at the start of `piece`: T-SQL `EXEC (...)` and `EXEC sp_executesql`, and PL/pgSQL
- * `EXECUTE` inside a `DO` body (a top-level Postgres `EXECUTE` runs a prepared statement). `null`
- * for anything else, including a T-SQL procedure call.
- */
-function findDynamicSql(sql: string, dialect: SqlDialect, depth: number): DynamicSql | null {
-  if (dialect === "sqlserver") {
-    const expression = TSQL_EXEC_EXPRESSION.exec(sql);
-    if (expression) {
-      const open = expression[0].length - 1;
-      const close = findClosingParen(sql, open, dialect);
-      const inner = close === -1 ? sql.length : close;
-      return readDynamicBody(sql.slice(0, inner), open + 1, dialect, (rest) => rest === "");
-    }
-    const procedure = TSQL_SP_EXECUTESQL.exec(sql);
-    if (!procedure) return null;
-    return readDynamicBody(sql, procedure[0].length, dialect, (rest) => rest === "" || rest.startsWith(","));
-  }
-  const execute = depth > 0 ? PLPGSQL_EXECUTE.exec(sql) : null;
-  if (!execute) return null;
-  return readDynamicBody(sql, execute[0].length, dialect, (rest) => PLPGSQL_EXECUTE_TAIL.test(rest));
-}
-
 /** Reads one statement without block keywords; `null` when it writes no rows the layer tracks. */
 function readWrite(piece: Piece, guard: string | null, dialect: SqlDialect): SeedStatement | null {
   const { sql, line } = piece;
@@ -646,7 +535,7 @@ function readPiece(reader: Reader, piece: Piece, inlineGuard: string | null = nu
     }
   }
   const guard = inlineGuard ?? getGuard(reader);
-  const dynamic = findDynamicSql(sql, dialect, reader.depth);
+  const dynamic = findDynamicSql(sql, dialect, reader.depth > 0);
   if (dynamic) {
     readDynamicSql(reader, piece, dynamic, guard);
     return;

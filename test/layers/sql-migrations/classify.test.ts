@@ -128,6 +128,49 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it.each<[string, SqlDialect, string[]]>([
+    ["EXEC sp_executesql N'DROP TABLE [Orders]'", "sqlserver", ["drop-table breaking 0002: Orders"]],
+    [
+      "EXEC sys.sp_executesql @stmt = N'ALTER TABLE T DROP COLUMN a', N'@x int', @x = 1",
+      "sqlserver",
+      ["drop-column breaking 0002: T.a"],
+    ],
+    [
+      "EXEC(N'DROP TABLE [' + @schema + N'].[Orders]')",
+      "sqlserver",
+      ["drop-table breaking 0002: dynamic_part.Orders"],
+    ],
+    ["EXEC(@sql)", "sqlserver", ["unreadable-sql needs-action 0002: dynamic SQL"]],
+    ["EXEC sp_executesql @sql", "sqlserver", ["unreadable-sql needs-action 0002: dynamic SQL"]],
+    ["EXEC(N'ALTER TABLE T ' + @action)", "sqlserver", ["unreadable-sql needs-action 0002: dynamic SQL"]],
+    ["IF @v IS NOT NULL EXEC(N'ALTER TABLE [T] DROP CONSTRAINT [' + @v + '];')", "sqlserver", []],
+    ["EXEC dbo.RefreshCache @full = 1", "sqlserver", []],
+    [
+      "DO $$ BEGIN EXECUTE format('ALTER TABLE %I DROP COLUMN name', t); END $$",
+      "postgres",
+      ["drop-column breaking 0002: dynamic_part.name"],
+    ],
+    [
+      "DO $$ BEGIN FOR r IN SELECT 1 LOOP EXECUTE 'DROP TABLE ' || r.name; END LOOP; END $$",
+      "postgres",
+      ["drop-table breaking 0002: dynamic_part"],
+    ],
+    [
+      "DO $$ BEGIN IF a THEN IF b THEN IF c THEN EXECUTE 'DROP TABLE x'; END IF; END IF; END IF; END $$",
+      "postgres",
+      ["drop-table breaking 0002: x"],
+    ],
+    ["DO $$ BEGIN EXECUTE stmt; END $$", "postgres", ["unreadable-sql needs-action 0002: dynamic SQL"]],
+    [
+      "DO $$ BEGIN EXECUTE format('CREATE INDEX %I ON t (a)', n); END $$",
+      "postgres",
+      ["create-index safe 0002: t"],
+    ],
+    ["EXECUTE prepared_statement", "postgres", []],
+  ])("reads dynamic SQL: %s", (sql, dialect, expected) => {
+    expect(summary(classify([migration("0002", sql, dialect)], { dialect }))).toEqual(expected);
+  });
+
   it("describes safe follow-ups on a new table without the original rule's risk text", () => {
     const items = classify([
       migration(

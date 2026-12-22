@@ -83,6 +83,7 @@ describe("matchStatement rules", () => {
     ["postgres", 'ALTER TABLE "Pets" RENAME TO "Animals"', ["rename-table breaking Pets"]],
     ["sqlserver", "EXEC sp_rename N'[Pets]', N'Animals', N'OBJECT'", ["rename-table breaking Pets"]],
     ["sqlserver", "EXEC sp_rename N'[Pets]', N'Animals'", ["rename-table breaking Pets"]],
+    ["sqlserver", "EXEC(@sql)", ["unreadable-sql needs-action dynamic SQL"]],
     ["sqlserver", "EXEC sp_rename N'[PK_Pets]', N'PK_Animals'", []],
     ["sqlserver", "EXEC sp_rename N'[Pets].[MyIndex]', N'Other', N'INDEX'", []],
     ["postgres", 'ALTER TABLE "Pets" RENAME COLUMN "Url" TO "Address"', ["rename-column breaking Pets.Url"]],
@@ -258,12 +259,14 @@ describe("matchStatement wrappers", () => {
     ]);
   });
 
-  it("leaves concatenated dynamic SQL alone", () => {
+  it("reads concatenated dynamic SQL as far as its literals show it", () => {
     const sql = "IF @var0 IS NOT NULL EXEC(N'ALTER TABLE [Pets] DROP CONSTRAINT [' + @var0 + '];')";
     expect(matchStatement(sql, "sqlserver", NO_CONTEXT)).toEqual([
       { kind: "nested", sql: "EXEC(N'ALTER TABLE [Pets] DROP CONSTRAINT [' + @var0 + '];')", offset: 21 },
     ]);
-    expect(match("EXEC(N'ALTER TABLE [Pets] DROP CONSTRAINT [' + @var0 + '];')", "sqlserver")).toEqual([]);
+    expect(match("EXEC(N'ALTER TABLE [Pets] DROP CONSTRAINT [' + @var0 + '];')", "sqlserver")).toEqual([
+      "nested ALTER TABLE [Pets] DROP CONSTRAINT [dynamic_part];",
+    ]);
   });
 
   it("unwraps a T-SQL IF with a BEGIN block", () => {

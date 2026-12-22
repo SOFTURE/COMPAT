@@ -17,8 +17,8 @@ import {
 
 export const SQL_MIGRATIONS_LAYER = "sql-migrations";
 
-/** Nested SQL (a `DO` body, an `EXEC` literal) is unwrapped at most this deep. */
-const MAX_NESTING = 3;
+/** Nested SQL (a `DO` body, an `IF`, an `EXEC` literal) is unwrapped at most this deep. */
+const MAX_NESTING = 20;
 
 export type Migration = {
   /** Migration id: the EF migration id, or the path relative to the folder source. */
@@ -94,7 +94,10 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     walk.order += 1;
     const defined = getDefinedObject(statement.sql, dialect);
     if (defined !== null) walk.definedAt.set(defined, walk.order);
-    for (const match of matchStatement(statement.sql, dialect, { identityInsertTables })) {
+    for (const match of matchStatement(statement.sql, dialect, {
+      identityInsertTables,
+      isNested: depth > 0,
+    })) {
       if (match.kind === "identity-insert") {
         if (match.isEnabled) identityInsertTables.add(match.table.key);
         else identityInsertTables.delete(match.table.key);
@@ -199,6 +202,7 @@ const NEW_TABLE_ACTIONS: Record<Exclude<RuleId, AdditiveRuleId>, string> = {
   "merge-data": "merges rows into",
   "insert-explicit-id": "inserts rows with explicit ids into",
   "object-redefined": "drops and creates again",
+  "unreadable-sql": "runs dynamic SQL on",
 };
 
 type MergedInsert = {
