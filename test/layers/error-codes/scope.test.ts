@@ -251,6 +251,11 @@ describe("scopeErrorCodes operation paths", () => {
     expect(scope("* /api/shop/**", "/shop/cart/{}")?.class).toBe("needs-action");
   });
 
+  it("matches a client path with a query string glued to its end", () => {
+    expect(scope("POST /api/carts", "/api/carts{}")?.class).toBe("needs-action");
+    expect(scope("POST /api/carts/{cartId}", "/api/carts/{}{}")?.class).toBe("needs-action");
+  });
+
   it("does not drop a path parameter of the glob to match another resource", () => {
     expect(scope("POST /api/carts/{cartId}/items", "/wishlist/items")?.class).toBe("safe");
     expect(scope("POST /api/carts/{cartId}/items", "/carts/{}/items")?.class).toBe("needs-action");

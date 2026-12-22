@@ -444,6 +444,29 @@ const endpoints = makeApi([
     expect(refine("POST /api/pets/{petId}:archive")).toBe("safe");
   });
 
+  it.each([
+    ["a template hole", "fetch(`/api/pets${toQuery(params)}`, { method: 'GET' })", "GET /api/pets"],
+    ["a concatenation", 'fetch("/api/pets" + query, { method: "GET" })', "GET /api/pets"],
+    [
+      "a hole after a parameter",
+      "fetch(`/api/pets/${petId}${query}`, { method: 'GET' })",
+      "GET /api/pets/{petId}",
+    ],
+    [
+      "a hole after a mixed-case segment and no method",
+      "fetchJson<Pet[]>(`/pet/findByStatus${QS.query(QS.explode({ status }))}`, { ...options })",
+      "GET /pet/findByStatus",
+    ],
+  ])("counts an operation as called when the client appends its query string by %s", (_, call, subject) => {
+    const model = readTypescriptClient(`export const listPets = (params: Params) => ${call};`);
+    const refine = (called: string) =>
+      refineFindings([finding({ id: "response-property-removed", subject: called })], [usage({ model })])
+        .revisions[0]?.finding.class;
+    expect(refine(subject)).toBe("breaking");
+    expect(refine("GET /api/owners")).toBe("safe");
+    expect(refine(`${subject}/photos`)).toBe("safe");
+  });
+
   it("uses sources to tell called functions from generated ones", () => {
     const subject = "POST /api/pets/{petId}/medications";
     const removed = finding({ id: "api-path-removed-without-deprecation", subject });
@@ -513,6 +536,9 @@ describe("isSamePath", () => {
     ["/api/pets", "/api/pets/{}", false],
     ["/{}", "/api/pets/{}", false],
     ["/apipets", "/api/pets", false],
+    ["/pets{}", "/api/pets", true],
+    ["/api/pets{}", "/api/pets/{}", false],
+    ["/api/pets/{}", "/api/pets", false],
   ])("%s against %s is %s", (client, spec, expected) => {
     expect(isSamePath(client, spec)).toBe(expected);
   });
@@ -522,6 +548,7 @@ describe("normalizePath", () => {
   it.each([
     ["/api/Pets/{PetId}/x/", "/api/pets/{}/x"],
     ["/api/pets/:petId/x?a=1", "/api/pets/{}/x"],
+    ["/api/Pets(${petId})", "/api/pets({})"],
     ["/api/pets/{petId}:archive", "/api/pets/{}:archive"],
     ["/api/pets:batchGet", "/api/pets:batchget"],
   ])("reads %s as %s", (path, expected) => {

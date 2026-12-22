@@ -1,6 +1,6 @@
 import { globToRegExp, matchesGlob } from "../../git/glob.js";
 import type { Finding, LayerResult } from "../../model/finding.js";
-import { isSamePath, parseOperation } from "../client-usage/paths.js";
+import { getPossiblePaths, isSamePath, parseOperation } from "../client-usage/paths.js";
 import { formatRefs } from "../client-usage/refine.js";
 import type { ClientRefCalls } from "../layer.js";
 import { OPENAPI_LAYER } from "../openapi/classify.js";
@@ -64,7 +64,7 @@ function matchesPath(callPath: string, glob: string): boolean {
 function matchesOperation(call: Operation, glob: string): boolean {
   const [method, path] = glob.split(" ") as [string, string];
   const isMethod = method === "*" || call.method === "*" || call.method === method.toLowerCase();
-  return isMethod && matchesPath(call.path, path);
+  return isMethod && getPossiblePaths(call.path).some((callPath) => matchesPath(callPath, path));
 }
 
 /**

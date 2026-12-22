@@ -549,8 +549,9 @@ report carries `reclassified: { from, by, reason }` and evidence with `side: "cl
 The TypeScript reader understands NSwag, swaggie, orval, axios or fetch style clients (a path literal plus
 `method: "POST"`, `.post(...)` or `request("post", ...)`) and openapi-typescript `paths`. Template holes, nested
 template literals included (`` `/api/pets/${encodeURIComponent(`${petId}`)}` ``), read as path parameters, and so do
-colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). It fails
-closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent or
+colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole glued to the end of a path
+(`` `/api/pets${query}` ``, `"/api/pets" + query`) may be a query string, so such a call counts for `/api/pets` too.
+It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent or
 yields no operation, a URL string (`const url = ...`, `url: ...`) the reader could not turn into an operation, or
 `sources` that match no file fail the layer and refine nothing. A path whose HTTP method cannot be read counts as
 called with every method.
