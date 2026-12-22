@@ -15,6 +15,7 @@ import {
   readCalleeName,
   skipGenericBackwards,
 } from "./declarations.js";
+import { findNamedObject, findObjectUses, type ObjectName } from "./object-uses.js";
 import {
   ANY_PREFIX,
   CONSTANT_HOLE,
@@ -104,6 +105,12 @@ export type ClientModel = {
    * a function without naming it.
    */
   referencedFunctions: Set<string>;
+  /**
+   * By client function, the objects that hold it under its own name (`petApi = { createPet }`, `return { createPet }`),
+   * each as the names that lead to it. The client's own code writes the name of the function too, unless it hands the
+   * object on (see `findObjectUses`).
+   */
+  namedObjects: Map<string, ObjectName[][]>;
   /** Objects with client functions that other code of the generated client names, and the keys on the way to them. */
   referencedObjects: Set<string>;
   /**
@@ -1130,11 +1137,32 @@ function isModuleListName(s: Scan, index: number): boolean {
  * hook or a wrapper, passed on, or exported under another name. Such a function is reachable from the
  * client's own code although that code never names it.
  */
-function findReferencedFunctions(s: Scan, { operations, declared, functions }: OperationRead): Set<string> {
+function findReferencedFunctions(
+  s: Scan,
+  text: string,
+  { operations, declared, functions }: OperationRead,
+): Pick<ClientModel, "referencedFunctions" | "namedObjects"> {
   const names = new Set(
     operations.flatMap(({ functionName, isPathOnly }) => (isPathOnly ? [] : (functionName ?? []))),
   );
   const referenced = new Set<string>();
+  const namedObjects = new Map<string, Map<number, ObjectName[]>>();
+  /** By the `{` of an object, the names that lead to it; `undefined` when the client hands it on. */
+  const objects = new Map<number, ObjectName[] | undefined>();
+  const readScannedFile = () => {
+    const { words: unread, holes } = readUnreadWords(text);
+    return { path: "", scans: [s, ...holes], unread };
+  };
+  let file: ReturnType<typeof readScannedFile> | undefined;
+  const readObject = ({ open, path }: { open: number; path: string[] }) => {
+    if (!objects.has(open)) {
+      file ??= readScannedFile();
+      const [name, ...rest] = path as [string, ...string[]];
+      const { names: found, isHandedOn } = findObjectUses([file], [{ name, path: rest }], { isClient: true });
+      objects.set(open, isHandedOn ? undefined : found.filter((item) => item.file === undefined));
+    }
+    return objects.get(open);
+  };
   const own = new Map<string, Declaration[]>();
   for (const item of functions.values()) own.set(item.name, [...(own.get(item.name) ?? []), item]);
   s.tokens.forEach((token, index) => {
@@ -1143,9 +1171,16 @@ function findReferencedFunctions(s: Scan, { operations, declared, functions }: O
     }
     if (token.kind !== "identifier" || !names.has(token.text) || declared.has(index)) return;
     if (own.get(token.text)?.some(({ paramsOpen, end }) => index > paramsOpen && index <= end)) return;
-    if (!isDeclarationName(s, index) && !isModuleListName(s, index)) referenced.add(token.text);
+    if (isDeclarationName(s, index) || isModuleListName(s, index)) return;
+    const object = findNamedObject(s, index);
+    const found = object && readObject(object);
+    if (object === undefined || found === undefined) referenced.add(token.text);
+    else namedObjects.set(token.text, (namedObjects.get(token.text) ?? new Map()).set(object.open, found));
   });
-  return referenced;
+  return {
+    referencedFunctions: referenced,
+    namedObjects: new Map([...namedObjects].map(([name, found]) => [name, [...found.values()]])),
+  };
 }
 
 /** The names of `ObjectMember.containers` that the generated client uses besides declaring them. */
@@ -1606,11 +1641,12 @@ export function readTypescriptClient(text: string): ClientModel {
       literalTypes: new Set(),
       typeValues: new Map(),
       referencedFunctions: new Set(),
+      namedObjects: new Map(),
       referencedObjects: new Set(),
       wrappers: new Map(),
     };
   }
-  const referencedFunctions = findReferencedFunctions(s, read);
+  const { referencedFunctions, namedObjects } = findReferencedFunctions(s, text, read);
   const literalTypes = readLiteralTypes(s);
   return {
     operations: read.operations,
@@ -1623,6 +1659,7 @@ export function readTypescriptClient(text: string): ClientModel {
       typeParameters: readTypeParameters(s),
     }),
     referencedFunctions,
+    namedObjects,
     referencedObjects: findReferencedObjects(s, read.operations),
     wrappers: findWrappers(s, referencedFunctions),
   };

@@ -43,7 +43,11 @@ export function createBodyEnums(documents: Both<SchemaDocument>): BodyEnums {
         .replace(MEDIA_TYPE, "")
         .replace(`the ${quoted} response property`, "the response body")
         // A text in another language (`--lang`).
-        .replace(quoted, "`body`");
+        .replace(quoted, "`body`")
+        // oasdiff writes a number with decimals; a string of the specs stays as it is.
+        .replace(/`(-?\d+)\.00`/, (value, whole) =>
+          written.includes(value.replaceAll("`", '"')) ? value : `\`${whole}\``,
+        );
       return { ...change, id: BODY_VALUE_ADDED, text };
     },
   };

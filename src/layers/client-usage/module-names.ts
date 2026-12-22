@@ -187,6 +187,11 @@ export type NameResolver = {
   leadsTo(path: string, name: string, target: string): "read" | "unread" | "elsewhere" | undefined;
   /** Whether the file imports the name from the file at `target`, directly or through files that pass it on. */
   isImportOf(path: string, name: string, target: string): boolean;
+  /**
+   * The names under which the file imports the default export of the file at `target` or passes it on. An import that
+   * leads to no file that was read counts when it ends with the name of the target.
+   */
+  listDefaultNames(path: string, target: string): { name: string; isPassedOn: boolean }[];
   /** Whether the file imports the name from an installed package. */
   isInstalled(path: string, name: string): boolean;
   /** Whether the token at `index` stands in an `import` or `export` list. */
@@ -200,6 +205,10 @@ function getPackageName(specifier: string): string {
     .slice(0, specifier.startsWith("@") ? 2 : 1)
     .join("/");
 }
+
+/** The last name of a module: `client` of `@/api/client`, `./client.ts` and `./client/index`. */
+const getModuleName = (path: string) =>
+  posix.basename(path.replace(SCRIPT_EXTENSION, "").replace(/\/index$/, ""));
 
 type ModuleFinder = {
   /** Whether a specifier names a package installed from a registry. */
@@ -375,6 +384,21 @@ export function createNameResolver({ files, client, packages }: ModuleOptions): 
     isImportOf: (path, name, target) => {
       const origin = modules.get(path)?.imports.get(name);
       return origin !== undefined && reach(path, origin.specifier, target, new Set()) === "read";
+    },
+    listDefaultNames: (path, target) => {
+      const { imports, exports } = modules.get(path) ?? {};
+      const mayLead = (specifier: string) => {
+        const lead = reach(path, specifier, target, new Set());
+        return lead === "read" || (lead === "unread" && getModuleName(specifier) === getModuleName(target));
+      };
+      return [
+        ...[...(imports ?? [])].map(([name, origin]) => ({ name, origin, isPassedOn: false })),
+        ...[...(exports ?? [])].map(([name, origin]) => ({ name, origin, isPassedOn: true })),
+      ].flatMap(({ name, origin, isPassedOn }) =>
+        origin.name === "default" && origin.specifier !== undefined && mayLead(origin.specifier)
+          ? [{ name, isPassedOn }]
+          : [],
+      );
     },
     isInstalled: (path, name) => {
       const origin = modules.get(path)?.imports.get(name);

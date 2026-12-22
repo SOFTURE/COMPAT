@@ -559,6 +559,11 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   (`useMutation({ mutationFn() { ... } })`), a callback and a named function expression belong to the function around
   them. A default export, a function without such a name and a member of an object that the sources use whole
   (`useQuery(petQueries.list)`, no other request of the object read by its name) count as called.
+  An object that only collects functions under their own names (`petApi = { listPets, createPet }`, the same behind `export
+  default` or as the result of a function) calls none of them. Where the sources or the client do more with it than read a member by its
+  name (`run(petApi)`, `{ ...petApi }`, `petApi[name]`), all of them count as called.
+  That does not go for functions written in the object (`{ listPets: () => ... }`): once the sources read one of them by its name, the
+  others count as called only by theirs, also where the sources hand the object on (`Object.values(petApi)`).
   Where some source reads a member that may be a client function by a key (`api[name]()`, or `api[name]` and a module or
   an object of the client handed on whole), a string with the name of a client function (`useApi("listPets")`) counts as
   its name, in every source. In a file that is no script (`.vue`, `.html`), so does a name in an attribute that holds
@@ -654,7 +659,9 @@ slash that code looks for or cleans up (`path.startsWith("/")`, `url.replace(/\/
 one of several (`method = id ? "PUT" : "POST"`, another request in the same function), counts as called with every
 method. A function that only returns a path (`getListPetsUrl` of an orval fetch client) gives it to the functions that
 request it, and counts with every method where `sources` name it; the path in a cache key (`getListPetsQueryKey`) is no
-request.
+request. A default `queryFn` that puts its URL together from the `queryKey` is not followed: the key counts only where a
+string of it is the whole path (`["/api/pets"]`), so `["/api/pets", id]` does not count for `/api/pets/{petId}`; let such
+hooks call the client instead.
 
 For a client with `deployedWith: "revision"`, the layer also takes the rollback view. After a rollback the base
 server serves every tab opened since the deploy, so the revision build of the client (its generated client and
