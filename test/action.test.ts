@@ -112,6 +112,12 @@ describe("the action's report comment", () => {
     ]);
   });
 
+  it("closes a code block that the cut of a long report left open", () => {
+    const report = `# Backward compatibility\n\n  \`\`\`text\n  short\n  \`\`\`\n\n  \`\`\`\`text\n${"  a line of output\n  ```\n".repeat(4000)}  \`\`\`\`\n`;
+    const [{ body }] = comment(report) as [Write];
+    expect(body).toContain("\n  ````\n\n\n_The report is longer than a comment allows");
+  });
+
   it("closes a folded section that the cut of a long report left open, before the note about the cut", () => {
     const finding = "- **openapi / api** `endpoint-added` GET /api/things: a new endpoint";
     const report = [

@@ -248,7 +248,13 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on spec shapes oa
       expect(breaking).toEqual(expected.map((id) => `${id} breaking`));
     });
 
-    it("keeps a property removed from closed classes breaking in YAML", async () => {
+    it.each([
+      [
+        "block",
+        "\n          type: object\n          additionalProperties: false\n          properties:\n            tag: { type: string }",
+      ],
+      ["flow", " { type: object, additionalProperties: false, properties: { tag: { type: string } } }"],
+    ])("keeps a property removed from closed classes breaking in %s style YAML", async (_, own) => {
       const yaml = (required: string) => `openapi: 3.0.3
 info: { title: t, version: "1" }
 paths:
@@ -271,10 +277,7 @@ components:
 ${required.includes("at") ? "        at: { type: string }\n" : ""}    Dog:
       allOf:
         - $ref: "#/components/schemas/Base"
-        - type: object
-          additionalProperties: false
-          properties:
-            tag: { type: string }
+        -${own}
 `;
       expect(await compare(yaml("id, at"), yaml("id"))).toEqual([
         "response-required-property-removed breaking",

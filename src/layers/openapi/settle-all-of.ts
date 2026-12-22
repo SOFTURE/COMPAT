@@ -4,8 +4,7 @@ import { isLoweredBreaking } from "./classify.js";
 import { type OasdiffChange, runOasdiffChangelog } from "./oasdiff.js";
 
 const BREAKING_LEVEL = 3;
-const YAML_CLOSED_OBJECT =
-  /^[ \t]*["']?additionalProperties["']?[ \t]*:[ \t]*(?:false|False|FALSE)[ \t]*(?:#.*)?$/gm;
+const YAML_CLOSED_OBJECT = /(?<![\w-])["']?additionalProperties["']?[ \t]*:[ \t]*false\b[ \t]*,?/gi;
 /** Merging drops a `nullable: true` that stands beside the `allOf`, so the merged specs say nothing about these. */
 const NULLABILITY_CHANGE = /-became-(?:not-)?nullable$/;
 /** Adding or removing an `allOf` wrapper moves the properties below it, which oasdiff reports as these errors. */

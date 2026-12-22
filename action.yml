@@ -171,6 +171,9 @@ runs:
             # Cut on a line boundary so a multi-byte character is never split.
             head -c "${LIMIT}" "${REPORT}" | sed '$d' > "${CUT}"
             cat "${CUT}"
+            # A cut inside the output of a command would turn the note below into code, so close its fence first.
+            FENCE=$(awk '/^  ```+text$/ && open == "" { sub(/text$/, ""); open = $0; next } $0 == open { open = "" } END { print open }' "${CUT}")
+            if [ -n "${FENCE}" ]; then printf '\n%s\n' "${FENCE}"; fi
             # A cut inside a folded section would fold the note below with it, so close the section first.
             if [ "$(grep -c '^<details>' "${CUT}")" -gt "$(grep -c '^</details>' "${CUT}")" ]; then
               printf '\n</details>\n'

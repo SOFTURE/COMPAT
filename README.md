@@ -294,18 +294,24 @@ check` needs no flags once they are set; a base or revision set in neither place
 Compares the OpenAPI spec of each API at both refs with `oasdiff changelog`. oasdiff levels map to classes: error →
 `breaking`, warning → `needs-action`, info → `safe`; the removal of a deprecated operation or parameter and a new
 security requirement are info for oasdiff but `needs-action` here, because a client that still calls it fails (with
-`client-usage` the finding turns `safe` when no live client does). When the refs declare different OpenAPI versions (3.0 and 3.1), both
-are brought to the newer one first (`--auto-upgrade`), so `nullable: true` and `type: [string, "null"]` compare as equal; a nullable
-`$ref` that the two versions wrap differently (`oneOf`) is still reported and may need an `accept` entry.
-A breaking change inside an `allOf` (an
-inherited DTO, a wrapped reference), which oasdiff lowers to a warning, stays `breaking` when it is still there for the
-operation with every `allOf` merged; a property that only moved to a base class is not. Types that a base type names only in
-`discriminator.mapping` (inheritance as .NET generators write it) are compared as if the base type listed them in a
-`oneOf`; a new such type in a response is `needs-action`. This works for JSON specs; for a YAML spec a note says that
-they were not compared. Parameters declared for a whole path count for each of its operations (`--flatten-params`). oasdiff does not compare `servers`, nor an
-operation that loses its own `security: []` under a global requirement. It also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are oasdiff check ids (for example
-`endpoint-added`, `request-property-became-not-nullable`); see the
-[oasdiff checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md).
+`client-usage` the finding turns `safe` when no live client does). When the refs declare different OpenAPI versions
+(3.0 and 3.1), both are brought to the newer one first (`--auto-upgrade`), so `nullable: true` and `type: [string,
+"null"]` compare as equal; a nullable `$ref` that the two versions wrap differently (`oneOf`) is still reported and
+may need an `accept` entry. A breaking change inside an `allOf` (an inherited DTO, a wrapped reference), which oasdiff
+lowers to a warning, stays `breaking` when it is still there for the operation with every `allOf` merged; a property
+that only moved to a base class is not. Types that a base type names only in `discriminator.mapping` (inheritance as
+.NET generators write it) are compared as if the base type listed them in a `oneOf`; a new such type in a response is
+`needs-action`. This works for JSON specs; for a YAML spec a note says that they were not compared. Parameters
+declared for a whole path count for each of its operations (`--flatten-params`).
+
+Not compared, because oasdiff does not: `servers`, `callbacks`, `style` and `explode`, a parameter described by
+`content`, the header name of an `apiKey` scheme, `additionalProperties` that becomes `false`, an operation that loses
+its own `security: []` under a global requirement, and the removal of an operation whose `x-sunset` date has passed or
+that is marked `x-stability-level: alpha`.
+
+oasdiff also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are
+oasdiff check ids (for example `endpoint-added`, `request-property-became-not-nullable`); see the [oasdiff
+checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md).
 
 ```json
 {
@@ -1372,7 +1378,7 @@ materialized tree of its side.
 | `test` | `{ side?, run, results: { kind, path }, timeoutSeconds? }`. `side` is `base` (default) or `revision`; `kind` is `junit` (JUnit XML) or `trx`; `path` is a glob or list of globs relative to the tree root; default timeout 3600 s |
 | `stop` | `{ side?, run, timeoutSeconds? }`, optional; `side` defaults to `revision`, timeout to 600 s. It always runs, also after a failed `start`, a test timeout or unreadable results; when the CLI is interrupted (SIGINT, SIGTERM) it, or a `stop` that already runs, gets up to 7 seconds before the CLI exits |
 | `collect` | `{ side?, run, timeoutSeconds? }`, optional: runs after a failed `start`, a failed test command or failing tests and **before** `stop`, so what only the running stack holds (container logs) survives the teardown; `side` defaults to the side `stop` runs at, timeout to 300 s. Its output is saved as a log; a failed `collect` is a note and does not fail the layer |
-| `retries` | 0 (default) to 5: the test command reruns while tests fail; a test that passes in any attempt passes, with a note |
+| `retries` | 0 (default) to 5: the test command reruns while tests fail; a test that passes in any attempt passes, with a note. Use it instead of a retry option of the test runner: a runner that writes both attempts under one name reports a failure |
 | `baseline` | `true` runs a whole cycle with every command at the test side first (base tests against the base stack); tests failing there are not reported. Needs `start`: a stack started outside the tool is the same one in both cycles |
 | `accept[]` | `{ test, reason }`; `test` is the full test name, `*` matches any run of characters |
 
