@@ -21,6 +21,11 @@ const WORD_EDGE = "[A-Za-z0-9_$]";
 const BINDS_AFTER = new Set(["+", "-", "*", "/", "%", "<", ">", ".", "?.", "[", "(", "in", "instanceof"]);
 const BINDS_BEFORE = new Set(["+", "-", "*", "/", "%", "<", ">", "!", "~", "in", "instanceof", "typeof"]);
 
+/** Words after which `[` opens an array literal or a pattern, not an index access. */
+const BEFORE_ARRAY = new Set([
+  ..."return typeof case do else in of new delete void throw yield await const let var default".split(" "),
+]);
+
 /** Matches any of the words as a whole identifier, `$` included. */
 function createWordPattern(words: string[], flags: string): RegExp {
   const alternatives = words.map(escapeRegExp).join("|");
@@ -62,7 +67,7 @@ function isCast(token: Token | undefined): boolean {
  * `case Enum.X`, `Record<Enum, ...>`, `[key in Enum]` or an index access `[x.property]`. A cast
  * (`x.property as Kind`, `x.property!`), parentheses, a call around the chain (`String(x.property)`) and a
  * call without arguments on it (`x.property.toLowerCase()`) leave the operand what it is. With the enum's
- * `values` known, an equality whose other operand is a string literal naming no member, and a `switch` over
+ * `values` known, an equality whose other operand is a string or number literal naming no member, and a `switch` over
  * the property whose `case` labels are all such literals, are no branches; identifiers, template literals
  * with holes and anything else the scanner cannot read still count.
  *
@@ -83,10 +88,10 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
   const values = target.values && new Set(target.values.map((value) => value.toLowerCase()));
   const binds = (token: Token | undefined, binding: Set<string>) =>
     token !== undefined && token.kind !== "string" && binding.has(token.text);
-  /** A string literal, holes excluded, that names no member of the enum. */
+  /** A string literal, holes excluded, or a number that names no member of the enum. */
   const isForeign = (token: Token | undefined) =>
     values !== undefined &&
-    token?.kind === "string" &&
+    (token?.kind === "string" || token?.kind === "number") &&
     token.isInterpolated !== true &&
     !values.has(token.text.toLowerCase());
   /** The right operand of an equality starting at `start` is a foreign string literal and nothing more. */
@@ -164,6 +169,12 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
     return close === next + 1 ? chain.slice(0, -1) : chainInside(next, close);
   };
 
+  /** Whether a `[` after the token reads an element of it; elsewhere it opens an array (`useEffect(f, [x.type])`). */
+  const isIndexed = (token: Token | undefined) =>
+    token?.kind === "identifier"
+      ? !BEFORE_ARRAY.has(token.text)
+      : token?.kind === "string" || [")", "]", "}", "?.", "!"].includes(token?.text ?? "");
+
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index] as Token;
     const next = tokens[index + 1];
@@ -189,7 +200,7 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
         (item) => isWatched(item) || (item.kind === "string" && properties.has(item.text.toLowerCase())),
       );
       if (isKeyedByEnum) lines.add(token.line);
-    } else if (isText(token, "[")) {
+    } else if (isText(token, "[") && isIndexed(tokens[index - 1])) {
       const inside = chainInside(index, findClose(tokens, index, "[", "]"));
       if (isProperty(inside.at(-1))) lines.add(token.line);
     } else if (

@@ -53,7 +53,8 @@ function matchesPath(callPath: string, glob: string): boolean {
   const segments = pattern.split("/").filter((segment) => segment !== "");
   for (let skipped = 1; skipped < segments.length; skipped++) {
     const rest = segments.slice(skipped);
-    if (!rest.some(hasLiteral)) break;
+    // The client may lack a prefix the spec writes out; a rest that starts with a parameter matches by chance.
+    if (!hasLiteral(segments[skipped - 1] as string) || !hasLiteral(rest[0] as string)) break;
     if (test("", `/${rest.join("/")}`)) return true;
   }
   return false;
@@ -70,7 +71,7 @@ function matchesOperation(call: Operation, glob: string): boolean {
  * Re-classifies `error-code-unknown-to-client` findings by the operations that return the code: when
  * every `returnedBy` entry matching the code names operations that the client's live refs either do not
  * call or call only as endpoints new in the revision, the finding becomes `safe`. A code no entry covers,
- * or a client without `client-usage` calls, keeps its finding (fail closed).
+ * an entry whose API no client targets (it may be a typo), or a client without `client-usage` calls, keeps its finding (fail closed).
  */
 export function scopeErrorCodes(
   findings: Finding[],
@@ -79,6 +80,8 @@ export function scopeErrorCodes(
   if (options.returnedBy.length === 0) return { findings, notes: [] };
   const added = getAddedOperations(options.results);
   const unscoped = new Set<string>();
+  const knownApis = new Set((options.calls ?? []).map(({ api }) => api));
+  const unknownApis = new Set<string>();
   let toSafe = 0;
   const scoped = findings.map((finding) => {
     if (finding.id !== "error-code-unknown-to-client" || finding.class === "safe") return finding;
@@ -91,6 +94,11 @@ export function scopeErrorCodes(
     const refs = (options.calls ?? []).filter((calls) => names.includes(calls.client));
     if (refs.length === 0) {
       unscoped.add(finding.scope);
+      return finding;
+    }
+    const unknown = entries.filter(({ api }) => !knownApis.has(api));
+    if (unknown.length > 0) {
+      for (const { api } of unknown) unknownApis.add(api);
       return finding;
     }
     const reached = new Set<string>();
@@ -133,6 +141,11 @@ export function scopeErrorCodes(
     (name) =>
       `client "${name}": no client-usage calls, so returnedBy cannot scope its codes; enable client-usage with a client named "${name}" or list its clients in clients[].usage`,
   );
+  for (const api of unknownApis) {
+    notes.push(
+      `returnedBy names api "${api}", which no client-usage client targets, so it cannot say who calls it; its codes keep their findings`,
+    );
+  }
   notes.push(`returnedBy made ${toSafe} error-code-unknown-to-client finding(s) safe`);
   return { findings: scoped, notes };
 }

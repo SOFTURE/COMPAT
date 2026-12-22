@@ -74,6 +74,8 @@ const calls: ClientRefCalls[] = [
       { method: "get", path: "/api/service-vendors/{}" },
     ],
   },
+  // Makes `admin` an API some client targets; no client of the findings calls it.
+  { client: "backoffice", api: "admin", ref: "b1", operations: [{ method: "get", path: "/api/users" }] },
 ];
 
 const openapi: LayerResult = {
@@ -172,6 +174,19 @@ describe("scopeErrorCodes", () => {
     expect(scoped.notes).toHaveLength(4);
   });
 
+  it("keeps the findings of an entry whose API no client targets, and names it", () => {
+    const scoped = scopeErrorCodes(findings, {
+      returnedBy: [{ codes: ["Shop.*"], api: "b2x", operations: ["* /api/shop/**"] }],
+      clients: config.clients,
+      calls,
+      results: [],
+    });
+    expect(scoped.findings.every((finding) => finding.class !== "safe")).toBe(true);
+    expect(scoped.notes).toContain(
+      'returnedBy names api "b2x", which no client-usage client targets, so it cannot say who calls it; its codes keep their findings',
+    );
+  });
+
   it("changes nothing without returnedBy", () => {
     expect(
       scopeErrorCodes(findings, { returnedBy: [], clients: config.clients, calls, results: [openapi] }),
@@ -234,6 +249,11 @@ describe("scopeErrorCodes operation paths", () => {
     expect(scope("POST /api/carts/{cartId}/items", "/carts/{}/items")?.class).toBe("needs-action");
     expect(scope("POST /carts/{cartId}/items", "/v1/api/carts/{}/items")?.class).toBe("needs-action");
     expect(scope("* /api/shop/**", "/shop/cart/{}")?.class).toBe("needs-action");
+  });
+
+  it("does not drop a path parameter of the glob to match another resource", () => {
+    expect(scope("POST /api/carts/{cartId}/items", "/wishlist/items")?.class).toBe("safe");
+    expect(scope("POST /api/carts/{cartId}/items", "/carts/{}/items")?.class).toBe("needs-action");
   });
 
   it("still makes the code safe when the client calls another operation", () => {

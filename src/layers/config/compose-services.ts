@@ -8,7 +8,7 @@ type ServiceVariable = { key: string; line: number; value: string | null };
 
 // A key and a value each end at their last character that is no blank, so a long run of blanks is read once.
 const KEY_LINE =
-  /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"-](?:[^:#]*[^ \t:#])?))[ \t]*:(?:[ \t]+((?:.*[^ \t\r])?))?[ \t\r]*$/;
+  /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"-](?:[^:#]*[^ \t:#])?))[ \t]*:(?:[ \t]+((?:[^\n]*[^ \t\r])?))?[ \t\r]*$/;
 
 /**
  * Reads the `environment` of one service under the top-level `services` of a compose file:
