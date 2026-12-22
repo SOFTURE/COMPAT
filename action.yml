@@ -158,8 +158,14 @@ runs:
         {
           echo "${MARKER}"
           if [ "$(wc -c < "${REPORT}")" -gt "${LIMIT}" ]; then
+            CUT="${RUNNER_TEMP}/softure-compat-comment-cut.md"
             # Cut on a line boundary so a multi-byte character is never split.
-            head -c "${LIMIT}" "${REPORT}" | sed '$d'
+            head -c "${LIMIT}" "${REPORT}" | sed '$d' > "${CUT}"
+            cat "${CUT}"
+            # A cut inside a folded section would fold the note below with it, so close the section first.
+            if [ "$(grep -c '^<details>' "${CUT}")" -gt "$(grep -c '^</details>' "${CUT}")" ]; then
+              printf '\n</details>\n'
+            fi
             printf '\n\n_The report is longer than a comment allows; read it in full in the [job summary](%s)._\n' "${RUN_URL}"
           else
             cat "${REPORT}"
@@ -169,8 +175,10 @@ runs:
 
         # Commenting is best effort: a fork pull request or a token without `pull-requests: write` gets a warning, and
         # the gate below still decides the step's result.
+        # The comment to update is one a bot wrote, or someone of the repository when a personal token posts it: a
+        # comment that anyone else starts with the marker is never taken for the report.
         if ! COMMENT_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-          --jq '.[] | select(.body | startswith(env.MARKER)) | .id' | head -n 1); then
+          --jq '.[] | select(.body | startswith(env.MARKER)) | select(.user.type == "Bot" or .author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | .id' | head -n 1); then
           echo "::warning::softure-compat: cannot read the comments of pull request #${PR_NUMBER}; the report is in the job summary."
           exit 0
         fi

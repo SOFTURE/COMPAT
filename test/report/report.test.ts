@@ -222,6 +222,24 @@ describe("renderMarkdown", () => {
     expect(escapeMarkdown("<script> </b> <?x")).toBe("\\<script> \\</b> \\<?x");
   });
 
+  it("breaks a mention wherever a forge reads one, and leaves an email address", () => {
+    expect(escapeMarkdown("added the required property '@type'")).toBe(
+      "added the required property '@\u200btype'",
+    );
+    expect(escapeMarkdown('(@acme/everyone) "@octocat" a/@user x @user')).toBe(
+      '(@\u200bacme/everyone) "@\u200boctocat" a/@\u200buser x @\u200buser',
+    );
+    expect(escapeMarkdown("@first and @@second")).toBe("@\u200bfirst and @@\u200bsecond");
+    expect(escapeMarkdown("mail ops@example.com")).toBe("mail ops@example.com");
+  });
+
+  it("keeps spec text from starting a link or an image", () => {
+    expect(escapeMarkdown("see [the docs](https://example.com/a) ![pixel](https://example.com/p.png)")).toBe(
+      "see \\[the docs](https://example.com/a) !\\[pixel](https://example.com/p.png)",
+    );
+    expect(escapeMarkdown("column [dbo].[Pets] and tags[]")).toBe("column \\[dbo].\\[Pets] and tags\\[]");
+  });
+
   it("leaves a comparison that cannot open a tag as it is", () => {
     expect(escapeMarkdown("precondition: production max(Id) < 418, a <= b, c > d")).toBe(
       "precondition: production max(Id) < 418, a <= b, c > d",

@@ -1,0 +1,187 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+const action = read("../action.yml");
+const release = read("../.github/workflows/release.yml");
+
+/** The shell script of one step of the composite action. */
+function getStepScript(name: string): string {
+  const step = action.slice(action.indexOf(`    - name: ${name}\n`));
+  const lines = step.slice(step.indexOf("      run: |\n")).split("\n").slice(1);
+  const end = lines.findIndex((line) => line !== "" && !line.startsWith("        "));
+  return lines
+    .slice(0, end === -1 ? lines.length : end)
+    .map((line) => line.slice(8))
+    .join("\n");
+}
+
+/**
+ * Stands in for the GitHub CLI: lists the comments of FAKE_GH_COMMENTS through the `--jq` filter it was given,
+ * as `gh api --jq` does, and records every write (method, path, body) as one JSON line in FAKE_GH_LOG.
+ */
+const FAKE_GH = `#!/usr/bin/env node
+const { appendFileSync, readFileSync } = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const args = process.argv.slice(2);
+const valueOf = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
+const method = valueOf("--method") ?? "GET";
+const path = args.find((arg) => arg.startsWith("repos/"));
+if (method === "GET") {
+  // Nothing to filter: no jq needed.
+  if (JSON.parse(readFileSync(process.env.FAKE_GH_COMMENTS, "utf8")).length === 0) process.exit(0);
+  process.stdout.write(execFileSync("jq", ["-r", valueOf("--jq"), process.env.FAKE_GH_COMMENTS], { encoding: "utf8" }));
+} else {
+  const body = readFileSync(valueOf("-F").replace(/^body=@/, ""), "utf8");
+  appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify({ method, path, body }) + "\\n");
+}
+`;
+
+const hasJq = spawnSync("jq", ["--version"]).status === 0;
+const MARKER = "<!-- softure-compat:default -->";
+type Comment = { id: number; body: string; user: { type: string }; author_association: string };
+type Write = { method: string; path: string; body: string };
+
+describe("the action's report comment", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "compat-action-"));
+    writeFileSync(join(dir, "gh"), FAKE_GH);
+    chmodSync(join(dir, "gh"), 0o755);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** Runs the comment step as the runner does and returns what it wrote to the pull request. */
+  function comment(report: string, comments: Comment[] = []): Write[] {
+    const log = join(dir, "gh.log");
+    writeFileSync(join(dir, "report.md"), report);
+    writeFileSync(join(dir, "comments.json"), JSON.stringify(comments));
+    writeFileSync(join(dir, "step.sh"), getStepScript("Comment the report on the pull request"));
+    execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir, "step.sh")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        RUNNER_TEMP: dir,
+        REPORT: join(dir, "report.md"),
+        PR_NUMBER: "7",
+        COMMENT_KEY: "default",
+        RUN_URL: "https://example.com/run/1",
+        GITHUB_REPOSITORY: "acme/shop",
+        FAKE_GH_COMMENTS: join(dir, "comments.json"),
+        FAKE_GH_LOG: log,
+      },
+    });
+    if (!existsSync(log)) return [];
+    return readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Write);
+  }
+
+  const bySomeone = (id: number, user: string, association: string): Comment => ({
+    id,
+    body: `${MARKER}\nan older report`,
+    user: { type: user },
+    author_association: association,
+  });
+
+  it("posts a new comment that starts with the marker and holds the report", () => {
+    expect(comment("# Backward compatibility\n")).toEqual([
+      {
+        method: "POST",
+        path: "repos/acme/shop/issues/7/comments",
+        body: `${MARKER}\n# Backward compatibility\n\n<sub>[softure-compat run](https://example.com/run/1)</sub>\n`,
+      },
+    ]);
+  });
+
+  it("closes a folded section that the cut of a long report left open, before the note about the cut", () => {
+    const finding = "- **openapi / api** `endpoint-added` GET /api/things: a new endpoint";
+    const report = [
+      "# Backward compatibility",
+      "",
+      "<details><summary>All safe findings</summary>",
+      "",
+      ...Array.from({ length: 1200 }, () => finding),
+      "",
+      "</details>",
+      "",
+    ].join("\n");
+    const [{ body }] = comment(report) as [Write];
+    expect(Buffer.byteLength(body)).toBeLessThan(65_536);
+    expect(
+      body.endsWith(
+        `${finding}\n\n</details>\n\n\n_The report is longer than a comment allows; read it in full in the [job summary](https://example.com/run/1)._\n`,
+      ),
+    ).toBe(true);
+  });
+
+  it("adds no closing tag when the cut leaves no folded section open", () => {
+    const line = "- **seed / db** `update-data` Pets: a row changed";
+    const report = ["# Backward compatibility", "", ...Array.from({ length: 1500 }, () => line), ""].join(
+      "\n",
+    );
+    const [{ body }] = comment(report) as [Write];
+    expect(body).not.toContain("</details>");
+    expect(body).toContain("_The report is longer than a comment allows");
+  });
+
+  describe.skipIf(!hasJq)("with jq to apply the filter the step gives the GitHub CLI", () => {
+    it.each([
+      ["a bot", "Bot", "NONE"],
+      ["the owner of the repository", "User", "OWNER"],
+      ["a member of the organization", "User", "MEMBER"],
+      ["a collaborator", "User", "COLLABORATOR"],
+    ])("updates the comment that %s started with the marker", (_who, user, association) => {
+      const writes = comment("report\n", [bySomeone(41, user, association)]);
+      expect(writes.map(({ method, path }) => [method, path])).toEqual([
+        ["PATCH", "repos/acme/shop/issues/comments/41"],
+      ]);
+    });
+
+    it.each([["NONE"], ["CONTRIBUTOR"], ["FIRST_TIME_CONTRIBUTOR"]])(
+      "never takes a comment of an outside user (%s) for the report, even when it starts with the marker",
+      (association) => {
+        const writes = comment("report\n", [
+          bySomeone(40, "User", association),
+          bySomeone(41, "Bot", "NONE"),
+        ]);
+        expect(writes.map(({ method, path }) => [method, path])).toEqual([
+          ["PATCH", "repos/acme/shop/issues/comments/41"],
+        ]);
+        expect(comment("report\n", [bySomeone(40, "User", association)]).at(-1)).toMatchObject({
+          method: "POST",
+          path: "repos/acme/shop/issues/7/comments",
+        });
+      },
+    );
+  });
+});
+
+describe("the release workflow", () => {
+  /** The text of one job, from its key to the next job. */
+  function getJob(name: string): string {
+    const jobs = release.slice(release.indexOf("\njobs:\n"));
+    const start = jobs.indexOf(`\n  ${name}:\n`);
+    const next = jobs.slice(start + 1).search(/\n {2}[a-z-]+:\n/);
+    return jobs.slice(start, next === -1 ? undefined : start + 1 + next);
+  }
+
+  it.each(["publish-npm", "publish-github"])(
+    "runs no install script and keeps no git credentials in %s",
+    (job) => {
+      const text = getJob(job);
+      expect(text).toContain("write");
+      expect(text).toMatch(
+        /uses: actions\/checkout@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}persist-credentials: false\n/,
+      );
+      const installs = [...text.matchAll(/^ {6}- run: (npm ci.*)$/gm)].map((match) => match[1]);
+      expect(installs).toEqual(["npm ci --ignore-scripts"]);
+    },
+  );
+});

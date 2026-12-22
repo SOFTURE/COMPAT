@@ -114,6 +114,8 @@ jobs:
       published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -122,7 +124,8 @@ jobs:
       # Pinned: this job holds `id-token: write`, so it never runs an unreviewed npm. Trusted publishing needs 11.5.1+.
       - name: ⬆️ npm with trusted publishing (OIDC) support
         run: npm install -g npm@11.21.3
-      - run: npm ci
+      # No install scripts of dependencies in a job that can publish; `prepack` (the build) needs none of them.
+      - run: npm ci --ignore-scripts
       - name: 🚀 Publish to npmjs.com
         id: publish
         env:
@@ -163,13 +166,16 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           registry-url: https://npm.pkg.github.com
           scope: "@softure"
-      - run: npm ci
+      # No install scripts of dependencies in a job that can publish; `prepack` (the build) needs none of them.
+      - run: npm ci --ignore-scripts
       - name: 🔁 Rename to the org scope required by GitHub Packages
         run: |
           node -e '

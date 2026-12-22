@@ -86,7 +86,7 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer with real oasdiff
     expect(await main(check("accepted.json"), run.io)).toBe(0);
     expect(run.stdout()).toContain("**Gate: PASS**");
     expect(run.stdout()).toContain("## Accepted (1)");
-    expect(run.stdout()).toContain("accepted: the old app always sends an array; the handler does ?? []");
+    expect(run.stdout()).toContain("accepted: the old app always sends an array; the handler does ?? \\[]");
   });
 });
 

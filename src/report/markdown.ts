@@ -13,16 +13,18 @@ const CLASSES_BY_SEVERITY = [...FINDING_CLASSES].reverse();
 
 /**
  * Escapes text placed inside a Markdown table cell or a list item. Spec-controlled text must
- * not open HTML (which can hide the rest of a PR comment) or mention people and teams; a `<`
- * that cannot start a tag (`max(Id) < 418`) stays as it is.
+ * not open HTML (which can hide the rest of a PR comment), start a link or an image, or mention
+ * people and teams; a `<` that cannot start a tag (`max(Id) < 418`) stays as it is. An `@` after a
+ * letter or digit (an email address) is no mention and stays too.
  */
 export function escapeMarkdown(text: string): string {
   return text
     .replace(/\\/g, "\\\\")
     .replace(/\|/g, "\\|")
     .replace(/`/g, "\\`")
+    .replace(/\[/g, "\\[")
     .replace(/<(?=[A-Za-z!/?])/g, "\\<")
-    .replace(/(^|\s)@(?=[\w-])/g, "$1@\u200b")
+    .replace(/(^|[^\w])@(?=[\w-])/g, "$1@\u200b")
     .replace(/\r?\n/g, " ");
 }
 
