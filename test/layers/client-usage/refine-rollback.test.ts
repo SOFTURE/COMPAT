@@ -47,6 +47,15 @@ const widening = (id: string, property: string, overrides: Partial<Finding> = {}
   });
 
 describe("refineRollbackFindings", () => {
+  it("raises no class for a call that is only possible", () => {
+    const model = readTypescriptClient(
+      'const send = (path: string) => fetch(BASE + path);\nexport const load = () => send("service-vendors");',
+    );
+    expect(model.possibleCalls).toHaveLength(1);
+    const finding = widening("request-property-became-nullable", "latitude");
+    expect(refineRollbackFindings([finding], [usage({ model })])).toEqual([]);
+  });
+
   it("marks a property that became nullable and the revision build may omit as rollback-risk", () => {
     const finding = widening("request-property-became-nullable", "latitude");
     const [revision] = refineRollbackFindings([finding], [usage()]);

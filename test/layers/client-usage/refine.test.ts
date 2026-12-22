@@ -722,6 +722,36 @@ export const addDog = (dog: Dog) => axios.post("/api/dogs", dog);`;
     );
   });
 
+  it("keeps the class of an operation whose name a helper of the client gets", () => {
+    const removed = (subject: string) => finding({ id: "api-removed-without-deprecation", subject });
+    const refine = (helper: string, call: string, subject = "GET /api/pets") => {
+      const model = readTypescriptClient(`${helper}\nexport const load = () => ${call};`);
+      expect(model.operations).toEqual([]);
+      expect(model.unreadUrls).toEqual([]);
+      return refineFindings([removed(subject)], [usage({ model, sourceIdentifiers: new Set() })]).revisions[0]
+        ?.finding.class;
+    };
+    const send = "const send = (path: string) => { const url = BASE + path; return fetch(url); };";
+    expect(refine(send, 'send("pets")')).toBe("breaking");
+    expect(refine(send, 'send("pets")', "POST /api/pets")).toBe("breaking");
+    expect(refine(send, 'send("pets")', "GET /api/cats")).toBe("safe");
+    expect(refine(send, 'show("pets")')).toBe("safe");
+    expect(refine("const show = (name: string) => console.log(name);", 'show("pets")')).toBe("safe");
+    const method =
+      'class Client { send(path: string) { return axios.request({ url: BASE + path, method: "PUT" }); } }';
+    expect(refine(method, 'client.send("pets", { page: 1 })')).toBe("breaking");
+  });
+
+  it("proves nothing from a name that a helper gets", () => {
+    const model = readTypescriptClient(`
+export interface Pet { name: string }
+const send = (path: string, init?: RequestInit) => fetch(BASE + path, init);
+export const load = () => send("pets");
+export const createPet = (body: Pet) => fetch("/api/pets", { method: "POST", body: JSON.stringify(body) });`);
+    const [revision] = refineFindings([notNullable("name", "POST /api/pets")], [usage({ model })]).revisions;
+    expect(revision?.finding.class).toBe("breaking");
+  });
+
   it("counts the root path of the API as called", () => {
     const refine = (client: string) =>
       refineFindings(

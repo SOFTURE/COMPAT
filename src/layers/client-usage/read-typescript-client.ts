@@ -71,6 +71,11 @@ export type UnreadUrl = { text: string; line: number };
 
 export type ClientModel = {
   operations: ClientOperation[];
+  /**
+   * Names that functions of the client get which pass a parameter to a request (`send("pets")`). Each may be a path,
+   * so a matching finding keeps its class; they prove nothing else.
+   */
+  possibleCalls: ClientOperation[];
   /** URL strings the reader could not turn into operations: proof that operations are missing. */
   unreadUrls: UnreadUrl[];
   /** Members of every `interface`, `class` and `type X = { ... }`, by type name. */
@@ -552,6 +557,38 @@ function readOperations(s: Scan): OperationRead {
   return { operations: operations.map(toPlainPath), read, unreadable, declared, functions };
 }
 
+/** Whether the call at `open` requests a URL that it gets: `fetch(`, `api(` and `api.get(` of an HTTP client. */
+function takesUrl(s: Scan, open: number, clients: ReadonlySet<string>): boolean {
+  const name = readCalleeName(s, open);
+  if (name === undefined) return false;
+  return REQUEST_NAME.test(name) || clients.has(name) || isClientRequest(s, open, clients);
+}
+
+/** See `ClientModel.possibleCalls`. */
+function findPossibleCalls(s: Scan): ClientOperation[] {
+  const clients = findHttpClients(s);
+  const helpers = new Set<string>();
+  const named: { index: number; name: string }[] = [];
+  s.tokens.forEach((token, open) => {
+    if (!isPunctuation(token, "(")) return;
+    const end = findListEnd(s, open + 1, s.match[open] ?? open);
+    const [first, ...rest] = s.tokens.slice(open + 1, end);
+    if (first?.kind === "string") {
+      const isName = rest.length === 0 && /^[\w-]+$/.test(first.text) && toMethod(first.text) === undefined;
+      if (isName) named.push({ index: open + 1, name: readCalleeName(s, open) ?? "" });
+    }
+    if (first === undefined || !takesUrl(s, open, clients)) return;
+    const helper = isParameterHole(s, open, [first, ...rest]) ? findDeclaration(s, open) : undefined;
+    if (helper !== undefined) helpers.add(helper.name);
+  });
+  return named
+    .filter(({ name }) => helpers.has(name))
+    .map(({ index }) => {
+      const { text, line } = s.tokens[index] as Token;
+      return { method: "*", path: normalizePath(`/${text}`), line };
+    });
+}
+
 type KnownPath = Pick<ClientOperation, "path" | "line">;
 
 /** Adds the paths that code builds (see `findBuiltPaths`), and gives the places that build one it cannot tell. */
@@ -580,14 +617,11 @@ function addBuiltPaths(
     scanTokens,
     isParameter: (index, expression) => isParameterHole(s, index, expression),
     isRequest: (open) => {
-      const name = readCalleeName(s, open);
-      const isClient = clients.has(name ?? "") || isClientRequest(s, open, clients);
-      const isRequest = isClient || (name !== undefined && REQUEST_NAME.test(name));
       // What is written with a `/` there and was not read is reported as such.
       const isReported = findRequestStrings(s, open).some(
         (index) => s.tokens[index]?.text.includes("/") && !read.has(index),
       );
-      return isRequest && !isReported && !isRelativeRequest(s, open, clients);
+      return takesUrl(s, open, clients) && !isReported && !isRelativeRequest(s, open, clients);
     },
   });
   for (const { start, end, paths } of built) {
@@ -1369,6 +1403,7 @@ export function readTypescriptClient(text: string): ClientModel {
   if (doubtLine !== undefined) {
     return {
       operations: read.operations.map(({ method, path, line }) => ({ method, path, line })),
+      possibleCalls: findPossibleCalls(s),
       unreadUrls: findUnreadUrls(s, read),
       types: new Map(),
       literalTypes: new Set(),
@@ -1382,6 +1417,7 @@ export function readTypescriptClient(text: string): ClientModel {
   const literalTypes = readLiteralTypes(s);
   return {
     operations: read.operations,
+    possibleCalls: findPossibleCalls(s),
     unreadUrls: findUnreadUrls(s, read),
     types: readTypes(s),
     literalTypes,
@@ -1431,7 +1467,7 @@ export function readPassedOnFile(text: string): { s: Scan; operations: ClientOpe
   const unread = findUnreadUrls(code, read).map(
     ({ text: url, line }): ClientOperation => ({ method: "*", path: normalizePath(`/${url}`), line }),
   );
-  return { s, operations: [...read.operations, ...unread] };
+  return { s, operations: [...read.operations, ...findPossibleCalls(code), ...unread] };
 }
 
 const WORD = /(?<![\w$\u00c0-\uffff])[A-Za-z_$\u00c0-\uffff][\w$\u00c0-\uffff]*/g;

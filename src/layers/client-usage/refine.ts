@@ -140,7 +140,7 @@ export function findCalls(usage: ClientRefUsage, method: string, path: string): 
       ? [{ method: "*" as const, path, line: 0, passedOnFrom }]
       : findOperations(operations, method, path).map(({ body: _, ...item }) => ({ ...item, passedOnFrom })),
   );
-  return [...called, ...passedOn];
+  return [...called, ...findOperations(usage.model.possibleCalls, method, path), ...passedOn];
 }
 
 function findOperations(

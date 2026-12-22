@@ -123,6 +123,7 @@ export const clientUsageLayer = defineLayer({
       ref: usage.ref,
       operations: [
         ...usage.model.operations.filter((operation) => isCalled(usage, operation)),
+        ...usage.model.possibleCalls,
         ...(usage.passedOn ?? []).flatMap(({ operations = [] }) => operations),
       ].map(({ method, path, pathPattern }) => ({ method, path, ...(pathPattern && { pathPattern }) })),
       ...(usage.passedOn?.some(({ operations }) => operations === undefined) ? { isIncomplete: true } : {}),

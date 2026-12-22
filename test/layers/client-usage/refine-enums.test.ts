@@ -30,6 +30,7 @@ function usage(api: string, ref: string, sites?: { path: string; line: number }[
     clientPath: "client.ts",
     model: {
       operations: [],
+      possibleCalls: [],
       unreadUrls: [],
       types: new Map(),
       literalTypes: new Set(),
