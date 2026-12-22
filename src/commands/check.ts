@@ -18,7 +18,7 @@ import type { LayerResult, Side } from "../model/finding.js";
 import { evaluateGate, type FailOn } from "../model/gate.js";
 import { runInterruptCleanups } from "../process/interrupt.js";
 import { createRedactor, redactDeep } from "../process/redact.js";
-import { killAllProcessGroups } from "../process/run-process.js";
+import { killAllProcessGroups, killWorkingProcessGroups } from "../process/run-process.js";
 import { renderJson } from "../report/json.js";
 import { describeSameCommit, renderMarkdown } from "../report/markdown.js";
 import type { RefInfo, RefSource } from "../report/report.js";
@@ -350,7 +350,7 @@ function installTerminationHandlers(tempRoot: string, io: CheckIo): () => void {
         return;
       }
       isCleaningUp = true;
-      killAllProcessGroups();
+      killWorkingProcessGroups();
       // `exit` runs whatever the cleanups did; they are best effort and never reject.
       void runInterruptCleanups(INTERRUPT_CLEANUP_TIMEOUT_MS).then(exit);
     };

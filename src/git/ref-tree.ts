@@ -82,6 +82,10 @@ async function resolveCommit(repoDir: string, ref: string): Promise<Result<strin
 /** The root of the working tree that contains `dir`. */
 export async function resolveRepoRoot(dir: string): Promise<Result<string>> {
   const result = await runGit(dir, ["rev-parse", "--show-toplevel"]);
+  if (!result.ok && !/not a git repository/i.test(result.error)) {
+    // For example "detected dubious ownership", whose text names the remedy.
+    return err(`git cannot read the repository at ${dir}: ${result.error}`);
+  }
   if (!result.ok || result.value.trim() === "") return err(`${dir} is not inside a git repository`);
   return ok(result.value.trim());
 }

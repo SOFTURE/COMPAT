@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openRefTree, type RefTree } from "../../src/git/ref-tree.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 
@@ -104,6 +104,14 @@ describe("openRefTree", () => {
   it("returns an error outside a git repository", async () => {
     const result = await openRefTree({ repoDir: tempRoot, ref: "v1", side: "base", tempRoot });
     expect(result).toEqual({ ok: false, error: `${tempRoot} is not inside a git repository` });
+  });
+
+  it("says why git refuses a repository it does see", async () => {
+    vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+    const result = await openRefTree({ repoDir: repo.dir, ref: "v1", side: "base", tempRoot });
+    vi.unstubAllEnvs();
+    expect(!result.ok && result.error).toContain(`git cannot read the repository at ${repo.dir}: `);
+    expect(!result.ok && result.error).toContain("safe.directory");
   });
 
   it("lists files by path and by glob", async () => {

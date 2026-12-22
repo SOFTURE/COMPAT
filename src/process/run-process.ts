@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { err, ok, type Result } from "../result.js";
 import { killGroup, trackProcessGroup, untrackProcessGroup } from "./process-groups.js";
 
-export { killAllProcessGroups } from "./process-groups.js";
+export { killAllProcessGroups, killWorkingProcessGroups } from "./process-groups.js";
 
 type RunProcessOptions = {
   command: string;
@@ -14,6 +14,10 @@ type RunProcessOptions = {
   shell?: boolean;
   /** How stdout bytes become a string; `latin1` maps every byte to one char, so callers can recover the bytes. */
   stdoutEncoding?: "utf8" | "latin1";
+  /** The command cleans up (a `stop` command): an interrupt of the CLI does not kill it at once. */
+  isCleanup?: boolean;
+  /** Leaves what the command started in the background running when it exits 0 (a `start` script). */
+  keepsBackground?: boolean;
 };
 
 type ProcessOutput = { exitCode: number; stdout: string; stderr: string };
@@ -41,7 +45,7 @@ export function runProcess(options: RunProcessOptions): Promise<Result<ProcessOu
       detached: !isWindows,
     });
     const pid = child.pid;
-    if (pid !== undefined) trackProcessGroup(pid);
+    if (pid !== undefined) trackProcessGroup(pid, options.isCleanup);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let isTimedOut = false;
@@ -55,7 +59,8 @@ export function runProcess(options: RunProcessOptions): Promise<Result<ProcessOu
       if (drainTimer) clearTimeout(drainTimer);
       if (pid !== undefined) {
         // Stop whatever the process left behind in its group, then forget it.
-        if (!isWindows) killGroup(pid);
+        const isKept = options.keepsBackground === true && result.ok && result.value.exitCode === 0;
+        if (!isWindows && !isKept) killGroup(pid);
         untrackProcessGroup(pid);
       }
       child.stdout.destroy();

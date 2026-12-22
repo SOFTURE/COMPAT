@@ -187,7 +187,10 @@ function formatCommandOutput(output: CommandOutput): string[] {
   // A fence longer than any backtick run in the output, so the output cannot close it.
   const longest = Math.max(0, ...(output.tail.match(/`+/g) ?? []).map((run) => run.length));
   const fence = "`".repeat(Math.max(3, longest + 1));
-  const body = output.tail.split("\n").map((line) => `  ${line}`.trimEnd());
+  // The report may go to a CI job log, where a line that starts with `::` is a workflow command.
+  const body = output.tail
+    .split("\n")
+    .map((line) => `  ${line.replace(/^(\s*):(?=:)/, "$1:\u200b")}`.trimEnd());
   return ["", heading, "", `  ${fence}text`, ...body, `  ${fence}`];
 }
 

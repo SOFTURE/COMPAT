@@ -79,7 +79,7 @@ export async function loadConfig(path: string, layers: Layer[]): Promise<Result<
   }
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch (error) {
     return err(`config ${path} is not valid JSON: ${(error as Error).message}`);
   }

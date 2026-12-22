@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/main.js";
 import { runInterruptCleanups } from "../../src/process/interrupt.js";
-import { killAllProcessGroups } from "../../src/process/run-process.js";
+import { killWorkingProcessGroups } from "../../src/process/run-process.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { isProcessAlive } from "../helpers/process-state.js";
 import { passTime, restoreClock, useSteerableClock, waitForLine } from "../helpers/steerable-clock.js";
@@ -299,12 +299,50 @@ describe("behaviour layer", () => {
     );
     await waitForLine(started, "running");
     // What the CLI does on SIGINT or SIGTERM, without ending this process.
-    killAllProcessGroups();
+    killWorkingProcessGroups();
     expect(await runInterruptCleanups(60_000)).toBe(true);
     expect(readFileSync(stopped, "utf8")).toBe("stopped\n");
     const { layer } = await checking;
     expect(layer.status).toBe("failed");
     expect(readFileSync(stopped, "utf8")).toBe("stopped\n");
+  });
+
+  it("lets a stop that already runs finish when the check is interrupted", async () => {
+    const stopping = join(scratch, "stopping");
+    const mayFinish = join(scratch, "may-finish");
+    const stopped = join(scratch, "stopped");
+    const checking = check(
+      {
+        test: { ...TEST, run: junit(PASSED) },
+        stop: {
+          run: 'echo running > "$STOPPING"; until [ -f "$MAY_FINISH" ]; do sleep 0.05; done; echo done > "$STOPPED"',
+        },
+      },
+      { env: { STOPPING: stopping, MAY_FINISH: mayFinish, STOPPED: stopped } },
+    );
+    await waitForLine(stopping, "running");
+    killWorkingProcessGroups();
+    writeFileSync(mayFinish, "");
+    const { layer } = await checking;
+    expect(layer.status).toBe("ran");
+    expect(readFileSync(stopped, "utf8")).toBe("done\n");
+  });
+
+  it("keeps a server that the start script left in the background until stop", async () => {
+    const pidFile = join(scratch, "app.pid");
+    const { layer } = await check(
+      {
+        start: {
+          run: `node app/server.mjs > "$SCRATCH/server.log" 2>&1 & until [ -s "$APP_PID_FILE" ] && node -e "fetch('http://127.0.0.1:{port}/hc').catch(() => process.exit(1))"; do sleep 0.05; done`,
+        },
+        test: TEST,
+        stop: { run: 'kill "$(cat "$APP_PID_FILE")"' },
+      },
+      { revision: "2.3.5", env: { APP_PID_FILE: pidFile, SCRATCH: scratch } },
+    );
+    expect(layer).toMatchObject({ status: "ran", findings: [] });
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    while (isProcessAlive(pid)) await new Promise((done) => setTimeout(done, 20));
   });
 
   it("keeps every line of a failed start in its log and names it in the baseline failure", async () => {

@@ -185,6 +185,25 @@ describe("renderMarkdown", () => {
     );
   });
 
+  it("starts no workflow command with a line a command printed", () => {
+    const failed = (tail: string) =>
+      renderMarkdown(
+        buildReport([
+          {
+            layer: "behaviour",
+            status: "failed",
+            error: "e",
+            findings: [],
+            notes: [],
+            outputs: [{ command: "c", tail }],
+          },
+        ]),
+      );
+    expect(failed("::error::x\n \t::set-env name=A::b\na::b\n: c")).toContain(
+      "  :\u200b:error::x\n   \t:\u200b:set-env name=A::b\n  a::b\n  : c\n",
+    );
+  });
+
   it("warns under the header when base and revision are the same commit", () => {
     const report = buildReport([{ layer: "openapi", status: "ran", findings: [], notes: [] }]);
     report.revision = { ref: "HEAD", commit: "a".repeat(40), source: "config" };

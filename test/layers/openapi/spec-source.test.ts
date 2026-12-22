@@ -93,6 +93,14 @@ describe("resolveSpec", () => {
     expect(result.value.displayPath).toBe("out/spec.json");
   });
 
+  it("returns what a failed command printed on stdout too", async () => {
+    const run = "echo 'Api.cs(3): error CS1002'; echo 'Build FAILED' >&2; exit 1";
+    expect(await resolveWith({ kind: "command", run, output: "out.json" })).toEqual({
+      ok: false,
+      error: "export command at revision (v2) exited 1: Api.cs(3): error CS1002\nBuild FAILED",
+    });
+  });
+
   it("returns the stderr tail when a command source fails", async () => {
     expect(
       await resolveWith({ kind: "command", run: "echo build failed >&2; exit 4", output: "out.json" }),

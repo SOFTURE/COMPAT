@@ -2,13 +2,17 @@ const isWindows = process.platform === "win32";
 
 /** Process groups started by this CLI that have not been stopped yet. */
 const liveGroups = new Set<number>();
+/** The live groups that clean up (a `stop` command): an interrupt lets them finish within its budget. */
+const cleanupGroups = new Set<number>();
 
-export function trackProcessGroup(pid: number): void {
+export function trackProcessGroup(pid: number, isCleanup = false): void {
   liveGroups.add(pid);
+  if (isCleanup) cleanupGroups.add(pid);
 }
 
 export function untrackProcessGroup(pid: number): void {
   liveGroups.delete(pid);
+  cleanupGroups.delete(pid);
 }
 
 /** Sends `signal` to the whole process group led by `pid` (to the process itself on Windows). */
@@ -50,8 +54,17 @@ export async function waitForGroupExit(pid: number, timeoutMs: number): Promise<
   }
 }
 
-/** Kills every process group still running; used when the CLI is interrupted. */
+/** Kills every process group still running; used right before an interrupted CLI exits. */
 export function killAllProcessGroups(): void {
   for (const pid of liveGroups) killGroup(pid);
   liveGroups.clear();
+  cleanupGroups.clear();
+}
+
+/** Kills the running process groups except those that clean up; used when the CLI is interrupted. */
+export function killWorkingProcessGroups(): void {
+  for (const pid of [...liveGroups].filter((group) => !cleanupGroups.has(group))) {
+    killGroup(pid);
+    liveGroups.delete(pid);
+  }
 }

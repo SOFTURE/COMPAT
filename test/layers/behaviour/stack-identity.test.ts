@@ -25,6 +25,8 @@ describe("matchesIdentity", () => {
     ["the commit inside a JSON body", `{"commit":"${SHA}","built":"today"}`, SHA, true],
     ["a 7-character short commit", "3f2a9c1", SHA, true],
     ["an upper-case short commit", "rev 3F2A9C1E0B", SHA, true],
+    ["git describe output", "v1.2.3-4-g3f2a9c1", SHA, true],
+    ["git describe output of another commit", "v1.2.3-4-g3f2a9c2", SHA, false],
     ["a 6-character prefix", "3f2a9c", SHA, false],
     ["another commit's short form", "3f2a9c2", SHA, false],
     ["a short commit glued to other letters", "x3f2a9c1", SHA, false],

@@ -365,7 +365,7 @@ Spec sources:
 same working directory and environment (`COMPAT_SIDE`, `COMPAT_REF`, `COMPAT_COMMIT`) as a `command` source. Use it
 for a build that every export command shares; the export commands then skip the build (`dotnet run --no-build`).
 The default timeout is 600 seconds (maximum 7200). A failing setup fails the layer with the side, the ref and the
-end of its stderr. The base and revision checkouts are separate, so both sides (setup, then the spec of each API in
+end of its output. The base and revision checkouts are separate, so both sides (setup, then the spec of each API in
 order) run in parallel; set `"concurrency": 1` when one build at a time is all the machine can take.
 
 A `serve` source for an ASP.NET API whose spec sits behind an internal key:
@@ -1282,10 +1282,10 @@ materialized tree of its side.
 
 | Key | Meaning |
 | --- | --- |
-| `start` | `{ side?, run, background?, ready?, timeoutSeconds? }`, optional. `side` is `revision` (default) or `base`. A script runs to completion (default timeout 1800 s, a non-zero exit fails the layer); with `background: true` the command is a long-running app, kept alive during the tests and stopped with its whole process group afterwards, and `ready` (an http(s) URL) is polled until it answers 2xx within `timeoutSeconds` |
-| `verify` | `{ run, expect?, timeoutSeconds? }` or `{ url, expect?, timeoutSeconds? }`, optional: an identity probe that runs after `start` and before the tests in every cycle and proves the stack runs the code of the side `start` ran at. `run` is a command at that side (default timeout 120 s, a non-zero exit fails the layer) whose stdout is checked; `url` is an http(s) URL (`{port}` allowed) fetched once (default timeout 30 s) whose 2xx body is checked. `expect` defaults to `{commit}`; see below |
+| `start` | `{ side?, run, background?, ready?, timeoutSeconds? }`, optional. `side` is `revision` (default) or `base`. A script runs to completion (default timeout 1800 s, a non-zero exit fails the layer); what it leaves in the background (`node server.js > server.log 2>&1 &`, with its output sent to a file) keeps running until `stop`, and is stopped with the script when no `stop` is set; with `background: true` the command is a long-running app, kept alive during the tests and stopped with its whole process group afterwards, and `ready` (an http(s) URL) is polled until it answers 2xx within `timeoutSeconds` |
+| `verify` | `{ run, expect?, timeoutSeconds? }` or `{ url, expect?, timeoutSeconds? }`, optional: an identity probe that runs after `start` and before the tests in every cycle and proves the stack runs the code of the side `start` ran at. `run` is a command at that side (default timeout 120 s, a non-zero exit fails the layer) whose stdout is checked (a full or short commit id, or `git describe` output); `url` is an http(s) URL (`{port}` allowed) fetched once (default timeout 30 s) whose 2xx body is checked. `expect` defaults to `{commit}`; see below |
 | `test` | `{ side?, run, results: { kind, path }, timeoutSeconds? }`. `side` is `base` (default) or `revision`; `kind` is `junit` (JUnit XML) or `trx`; `path` is a glob or list of globs relative to the tree root; default timeout 3600 s |
-| `stop` | `{ side?, run, timeoutSeconds? }`, optional; `side` defaults to `revision`, timeout to 600 s. It always runs, also after a failed `start`, a test timeout or unreadable results; when the CLI is interrupted (SIGINT, SIGTERM) it gets up to 7 seconds before the CLI exits |
+| `stop` | `{ side?, run, timeoutSeconds? }`, optional; `side` defaults to `revision`, timeout to 600 s. It always runs, also after a failed `start`, a test timeout or unreadable results; when the CLI is interrupted (SIGINT, SIGTERM) it, or a `stop` that already runs, gets up to 7 seconds before the CLI exits |
 | `collect` | `{ side?, run, timeoutSeconds? }`, optional: runs after a failed `start`, a failed test command or failing tests and **before** `stop`, so what only the running stack holds (container logs) survives the teardown; `side` defaults to the side `stop` runs at, timeout to 300 s. Its output is saved as a log; a failed `collect` is a note and does not fail the layer |
 | `retries` | 0 (default) to 5: the test command reruns while tests fail; a test that passes in any attempt passes, with a note |
 | `baseline` | `true` runs a whole cycle with every command at the test side first (base tests against the base stack); tests failing there are not reported |

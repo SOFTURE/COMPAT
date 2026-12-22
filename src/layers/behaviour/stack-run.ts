@@ -120,7 +120,15 @@ type CommandContext = {
   app: { process?: BackgroundProcess };
 };
 
-type ShellCommand = { name: string; run: string; side: Side; timeoutSeconds: number; logName: string };
+type ShellCommand = {
+  name: string;
+  run: string;
+  side: Side;
+  timeoutSeconds: number;
+  logName: string;
+  isCleanup?: boolean;
+  keepsBackground?: boolean;
+};
 
 /** A command's full output: stdout, then stderr, each under its own heading. */
 function formatLog(command: string, stdout: string, stderr: string): string {
@@ -170,6 +178,8 @@ async function runShell(
     cwd: root,
     env: { ...context.env, COMPAT_SIDE: tree.side, COMPAT_REF: tree.ref, COMPAT_COMMIT: tree.commit },
     timeoutMs: command.timeoutSeconds * 1000,
+    isCleanup: command.isCleanup,
+    keepsBackground: command.keepsBackground,
   });
   if (!result.ok) {
     if (result.error.kind === "spawn-failed")
@@ -218,6 +228,8 @@ async function startStack(
       side,
       timeoutSeconds: start.timeoutSeconds,
       logName: getLogName(options, "start", side),
+      // `stop` ends what the script left running; without one nothing else would.
+      keepsBackground: options.config.stop !== undefined,
     });
     return started.ok ? ok(undefined) : started;
   }
@@ -436,6 +448,7 @@ async function stopStack(
     side,
     timeoutSeconds: stop.timeoutSeconds,
     logName: getLogName(options, "stop", side),
+    isCleanup: true,
   });
   return stopped.ok ? undefined : stopped.error;
 }
