@@ -1239,7 +1239,7 @@ enums follow the [`persisted-enums`](#persisted-enums) rules under `enumStorage`
 | `message-property-added` | `safe` when nullable (`T?`) or initialized (`= null!` and `= default` do not count); `rollback-risk` otherwise; `breaking` when `required` or `[JsonRequired]` |
 | `message-property-removed` | `breaking` |
 | `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>` and type aliases are normalized first) |
-| `message-property-nullability-changed` | `rollback-risk`: only `?` changed; the message says what a null does to a value type (fails to deserialize or reads as a default), to a reference type (deserializes, then throws where code dereferences it) or, for a type declared outside the sources, both |
+| `message-property-nullability-changed` | `rollback-risk`: only `?` changed, on the property or on a reference type inside it (`List<string>` to `List<string?>`; `List<int>` to `List<int?>` is a type change); the message says what a null does to a value type (fails to deserialize or reads as a default), to a reference type (deserializes, then throws where code dereferences it) or, for a type declared outside the sources, both |
 | `message-property-required` | `breaking`: an existing property became `required` or `[JsonRequired]` |
 | `queue-added` | `rollback-risk`: after a rollback nothing consumes it; drain or delete it |
 | `queue-removed` | `needs-action`: drain it before the deploy |
