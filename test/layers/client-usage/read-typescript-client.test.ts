@@ -501,6 +501,16 @@ describe("readIdentifiers", () => {
     expect(identifiers.has("listPets")).toBe(false);
   });
 
+  it.each([
+    ["an apostrophe", `Didn't get it? <Text onPress={() => api.resendCode(phone)}>Resend</Text>`],
+    ["two apostrophes", `<A>Didn't <B onPress={() => api.resendCode(phone)}>it</B> can't</A>`],
+    ["a closing tag", `{sent ? <Text>Sent</Text> : <Button onPress={() => api.resendCode(phone)} />}`],
+    ["a self-closing tag", `{busy ? <Spinner size={16} /> : <Link onPress={() => api.resendCode(phone)} />}`],
+    ["a URL", `<Text>see https://a.test <B onPress={() => api.resendCode(phone)} /></Text>`],
+  ])("collects an identifier after %s in JSX", (_, line) => {
+    expect(readIdentifiers(`return (\n  ${line}\n);`).has("resendCode")).toBe(true);
+  });
+
   it("collects identifiers inside template holes, nested ones included", () => {
     const identifiers = readIdentifiers("const a = `${petsClient.getPet(`${toId(id)}`)}`;");
     expect([...identifiers]).toEqual(expect.arrayContaining(["petsClient", "getPet", "toId", "id"]));

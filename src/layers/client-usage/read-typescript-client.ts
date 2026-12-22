@@ -849,15 +849,59 @@ export function readTypescriptClient(text: string): ClientModel {
   };
 }
 
-/** Every identifier in a TypeScript source, for finding which client functions it references. */
+const WORD = /(?<![\w$\u00c0-\uffff])[A-Za-z_$\u00c0-\uffff][\w$\u00c0-\uffff]*/g;
+/** Characters that JSX or code between two stray quotes always holds, and a plain text or key does not. */
+const CODE_IN_STRING = /[<>{}()]/;
+
+/**
+ * Whether the tokenizer read the string as what it is. It knows no JSX, so an apostrophe of JSX text opens a
+ * "string" that swallows the code after it; such a string is unterminated or holds brackets.
+ */
+export function isPlainString(token: Token): boolean {
+  return (
+    token.kind === "string" &&
+    token.isInterpolated !== true &&
+    token.isUnterminated !== true &&
+    !CODE_IN_STRING.test(token.text)
+  );
+}
+
+/** Whether a `//` or `/*` at `start` can open a comment; the `//` of a URL in JSX text (`https://...`) cannot. */
+export function isCommentStart(text: string, start: number): boolean {
+  return text[start - 1] !== ":";
+}
+
+/**
+ * Words that occur in the source more often than the tokenizer read them as an identifier or in a plain string:
+ * inside a template hole, a regular expression, or after a quote or `/` of JSX text the tokenizer took for one.
+ */
+export function readHiddenWords(text: string): Set<string> {
+  let code = "";
+  let offset = 0;
+  const tokens = tokenize(text, "typescript", (start, end) => {
+    if (!isCommentStart(text, start)) return;
+    code += `${text.slice(offset, start)} `;
+    offset = end;
+  });
+  code += text.slice(offset);
+  const unread = new Map<string, number>();
+  const count = (word: string, by: number) => unread.set(word, (unread.get(word) ?? 0) + by);
+  for (const [word] of code.matchAll(WORD)) count(word, 1);
+  for (const token of tokens) {
+    if (token.kind === "identifier") count(token.text, -1);
+    else if (isPlainString(token)) for (const [word] of token.text.matchAll(WORD)) count(word, -1);
+  }
+  return new Set([...unread].flatMap(([word, occurrences]) => (occurrences > 0 ? [word] : [])));
+}
+
+/**
+ * Every identifier in a TypeScript source, for finding which client functions it references. Words the
+ * tokenizer did not read as code count too: a reader miss must read as "called".
+ */
 export function readIdentifiers(text: string): Set<string> {
-  const identifiers = new Set<string>();
+  const identifiers = readHiddenWords(text);
   for (const token of tokenize(text, "typescript")) {
     if (token.kind === "identifier") identifiers.add(token.text);
-    // A call inside a template hole, such as `` `${petsClient.getPet(id)}` ``, still references the client.
-    for (const hole of token.holes ?? []) {
-      for (const identifier of readIdentifiers(hole)) identifiers.add(identifier);
-    }
   }
   return identifiers;
 }
