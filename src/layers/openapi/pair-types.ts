@@ -149,6 +149,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
 
   function writeAsIs(use: TypeUse | undefined): unknown {
     const schemas = use?.parts.map(({ schema }) => schema);
+    if (use?.isNullable) return { nullable: true, allOf: schemas };
     return schemas?.length === 1 ? schemas[0] : schemas && { allOf: schemas };
   }
 
