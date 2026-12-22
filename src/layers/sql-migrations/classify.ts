@@ -93,13 +93,15 @@ type ClassifyOptions = {
 type LocatedMatch = { match: RuleMatch | SequenceReset | DefaultChange; line: number; order: number };
 
 /**
- * Statement positions across all new migrations of a source, where each object is defined, and which ones are new;
- * `treatsAllAsOld` leaves that set empty.
+ * Statement positions across all new migrations of a source, where each object is defined, which ones are new, which
+ * names a rename made, and which names older objects lost; `treatsAllAsOld` leaves the sets of new things empty.
  */
 type Walk = {
   order: number;
   definedAt: Map<string, number>;
   newObjects: Set<string>;
+  renamedTo: Set<string>;
+  oldNames: Set<string>;
   treatsAllAsOld: boolean;
 };
 
@@ -107,6 +109,8 @@ const createWalk = (treatsAllAsOld = false): Walk => ({
   order: 0,
   definedAt: new Map(),
   newObjects: new Set(),
+  renamedTo: new Set(),
+  oldNames: new Set(),
   treatsAllAsOld,
 });
 
@@ -131,7 +135,10 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     if (defined !== null) {
       walk.definedAt.set(defined.key, walk.order);
       // In a `DO` block a condition or an exception handler may let the statement meet an existing object.
-      if (defined.isNew && depth === 0 && !walk.treatsAllAsOld) walk.newObjects.add(defined.key);
+      if (depth === 0 && !walk.treatsAllAsOld && !walk.oldNames.has(defined.key)) {
+        if (defined.isNew) walk.newObjects.add(defined.key);
+        if (defined.isRenamed) walk.renamedTo.add(defined.key);
+      }
     }
     if (dialect === "sqlserver" && TSQL_CHECK.test(statement.sql)) {
       for (const word of getWords(statement.sql)) checkedWords.add(word);
@@ -149,9 +156,12 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
         if (match.kind === "rule" && match.mayExist === false && isGuarded(match.column ?? "", depth)) {
           match.mayExist = true;
         }
-        // No old build uses the first name of an object that these migrations create.
-        if (match.kind === "rule" && match.isRename && walk.newObjects.has(match.droppedObject ?? ""))
-          continue;
+        // No old build uses the first name of an object that these migrations create, or a name that they gave.
+        if (match.kind === "rule" && match.droppedObject !== undefined) {
+          const name = match.droppedObject;
+          if (walk.renamedTo.delete(name) || (match.isRename && walk.newObjects.has(name))) continue;
+          walk.oldNames.add(name);
+        }
         if (!isSessionTable(match.table, dialect)) located.push({ match, line, order: walk.order });
       } else if (depth < MAX_NESTING) {
         const nestedLine =

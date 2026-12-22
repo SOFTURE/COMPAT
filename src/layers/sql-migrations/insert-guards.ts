@@ -7,6 +7,7 @@ const IF_NOT_EXISTS = /^IF\s+NOT\s+EXISTS\s*\(/i;
 const CHECKED_TABLE = new RegExp(`\\bFROM\\s+(${NAME_PATTERN})`, "gi");
 /** `Id = 3` or `Id IN (3, 4)`, the column quoted or not. */
 const CHECKED_IDS = /(?<![\w$#@])["[`]?id["\]`]?\s*(?:=|IN\s*\()\s*(-?\d+(?:\s*,\s*-?\d+)*)/gi;
+const UPSERT = /\bON\s+CONFLICT\b.*\bDO\s+UPDATE\b/is;
 const ON_CONFLICT = /\bON\s+CONFLICT\b\s*(\()?/i;
 
 /** What the `IF NOT EXISTS (<query>)` statements of a migration look for in one table. */
@@ -43,6 +44,11 @@ function handlesIdConflict(source: string, idColumn: string, dialect: SqlDialect
   const open = conflict.index + conflict[0].length - 1;
   const columns = splitTopLevel(source.slice(open + 1, findClosingParen(source, open, dialect)), dialect);
   return columns.some((column) => unquoteIdentifier(column).toLowerCase() === idColumn.toLowerCase());
+}
+
+/** Whether the insert overwrites rows that exist already: `ON CONFLICT ... DO UPDATE`. `source` is its text after the columns. */
+export function isUpsert(source: string, dialect: SqlDialect): boolean {
+  return dialect === "postgres" && UPSERT.test(maskLiterals(source, dialect));
 }
 
 type InsertGuardOptions = {

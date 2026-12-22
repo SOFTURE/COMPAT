@@ -313,16 +313,19 @@ const TSQL_LINE_STATEMENT =
 export const TSQL_UPDATE_STATISTICS = /^UPDATE\s+STATISTICS\b/i;
 const CASE_WORD = /(?:CASE|END)\b/iy;
 
-/** Whether the code just before `index`, ignoring whitespace, is the word `THEN` (a `MERGE` clause). */
-function isAfterThen(text: string, index: number): boolean {
+/**
+ * Whether the code just before `index`, ignoring whitespace, cannot end a statement: `THEN` (a `MERGE` clause), or a
+ * comma or the first word of a permission list (`GRANT SELECT,\n INSERT`).
+ */
+function isAfterOpenClause(text: string, index: number): boolean {
   let end = index;
   while (end > 0 && /\s/.test(text[end - 1] as string)) end -= 1;
-  return /(?:^|\W)THEN$/i.test(text.slice(Math.max(0, end - 5), end));
+  return /(?:,|(?:^|\W)(?:THEN|GRANT|DENY|REVOKE))$/i.test(text.slice(Math.max(0, end - 7), end));
 }
 
 /**
  * Offset of the next T-SQL statement inside `sql` after `from` (a line starting with a statement word,
- * outside parentheses, quotes and `CASE ... END`, not right after a `MERGE` clause's `THEN`), or -1.
+ * outside parentheses, quotes and `CASE ... END`, not right after a comma or a `MERGE` clause's `THEN`), or -1.
  * `sql` has no comments (`splitStatements` masks them).
  */
 export function findNextTsqlStatement(sql: string, from = 0): number {
@@ -346,7 +349,7 @@ export function findNextTsqlStatement(sql: string, from = 0): number {
     }
     if (isLineStart && depth === 0 && caseDepth === 0) {
       TSQL_LINE_STATEMENT.lastIndex = index;
-      if (TSQL_LINE_STATEMENT.test(sql) && !isAfterThen(sql, index)) return index;
+      if (TSQL_LINE_STATEMENT.test(sql) && !isAfterOpenClause(sql, index)) return index;
     }
     isLineStart = false;
     if (char === "(") depth += 1;

@@ -336,3 +336,56 @@ describe("persisted-enums layer", () => {
     });
   });
 });
+
+describe("persisted-enums layer with an enum that moved into the sources", () => {
+  const BEFORE = "public enum Status { A, B, C }";
+  const AFTER = "public enum Status { A, C }";
+
+  async function check(before: Record<string, string>, after: Record<string, string | null>) {
+    const other = createRepo([
+      { files: before, tag: "v1" },
+      { files: { "src/Domain/Status.cs": AFTER, ...after }, tag: "v2" },
+    ]);
+    try {
+      const opened = await Promise.all([
+        openRefTree({ repoDir: other.dir, ref: "v1", side: "base", tempRoot }),
+        openRefTree({ repoDir: other.dir, ref: "v2", side: "revision", tempRoot }),
+      ]);
+      if (!opened[0].ok || !opened[1].ok) throw new Error("cannot open refs");
+      const result = await persistedEnumsLayer.run({
+        config: { sources: "src/**/*.cs", enums: [{ kind: "named", name: "Status", storage: "string" }] },
+        base: opened[0].value,
+        revision: opened[1].value,
+        repoDir: other.dir,
+        tempDir: tempRoot,
+        env: process.env,
+        log: () => {},
+      });
+      return { findings: brief(result), notes: "notes" in result ? result.notes : [] };
+    } finally {
+      other.cleanup();
+    }
+  }
+
+  it("compares it with the base file that is gone", async () => {
+    const { findings } = await check({ "Domain/Status.cs": BEFORE }, { "Domain/Status.cs": null });
+    expect(findings).toEqual([["enum-member-removed", "breaking", "Status.B"]]);
+  });
+
+  it("does not compare it with another enum of the same name that stays", async () => {
+    const { findings } = await check({ "client/Status.cs": BEFORE }, {});
+    expect(findings).toEqual([["enum-added", "safe", "Status"]]);
+  });
+
+  it("prefers the file of the same name, and says when it cannot choose", async () => {
+    const before = { "Domain/Status.cs": BEFORE, "Dto/Dtos.cs": AFTER };
+    const chosen = await check(before, { "Domain/Status.cs": null, "Dto/Dtos.cs": null });
+    expect(chosen.findings).toEqual([["enum-member-removed", "breaking", "Status.B"]]);
+    const unclear = { "A/Enums.cs": BEFORE, "B/Enums.cs": AFTER };
+    const { findings, notes } = await check(unclear, { "A/Enums.cs": null, "B/Enums.cs": null });
+    expect(findings).toEqual([["enum-added", "safe", "Status"]]);
+    expect(notes).toContain(
+      'enum "Status" is declared at the base outside "sources" (A/Enums.cs, B/Enums.cs); its members are not compared',
+    );
+  });
+});

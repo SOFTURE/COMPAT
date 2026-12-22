@@ -99,6 +99,15 @@ export const persistedEnumsLayer = defineLayer({
     if (!baseIndex?.ok) return failed(baseIndex?.error ?? "cannot index the base sources", [], notes);
     if (!revisionIndex?.ok)
       return failed(revisionIndex?.error ?? "cannot index the revision sources", [], notes);
+    const outside = await addMovedDeclarations({
+      targets,
+      base: baseIndex.value.index,
+      revision: revisionIndex.value.index,
+      sides,
+      options: { read: readers.base, repoDir: context.repoDir, env: context.env },
+    });
+    if (!outside.ok) return failed(outside.error, [], notes);
+    notes.push(...outside.value);
     if (revisionIndex.value.ignored > 0) {
       notes.push(
         `${revisionIndex.value.ignored} file(s) matched by sources are neither C# nor TypeScript and were skipped`,
@@ -347,6 +356,63 @@ async function indexSources(options: IndexOptions): Promise<Result<{ index: Sour
   return ok({ index, ignored: paths.length - parseable.length });
 }
 
+type MovedOptions = {
+  targets: Target[];
+  base: SourceIndex;
+  revision: SourceIndex;
+  sides: Sides;
+  options: Pick<IndexOptions, "read" | "repoDir" | "env">;
+};
+
+/**
+ * Finds the base declaration of enums that only the revision declares in `sources`, in files that the revision no
+ * longer has: a project that moved into the globs did not add its enums. Adds them to the base index and returns a
+ * note for each one it cannot choose.
+ */
+async function addMovedDeclarations({
+  targets,
+  base,
+  revision,
+  sides,
+  options,
+}: MovedOptions): Promise<Result<string[]>> {
+  const names = targets
+    .map((target) => target.name)
+    .filter((name) => revision.byName.has(name) && !base.byName.has(name) && !base.unreadable.has(name));
+  if (names.length === 0) return ok([]);
+  const baseOptions = { ...options, tree: sides.base, sources: [] };
+  const [candidates, kept] = await Promise.all([
+    listFilesWithEnums(baseOptions),
+    sides.revision.listFiles("**"),
+  ]);
+  if (!candidates.ok) return candidates;
+  if (!kept.ok) return err(`cannot list revision files: ${kept.error}`);
+  const keptPaths = new Set(kept.value);
+  const pinnedFiles = [...candidates.value].filter((path) => !keptPaths.has(path));
+  const moved = await indexSources({ ...baseOptions, pinnedFiles });
+  if (!moved.ok) return moved;
+  const notes: string[] = [];
+  for (const name of names) {
+    const found = moved.value.index.byName.get(name) ?? [];
+    const fileNames = new Set(revision.byName.get(name)?.map((located) => getFileName(located.path)));
+    const sameFile = found.filter((located) => fileNames.has(getFileName(located.path)));
+    const [chosen, ...others] = found.length > 1 ? sameFile : found;
+    const unreadable = (moved.value.index.unreadable.get(name) ?? []).filter((entry) => !entry.isInComment);
+    if (chosen !== undefined && others.length === 0) base.byName.set(name, [chosen]);
+    else if (found.length + unreadable.length > 0) {
+      const paths = [...found, ...unreadable].map((located) => located.path).join(", ");
+      notes.push(
+        `enum "${name}" is declared at the base outside "sources" (${paths}); its members are not compared`,
+      );
+    }
+  }
+  return ok(notes);
+}
+
+function getFileName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
 /** `[start, end)` of every comment of a source file. */
 function findComments(text: string, language: SourceLanguage): [number, number][] {
   const comments: [number, number][] = [];
@@ -358,7 +424,9 @@ function findComments(text: string, language: SourceLanguage): [number, number][
  * Files of the commit that contain the word `enum`, from one `git grep` instead of reading every
  * source file, which costs a process per file on a large solution.
  */
-async function listFilesWithEnums(options: IndexOptions): Promise<Result<Set<string>>> {
+async function listFilesWithEnums(
+  options: Pick<IndexOptions, "tree" | "repoDir" | "env">,
+): Promise<Result<Set<string>>> {
   const { commit } = options.tree;
   const result = await runProcess({
     command: "git",

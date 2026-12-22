@@ -746,7 +746,10 @@ or a name that an older column had); making it NOT NULL keeps its class. A colum
 NULL with a default, and whose default they drop later (`DROP DEFAULT`, or `DROP CONSTRAINT` of the named default in
 T-SQL), is `add-required-column`, like one added without a default.
 
-`insert-explicit-id` looks at a column
+In T-SQL a statement is recognised after a `;`, a `GO` or at the start of a line, so only the first of several
+statements written on one line without `;` is read.
+
+`INSERT ... ON CONFLICT ... DO UPDATE` is `update-data`. `insert-explicit-id` looks at a column
 named `id` (any case) and at inserts under `SET IDENTITY_INSERT ... ON`; it reports the id range and the precondition (for example "production `max(Id) < 418`"). When the same migration later moves the
 table's identity sequence past those ids (`setval(...)` with `MAX(...)` or a higher literal, `ALTER SEQUENCE ...
 RESTART WITH n`, `ALTER TABLE ... ALTER COLUMN ... RESTART WITH n`), the sequence half of the precondition is
@@ -799,7 +802,9 @@ preconditions command turned `breaking` is never accepted by such an entry.
 ### seed
 
 Seed scripts that run on every deploy are compared row by row: per table and row key, across all files of a source.
-The row key is the `ON CONFLICT (...)` target, else the `MERGE ... ON` pairs, else the first column.
+The row key is the `ON CONFLICT (...)` target, else the `MERGE ... ON` pairs, else the first column. A seed that
+empties a table first (`TRUNCATE`, or `DELETE` without `WHERE`) overwrites changed rows and deletes the ones it no
+longer has, like a `MERGE` that deletes missing rows.
 
 ```json
 {
@@ -867,7 +872,7 @@ Enum members stored in the database must stay readable by both builds. The layer
 | `enum-member-renamed` | `breaking` for string storage; `needs-action` for int storage (the number is unchanged) |
 | `enum-member-renumbered` | `breaking` (int storage: existing rows change meaning) |
 | `enum-member-unresolved` | `needs-action`: the stored number cannot be computed without a compiler |
-| `enum-added` | `safe` |
+| `enum-added` | `safe`; an enum whose base file was outside `sources` and is gone from the revision counts as moved and is compared |
 | `enum-removed` | `needs-action` |
 | `enum-member-exposed-added` | `needs-action`, only for an enum with `exposed` (below) |
 

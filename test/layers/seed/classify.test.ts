@@ -93,6 +93,34 @@ describe("classifySeedFile: rows", () => {
     ]);
   });
 
+  it.each(["TRUNCATE t;", "TRUNCATE TABLE t;", "DELETE FROM t;"])(
+    "compares rows that the seed inserts again after %s as overwritten or deleted",
+    (clear) => {
+      const seed = (...tuples: string[]) => `${clear}\nINSERT INTO t (id, name) VALUES ${tuples.join(", ")};`;
+      const findings = classify(
+        seed("(1, 'a')", "(2, 'b')", "(3, 'c')"),
+        seed("(1, 'a')", "(2, 'z')", "(4, 'd')"),
+      );
+      const refill = "a seed that deletes every row and inserts its own again";
+      expect(
+        findings.map(({ finding }) => [finding.id, finding.class, finding.message.split(/[;:]/)[0]]),
+      ).toEqual([
+        ["row-changed", "needs-action", `changes 1 row(s) of t (id 2) in ${refill}`],
+        ["row-added", "safe", `adds 1 row(s) to t (id 4) in ${refill}`],
+        ["row-deleted", "needs-action", `drops 1 row(s) of t (id 3) from ${refill}`],
+      ]);
+      expect(findings[2]?.finding.evidence).toEqual([{ ...revisionTree, path: "db/seed.sql", line: 1 }]);
+    },
+  );
+
+  it("keeps a row removed next to a DELETE of some rows in the database", () => {
+    const seed = (tuples: string) =>
+      `DELETE FROM t WHERE id = 9;\nINSERT INTO t (id) VALUES ${tuples} ON CONFLICT DO NOTHING;`;
+    expect(summary(classify(seed("(1), (2)"), seed("(1)")))).toEqual([
+      ["row-removed", "safe", "db/seed.sql: t"],
+    ]);
+  });
+
   it("reports a BY SOURCE DELETE added to an unchanged MERGE", () => {
     const merge = (extra: string) =>
       `MERGE INTO Settings AS tg USING (VALUES (1, 'a')) AS s (Id, Name) ON tg.Id = s.Id WHEN MATCHED THEN UPDATE SET Name = s.Name WHEN NOT MATCHED THEN INSERT (Id, Name) VALUES (s.Id, s.Name)${extra};`;

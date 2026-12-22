@@ -333,6 +333,39 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it("gives no finding for dropping the name that these migrations gave a type", () => {
+    const sql = [
+      "ALTER TYPE status RENAME TO status_old;",
+      "CREATE TYPE status AS ENUM ('a');",
+      "DROP TYPE status_old;",
+    ];
+    expect(summary(classify([migration("0002", sql.join("\n"))]))).toEqual([
+      "object-redefined needs-action 0002: status",
+    ]);
+  });
+
+  it.each([
+    [
+      "renamed onto the old name",
+      "ALTER TYPE s RENAME TO s_old; CREATE TYPE s_new AS ENUM ('a'); ALTER TYPE s_new RENAME TO s; DROP TYPE s;",
+      ["object-redefined needs-action 0002: s", "drop-object breaking 0002: s"],
+    ],
+    [
+      "created again and renamed away",
+      "DROP VIEW v; CREATE VIEW v AS SELECT 1; ALTER VIEW v RENAME TO w;",
+      ["object-redefined needs-action 0002: v", "drop-object breaking 0002: v"],
+    ],
+  ])("reports an object that takes an old name and loses it: %s", (_, sql, expected) => {
+    expect(summary(classify([migration("0002", sql)]))).toEqual(expected);
+  });
+
+  it("does not read the permissions of a T-SQL GRANT as statements", () => {
+    const sql =
+      "GRANT SELECT,\n  INSERT,\n  UPDATE,\n  DELETE ON SCHEMA::dbo TO app\nDENY\n  DELETE ON dbo.t TO app\nDROP TABLE a";
+    const items = classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" });
+    expect(summary(items)).toEqual(["drop-table breaking 0002: a"]);
+  });
+
   it("reports the rename of a view that CREATE OR REPLACE may have found", () => {
     const sql = "CREATE OR REPLACE VIEW v AS SELECT 1;\nALTER VIEW v RENAME TO w;";
     expect(summary(classify([migration("0002", sql)]))).toEqual(["drop-object breaking 0002: v"]);
@@ -571,6 +604,7 @@ describe("classifyMigrations columns added by the new migrations", () => {
 
   it.each([
     ["DROP CONSTRAINT", "ALTER TABLE dbo.Users DROP CONSTRAINT DF_tmp"],
+    ["DROP without CONSTRAINT", "ALTER TABLE dbo.Users DROP DF_tmp"],
     ["a DROP list", "ALTER TABLE [dbo].[Users] DROP CONSTRAINT [CK_x], [df_tmp], COLUMN [Old]"],
   ])("reads the named T-SQL default dropped by %s", (_name, drop) => {
     const add = "ALTER TABLE dbo.Users ADD Status int NOT NULL CONSTRAINT DF_tmp DEFAULT (0)";

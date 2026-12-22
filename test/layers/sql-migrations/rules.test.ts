@@ -41,6 +41,28 @@ describe("matchStatement rules", () => {
       ["add-column safe pets.id2"],
     ],
     ["sqlserver", "ALTER TABLE [Pets] ADD [Rank] int NOT NULL DEFAULT 0", ["add-column safe Pets.Rank"]],
+    ["sqlserver", "ALTER TABLE Pets DROP FK_Pets_Owners, CK_Pets", []],
+    [
+      "sqlserver",
+      "ALTER TABLE Pets\nDROP\n  COLUMN Url, Name",
+      ["drop-column breaking Pets.Url", "drop-column breaking Pets.Name"],
+    ],
+    ["postgres", "ALTER TABLE pets DROP fk_url", ["drop-column breaking pets.fk_url"]],
+    [
+      "postgres",
+      "INSERT INTO settings (key, value) VALUES ('a', 'b') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+      ["update-data needs-action settings"],
+    ],
+    [
+      "postgres",
+      "INSERT INTO pets (id, name) SELECT id, name FROM old ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name",
+      ["insert-explicit-id needs-action pets", "update-data needs-action pets"],
+    ],
+    [
+      "postgres",
+      "INSERT INTO settings (key, value) VALUES ('ON CONFLICT DO UPDATE', 'b') ON CONFLICT DO NOTHING",
+      [],
+    ],
     ["sqlserver", "ALTER TABLE [Pets] ADD [Total] AS ([A] + [B])", ["add-column safe Pets.Total"]],
     ["postgres", 'ALTER TABLE "Pets" ADD "Owner" text NOT NULL', ["add-required-column breaking Pets.Owner"]],
     [

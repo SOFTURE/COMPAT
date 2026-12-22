@@ -1,6 +1,6 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import type { Evidence, Finding, FindingClass } from "../../model/finding.js";
-import { IDENTIFIER_PATTERN, type SqlName, unquoteIdentifier } from "../../sql/identifiers.js";
+import { IDENTIFIER_PATTERN, NAME_PATTERN, type SqlName, unquoteIdentifier } from "../../sql/identifiers.js";
 import type { ConflictMode, SeedRow, SeedStatement } from "./seed-statements.js";
 
 export const SEED_LAYER = "seed";
@@ -156,7 +156,16 @@ function describeKeyColumns(table: TableRows): string {
 
 type RowGroup = { id: SeedRuleId; rows: KeyedRow[]; tree: TreeRef };
 
-function getRowMessage(id: SeedRuleId, table: TableRows, rows: KeyedRow[], byContent: boolean): string {
+type RowMessageOptions = {
+  id: SeedRuleId;
+  table: TableRows;
+  rows: KeyedRow[];
+  byContent: boolean;
+  /** Whether the seed deletes every row of the table and inserts its own again. */
+  isRefilled: boolean;
+};
+
+function getRowMessage({ id, table, rows, byContent, isRefilled }: RowMessageOptions): string {
   const name = table.table.display;
   const keys = byContent
     ? `rows cannot be told apart by ${describeKeyColumns(table)}, so they are compared whole: ${describeKeys(rows)}`
@@ -164,17 +173,19 @@ function getRowMessage(id: SeedRuleId, table: TableRows, rows: KeyedRow[], byCon
   const count = `${rows.length} row(s)`;
   switch (id) {
     case "row-added":
-      return `adds ${count} to ${name} (${keys}) under ${MODE_TEXT[rows[0]?.mode ?? "update"]}${ROW_ADDED_SAFE_CLAUSE}`;
+      return `adds ${count} to ${name} (${keys}) ${isRefilled ? "in a seed that deletes every row and inserts its own again" : `under ${MODE_TEXT[rows[0]?.mode ?? "update"]}`}${ROW_ADDED_SAFE_CLAUSE}`;
     case "row-removed":
       return `no longer seeds ${count} of ${name} (${keys}); the rows stay in databases that have them`;
     case "row-added-skipped":
       return `adds ${count} to ${name} (${keys}) inside an IF NOT EXISTS block that is already false where the table has rows: those databases skip the whole block, so they never get these rows`;
     case "row-changed":
+      if (isRefilled)
+        return `changes ${count} of ${name} (${keys}) in a seed that deletes every row and inserts its own again: every deploy overwrites the production rows, old builds read the new values, and a rollback does not restore the old ones`;
       return `changes ${count} of ${name} (${keys}), or the upsert that writes them, under an upsert: every deploy overwrites the production rows, old builds read the new values, and a rollback does not restore the old ones`;
     case "row-change-ignored":
       return `changes ${count} of ${name} (${keys}) under a guard that skips existing rows: databases that already have them keep the old values; only empty databases get the change`;
     case "row-deleted":
-      return `drops ${count} of ${name} (${keys}) from a MERGE that deletes rows missing from its source: the deploy deletes them from production, and old builds may still need them`;
+      return `drops ${count} of ${name} (${keys}) from ${isRefilled ? "a seed that deletes every row and inserts its own again" : "a MERGE that deletes rows missing from its source"}: the deploy deletes them from production, and old builds may still need them`;
     default:
       return `inserts ${count} into ${name} (${keys}) without a conflict guard: the seed runs on every deploy, so the insert fails on a duplicate key or adds the rows again`;
   }
@@ -238,6 +249,16 @@ function isRowGuard(guard: string, keyColumns: string[]): boolean {
   return keyColumns.some((column) => names.includes(column.toUpperCase()));
 }
 
+/** A `DELETE` of the whole table, as normalised text. */
+const DELETE_ALL = new RegExp(`^DELETE\\s+(?:FROM\\s+)?(?:ONLY\\s+)?${NAME_PATTERN}$`, "i");
+
+function clearsTable(statement: Located, tableKey: string): boolean {
+  if (statement.kind !== "truncate" && statement.kind !== "delete") return false;
+  return (
+    statement.table.key === tableKey && (statement.kind === "truncate" || DELETE_ALL.test(statement.text))
+  );
+}
+
 function compareRows(options: ClassifySeedSourceOptions, base: Located[], revision: Located[]) {
   const baseTables = collectRows(base);
   const revisionTables = collectRows(revision);
@@ -255,6 +276,9 @@ function compareRows(options: ClassifySeedSourceOptions, base: Located[], revisi
     const byContent = Boolean(before?.hasDuplicateKeys || after?.hasDuplicateKeys);
     const beforeRows = indexRows(before?.rows ?? [], byContent);
     const afterRows = indexRows(after?.rows ?? [], byContent);
+    // A seed that empties the table first writes every row again, whatever guards its inserts.
+    const clearings: Location[] = revision.filter((item) => clearsTable(item, tableKey));
+    const isRefilled = clearings.length > 0;
     const groups = new Map<SeedRuleId, RowGroup>();
     const add = (id: SeedRuleId, row: KeyedRow, tree: TreeRef) => {
       const group = groups.get(id) ?? { id, rows: [], tree };
@@ -264,13 +288,15 @@ function compareRows(options: ClassifySeedSourceOptions, base: Located[], revisi
     for (const [key, row] of afterRows) {
       const old = beforeRows.get(key);
       if (old !== undefined && isSameRow(old, row)) continue;
-      if (row.mode === "none") add("insert-unguarded", row, options.revisionTree);
+      const mode = isRefilled ? "update" : row.mode;
+      if (mode === "none") add("insert-unguarded", row, options.revisionTree);
       else if (old !== undefined)
-        add(row.mode === "update" ? "row-changed" : "row-change-ignored", row, options.revisionTree);
+        add(mode === "update" ? "row-changed" : "row-change-ignored", row, options.revisionTree);
       // Keyed by content, an upsert's changed row cannot be told from a new one; assume the worse.
-      else if (byContent && before !== undefined && row.mode === "update")
+      else if (byContent && before !== undefined && mode === "update")
         add("row-changed", row, options.revisionTree);
       else if (
+        !isRefilled &&
         row.guard !== null &&
         (baseGuards.has(row.guard) || (before !== undefined && !isRowGuard(row.guard, table.keyColumns)))
       )
@@ -279,7 +305,7 @@ function compareRows(options: ClassifySeedSourceOptions, base: Located[], revisi
     }
     for (const [key, row] of beforeRows) {
       if (afterRows.has(key)) continue;
-      if (after?.deletesMissing) add("row-deleted", row, options.revisionTree);
+      if (isRefilled || after?.deletesMissing) add("row-deleted", row, options.revisionTree);
       else add("row-removed", row, options.baseTree);
     }
     const deletingMerges: Location[] = revision.filter(
@@ -297,14 +323,15 @@ function compareRows(options: ClassifySeedSourceOptions, base: Located[], revisi
       );
     }
     for (const group of groups.values()) {
-      // A deleted row has no revision line of its own; point at the deleting MERGE.
-      const locations = group.id === "row-deleted" ? deletingMerges : group.rows;
+      // A deleted row has no revision line of its own; point at the statement that deletes it.
+      const deleting = isRefilled ? clearings : deletingMerges;
+      const locations = group.id === "row-deleted" ? deleting : group.rows;
       findings.push(
         buildFinding(options, {
           id: group.id,
           object: table.table.display,
           path: (locations[0] as Location).path,
-          message: getRowMessage(group.id, table, group.rows, byContent),
+          message: getRowMessage({ ...group, table, byContent, isRefilled }),
           evidence: buildEvidence(group.tree, locations),
           ...(LITERAL_RULES.has(group.id) ? { literals: getLiterals(group.rows) } : {}),
         }),

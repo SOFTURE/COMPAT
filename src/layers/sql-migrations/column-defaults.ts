@@ -33,8 +33,11 @@ export function matchDefaultChanges(sql: string, dialect: SqlDialect): DefaultCh
     const added = ADD_DEFAULT.exec(action);
     if (/^(?:ADD|ALTER|DROP)\b/i.test(action)) isDropList = /^DROP\b/i.test(action);
     const kind = isDropList ? LISTED_KIND.exec(action) : null;
+    const bareDrop = kind === null ? /^DROP\s+/i.exec(action) : null;
     if (!isDropList) isConstraintList = false;
     else if (kind) isConstraintList = (kind[1] as string).toUpperCase() === "CONSTRAINT";
+    // T-SQL drops a constraint unless the action says `COLUMN`.
+    else if (dialect === "sqlserver" && bareDrop) isConstraintList = true;
     if (set) {
       const column = unquoteIdentifier(set[1] as string);
       changes.push({ kind: "default-set", table, column, constraint: null });
@@ -43,7 +46,7 @@ export function matchDefaultChanges(sql: string, dialect: SqlDialect): DefaultCh
       const column = unquoteIdentifier(added[2] as string);
       changes.push({ kind: "default-set", table, column, constraint });
     } else if (isConstraintList) {
-      const dropped = LISTED_CONSTRAINT.exec(action.slice(kind?.[0].length ?? 0));
+      const dropped = LISTED_CONSTRAINT.exec(action.slice((kind ?? bareDrop)?.[0].length ?? 0));
       if (!dropped) continue;
       changes.push({
         kind: "constraint-dropped",

@@ -17,7 +17,7 @@ import {
   splitTopLevel,
   TSQL_UPDATE_STATISTICS,
 } from "../../sql/statements.js";
-import { type ExistenceChecks, isGuardedInsert } from "./insert-guards.js";
+import { type ExistenceChecks, isGuardedInsert, isUpsert } from "./insert-guards.js";
 
 export const RULE_CLASSES = {
   "create-schema": "safe",
@@ -393,6 +393,9 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
       verb = "drop-constraint";
     } else if (/^DROP\s+(?:PRIMARY|FOREIGN|INDEX|PERIOD\s+FOR|SYSTEM)\b/i.test(action)) {
       verb = "other";
+    } else if (dialect === "sqlserver" && /^DROP\s+(?!\s|COLUMN\b)/i.test(action)) {
+      // T-SQL drops a constraint unless the action says `COLUMN`.
+      verb = "drop-constraint";
     } else if (/^DROP\b/i.test(action)) {
       verb = "drop-column";
       matches.push(
@@ -523,12 +526,21 @@ function matchInsert({ sql, match, dialect, context }: MatchInsertOptions): Rule
   const close = rest.startsWith("(") ? findClosingParen(rest, 0, dialect) : -1;
   const columns = close === -1 ? [] : splitTopLevel(rest.slice(1, close), dialect).map(unquoteIdentifier);
   const idIndex = columns.findIndex((column) => column.toLowerCase() === ID_COLUMN);
-  const isIdentityInsert = context.identityInsertTables.has(table.key);
-  if (idIndex === -1 && !isIdentityInsert) return [];
   const source = rest
     .slice(close + 1)
     .trim()
     .replace(/^OVERRIDING\s+(?:SYSTEM|USER)\s+VALUE\s+/i, "");
+  const updates = isUpsert(source, dialect)
+    ? [
+        rule(
+          "update-data",
+          table,
+          table.display,
+          `updates rows of ${table.display} that exist already (ON CONFLICT ... DO UPDATE): old builds keep running on the changed data, and a rollback does not undo it`,
+        ),
+      ]
+    : [];
+  if (idIndex === -1 && !context.identityInsertTables.has(table.key)) return updates;
   const values = idIndex === -1 ? null : readValues(source, idIndex, dialect);
   const idColumn = idIndex === -1 ? null : (columns[idIndex] as string);
   const checks = context.existenceChecks ?? new Map();
@@ -545,6 +557,7 @@ function matchInsert({ sql, match, dialect, context }: MatchInsertOptions): Rule
       ...rule("insert-explicit-id", table, table.display, describeExplicitIds(table, explicitIds)),
       explicitIds,
     },
+    ...updates,
   ];
 }
 
@@ -723,19 +736,23 @@ function getObjectKey(kind: string, name: SqlName): string {
 /**
  * The view, function, type or other object that a `CREATE` statement defines, or that takes a new name;
  * `null` for any other statement. `key` is comparable with `RuleMatch.droppedObject`. `isNew`: the
- * statement only succeeds when no such object exists.
+ * statement only succeeds when no such object exists. `isRenamed`: the object existed under another name.
  */
-export function getDefinedObject(sql: string, dialect: SqlDialect): { key: string; isNew: boolean } | null {
+export function getDefinedObject(
+  sql: string,
+  dialect: SqlDialect,
+): { key: string; isNew: boolean; isRenamed: boolean } | null {
   const created = DEFINED_OBJECT.exec(sql);
   if (created) {
     const key = getObjectKey(created[1] as string, parseName(created[2] as string, dialect));
-    return { key, isNew: !/^CREATE\s+(?:OR\s|(?:MATERIALIZED\s+)?\w+\s+IF\s+NOT\s)/i.test(sql) };
+    const isNew = !/^CREATE\s+(?:OR\s|(?:MATERIALIZED\s+)?\w+\s+IF\s+NOT\s)/i.test(sql);
+    return { key, isNew, isRenamed: false };
   }
   const renamed = dialect === "postgres" ? OBJECT_RENAME.exec(sql) : null;
   if (!renamed) return null;
   const { parts } = parseName(renamed[2] as string, dialect);
   const target = parseName([...parts.slice(0, -1).map((part) => `"${part}"`), renamed[3]].join("."), dialect);
-  return { key: getObjectKey(renamed[1] as string, target), isNew: false };
+  return { key: getObjectKey(renamed[1] as string, target), isNew: false, isRenamed: true };
 }
 
 /**
