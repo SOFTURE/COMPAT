@@ -637,8 +637,10 @@ It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 
 yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
 `axios.get("api/pets")`, or `api.get("pets")` of a client made with axios, ky or got) the reader could not turn into an operation, or `sources` that match no file fail the layer
 and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
-characters it holds (`/odata/Products({key})`). A text that such a line only looks for (`path.startsWith("/")`), a scheme
-that it replaces and the `/` in front of a path that every caller of the function writes out are no URL. A path whose HTTP method cannot be read, or may be
+characters it holds (`/odata/Products({key})`). A path that code puts together
+(`[base, "pets", id].join("/")`, `concat`, `new URL("pets", base)`, `urlJoin(base, "pets")`, a `pathname` that is set) is read
+as well; an array that changes on the way (`parts.push("pets")`) fails the layer. A text that such a line only looks for
+(`path.startsWith("/")`), a scheme or slashes that it replaces (`url.replace(/\/$/, "")`) and the `/` in front of a path that every caller of the function writes out are no URL. A path whose HTTP method cannot be read, or may be
 one of several (`method = id ? "PUT" : "POST"`, another request in the same function), counts as called with every
 method. A function that only returns a path (`getListPetsUrl` of an orval fetch client) gives it to the functions that
 request it, and counts with every method where `sources` name it; the path in a cache key (`getListPetsQueryKey`) is no

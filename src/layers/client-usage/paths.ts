@@ -88,6 +88,23 @@ function isConstantPath(clientPath: string, specPath: string): boolean {
     .every((segment, at) => isSameSegment(segment, tail[at] as string));
 }
 
+/** Whether a path of the client already stands for another one, by a constant hole or a hole glued to its end. */
+export function isPathCovered(known: string, path: string): boolean {
+  const written = toSegments(path.replaceAll(CONSTANT_HOLE, "{}"));
+  return getPossiblePaths(known).some((possible) => {
+    const segments = toSegments(possible);
+    return (
+      segments.length === written.length &&
+      segments.some((segment) => /[^{}=]/.test(segment)) &&
+      segments.every(
+        (segment, at) =>
+          segment.replaceAll(CONSTANT_HOLE, "{}") === written[at] ||
+          isSameSegment(segment, written[at] as string),
+      )
+    );
+  });
+}
+
 /**
  * Whether a client writes a value into a path parameter of the spec: `/settings/theme` for `/settings/{}`, `/v1/pets`
  * for `/v{}/pets`. Aligned at the end like any other client path, with at least one segment in common.

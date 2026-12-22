@@ -1,5 +1,6 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { createLineLocator } from "../text.js";
+import { findBuiltPaths } from "./built-paths.js";
 import {
   CONTROL_WORDS,
   type Declaration,
@@ -15,7 +16,7 @@ import {
   readCalleeName,
   skipGenericBackwards,
 } from "./declarations.js";
-import { CONSTANT_HOLE, HTTP_METHODS, type HttpMethod, normalizePath } from "./paths.js";
+import { CONSTANT_HOLE, HTTP_METHODS, type HttpMethod, isPathCovered, normalizePath } from "./paths.js";
 import { type RequestBody, readRequestBody } from "./request-body.js";
 import { isSeparator } from "./separators.js";
 import {
@@ -494,6 +495,8 @@ type OperationRead = {
   operations: ClientOperation[];
   /** Indexes of the string tokens the operations were read from. */
   read: Set<number>;
+  /** Indexes of the first tokens of expressions that build a request path the reader cannot tell. */
+  unreadable: number[];
   /** Indexes of the name tokens of the functions the operations were read from. */
   declared: Set<number>;
   /** These functions: inside one its name is a parameter (`createPet = (createPet: CreatePet) => ...`) or a recursion. */
@@ -543,9 +546,75 @@ function readOperations(s: Scan): OperationRead {
       for (const item of [path, ...others])
         returned.push({ path: item, line: token.line, declaration, role });
   }
+  const unreadable = addBuiltPaths(s, { operations, returned, read, declared, functions });
   operations.push(...readReturnedPaths(s, returned, { operations, declared, functions }));
   operations.sort((a, b) => a.line - b.line);
-  return { operations: operations.map(toPlainPath), read, declared, functions };
+  return { operations: operations.map(toPlainPath), read, unreadable, declared, functions };
+}
+
+type KnownPath = Pick<ClientOperation, "path" | "line">;
+
+/** Adds the paths that code builds (see `findBuiltPaths`), and gives the places that build one it cannot tell. */
+function addBuiltPaths(
+  s: Scan,
+  found: Omit<OperationRead, "unreadable"> & { returned: readonly ReturnedPath[] },
+): number[] {
+  const unreadable: number[] = [];
+  const { operations, returned, read, declared, functions } = found;
+  const byLine = new Map<number, KnownPath[]>();
+  const byFunction = new Map<string, ClientOperation[]>();
+  const append = <K, V>(map: Map<K, V[]>, key: K, value: V) => {
+    const values = map.get(key);
+    if (values === undefined) map.set(key, [value]);
+    else values.push(value);
+  };
+  const addKnown = (operation: ClientOperation) => {
+    append(byLine, operation.line, operation);
+    if (operation.functionName !== undefined) append(byFunction, operation.functionName, operation);
+  };
+  operations.forEach(addKnown);
+  for (const item of returned) append(byLine, item.line, item);
+  const clients = findHttpClients(s);
+  const built = findBuiltPaths({
+    s,
+    scanTokens,
+    isParameter: (index, expression) => isParameterHole(s, index, expression),
+    isRequest: (open) => {
+      const name = readCalleeName(s, open);
+      const isClient = clients.has(name ?? "") || isClientRequest(s, open, clients);
+      const isRequest = isClient || (name !== undefined && REQUEST_NAME.test(name));
+      // What is written with a `/` there and was not read is reported as such.
+      const isReported = findRequestStrings(s, open).some(
+        (index) => s.tokens[index]?.text.includes("/") && !read.has(index),
+      );
+      return isRequest && !isReported && !isRelativeRequest(s, open, clients);
+    },
+  });
+  for (const { start, end, paths } of built) {
+    if (paths.length === 0) {
+      unreadable.push(start);
+      continue;
+    }
+    for (let part = start; part < end; part++) read.add(part);
+    const [from, to] = [s.tokens[start]?.line ?? 0, s.tokens[end - 1]?.line ?? 0];
+    const declaration = findDeclaration(s, start);
+    const request = readRequest(s, start, declaration);
+    const isKnown = (path: string) => {
+      const isRead = (item: KnownPath) => isPathCovered(item.path, path);
+      for (let line = from; line <= to; line++) if (byLine.get(line)?.some(isRead)) return true;
+      const own = request.functionName === undefined ? undefined : byFunction.get(request.functionName);
+      return own?.some((item) => ["*", request.method].includes(item.method) && isRead(item)) === true;
+    };
+    const added = paths.filter((path) => !isKnown(path));
+    if (added.length === 0) continue;
+    if (declaration !== undefined) {
+      declared.add(declaration.nameIndex);
+      functions.set(declaration.nameIndex, declaration);
+    }
+    for (const path of added) addKnown({ ...request, path });
+    operations.push(...added.map((path) => ({ ...request, path })));
+  }
+  return unreadable;
 }
 
 /** The operation with its constant holes as parameters in `path`, and as they are in `pathPattern`. */
@@ -629,7 +698,7 @@ const MAX_RETURNED_THROUGH = 4;
 function readReturnedPaths(
   s: Scan,
   returned: readonly ReturnedPath[],
-  { operations, declared, functions }: Omit<OperationRead, "read">,
+  { operations, declared, functions }: Pick<OperationRead, "operations" | "declared" | "functions">,
 ): ClientOperation[] {
   const found: ClientOperation[] = [];
   const keys = returned.filter(({ role }) => role === "key");
@@ -902,8 +971,8 @@ function findWrappers(s: Scan, referenced: ReadonlySet<string>): Map<string, Set
  * openapi-typescript `paths`. Such a string is a request the reader missed, so the caller must not treat its operation
  * as "not called".
  */
-function findUnreadUrls(s: Scan, read: Set<number>): UnreadUrl[] {
-  const found = new Set<number>();
+function findUnreadUrls(s: Scan, { read, unreadable }: OperationRead): UnreadUrl[] {
+  const found = new Set<number>(unreadable);
   const add = (index: number) => {
     const token = s.tokens[index] as Token;
     if (token.kind === "string" && token.text.includes("/") && !read.has(index)) found.add(index);
@@ -961,6 +1030,12 @@ function isRelativeRequest(s: Scan, open: number, clients: ReadonlySet<string>):
   const url = s.tokens[open + 1];
   if (url?.kind !== "string" || !/^[\w-]+$/.test(url.text) || toMethod(readCalleeName(s, open)) === undefined)
     return false;
+  return isClientRequest(s, open, clients);
+}
+
+/** Whether the call at `open` is one of a method of an HTTP client: `api.get<Pet>(`. */
+function isClientRequest(s: Scan, open: number, clients: ReadonlySet<string>): boolean {
+  if (toMethod(readCalleeName(s, open)) === undefined) return false;
   const callee = countClosedAngles(s.tokens[open - 1]) > 0 ? skipGenericBackwards(s.tokens, open - 1) : open;
   return isPunctuation(s.tokens[callee - 2], ".") && clients.has(s.tokens[callee - 3]?.text ?? "");
 }
@@ -1294,7 +1369,7 @@ export function readTypescriptClient(text: string): ClientModel {
   if (doubtLine !== undefined) {
     return {
       operations: read.operations.map(({ method, path, line }) => ({ method, path, line })),
-      unreadUrls: findUnreadUrls(s, read.read),
+      unreadUrls: findUnreadUrls(s, read),
       types: new Map(),
       literalTypes: new Set(),
       typeValues: new Map(),
@@ -1307,7 +1382,7 @@ export function readTypescriptClient(text: string): ClientModel {
   const literalTypes = readLiteralTypes(s);
   return {
     operations: read.operations,
-    unreadUrls: findUnreadUrls(s, read.read),
+    unreadUrls: findUnreadUrls(s, read),
     types: readTypes(s),
     literalTypes,
     typeValues: readTypeValues(s, {
@@ -1352,11 +1427,11 @@ function withoutTypes(s: Scan): Scan {
 export function readPassedOnFile(text: string): { s: Scan; operations: ClientOperation[] } {
   const { s, doubtLine } = scanSource(text);
   const code = markConstantHoles(doubtLine === undefined ? withoutTypes(s) : s);
-  const { operations, read } = readOperations(code);
+  const read = readOperations(code);
   const unread = findUnreadUrls(code, read).map(
     ({ text: url, line }): ClientOperation => ({ method: "*", path: normalizePath(`/${url}`), line }),
   );
-  return { s, operations: [...operations, ...unread] };
+  return { s, operations: [...read.operations, ...unread] };
 }
 
 const WORD = /(?<![\w$\u00c0-\uffff])[A-Za-z_$\u00c0-\uffff][\w$\u00c0-\uffff]*/g;

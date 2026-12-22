@@ -97,12 +97,26 @@ export function isSeparator(source: Source, index: number): boolean {
   const method = findMethod(s, index);
   if (method !== undefined && SEARCHES.has(method)) return true;
   if (method !== undefined && REPLACES.has(method)) {
+    const isPutIn = isPunctuation(s.tokens[index - 1], ",");
+    if (!isPutIn) return NO_PATH.test(text);
+    const [searched, pattern] = [s.tokens[index - 2], s.tokens[index - 2]?.regexAfter];
     // A `/` put in for anything but slashes makes a path: `"pets-1".replace("-", "/")`.
-    const searched = isPunctuation(s.tokens[index - 1], ",") ? s.tokens[index - 2] : undefined;
-    const isPutIn = text === "/" && isPunctuation(s.tokens[index - 1], ",");
-    return NO_PATH.test(text) && (!isPutIn || (searched?.kind === "string" && NO_PATH.test(searched.text)));
+    const isForSlashes =
+      pattern === undefined
+        ? searched?.kind === "string" && NO_PATH.test(searched.text)
+        : isSlashPattern(pattern);
+    if (!isForSlashes || !NO_PATH.test(text.replace(/\$[\d&]/g, ""))) return false;
+    // `path.replace(/^\/?/, "/")` puts a slash in front of a path that has none.
+    return !/\/[?*]/.test(pattern ?? "") || hasReadCallers(source, index);
   }
-  if (text !== "/" || !joinsParameter(source, index)) return false;
-  const helper = findDeclaration(s, index);
+  return text === "/" && joinsParameter(source, index) && hasReadCallers(source, index);
+}
+
+/** Whether a pattern finds slashes, and what stands around them only by a sign: `\/+`, `^\/`, `([^:])\/{2,}`, `[/]+$`. */
+const isSlashPattern = (pattern: string) =>
+  pattern.includes("/") && /^[\\/^$+*?()[\]<!:=|]*$/.test(pattern.replace(/\{\d{1,4},?\d{0,4}\}/g, ""));
+
+function hasReadCallers(source: Source, index: number): boolean {
+  const helper = findDeclaration(source.s, index);
   return helper !== undefined && getsReadPaths(source, helper, new Set());
 }

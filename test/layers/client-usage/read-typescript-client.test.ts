@@ -272,7 +272,7 @@ export const ping = () => axios.request({ url: "/api/ping", method: "GET" });
       { text: "api/pets/", line: 3 },
       { text: "${}api/pets", line: 6 },
     ]);
-    expect(model.operations.map(({ path }) => path)).toEqual(["/api/ping"]);
+    expect(model.operations.map(({ path }) => path)).toEqual(["/api/pets/{}", "/api/ping"]);
   });
 
   it.each([
@@ -370,14 +370,14 @@ export interface paths {
   });
 
   describe("the helper that joins the base URL and a path", () => {
-    const readHelper = (line: string, call = 'request("/api/pets", { method: "GET" })') =>
+    const readHelper = (line: string, call = 'send("/api/pets", { method: "GET" })') =>
       readTypescriptClient(`
-async function request(input: string, init: RequestInit) {
+async function send(input: string, init: RequestInit) {
   ${line}
   return fetch(url, init);
 }
 export const listPets = () => ${call};
-export { request };`);
+export { send };`);
 
     it.each([
       'const url = BASE.endsWith("/") ? BASE.slice(0, -1) + input : BASE + input;',
@@ -386,17 +386,23 @@ export { request };`);
       'const url = input.includes("://") ? input : process.env.API_URL + input;',
       'const url = (process.env.API_URL + input).replace("http://", "https://");',
       'const path = input.split("/"); const url = BASE + input;',
+      'const url = (BASE + input).replace(/\\/+/g, "/");',
+      'const url = (BASE + input).replace(/\\/$/, "");',
+      'const url = (BASE + input).replace(/([^:])\\/{2,}/g, "$1/");',
+      'const url = (BASE + input).replace(/(?<!:)[/]+/g, "/");',
+      'const url = BASE.replace(/\\/+$/, "") + input.replace(/^\\/?/, "/");',
+      'const url = `${BASE.replace(/\\/$/, "")}/${input.replace(/^\\//, "")}`;',
     ])("holds no unread URL: %s", (line) => {
       const model = readHelper(line);
       expect(model.unreadUrls).toEqual([]);
-      expect(model.operations.map(({ method, path }) => [method, path])).toEqual([["get", "/api/pets"]]);
+      expect(model.operations.map(({ method, path }) => [method, path])).toContainEqual(["get", "/api/pets"]);
     });
 
     it.each([
       ["a path of its own", 'const url = BASE.endsWith("/") ? BASE + "api/pets" : BASE + input;', "api/pets"],
       ["a path it puts in", 'const url = input.replace("{pets}", "api/pets");', "api/pets"],
-      ["parts of a path", 'const url = [BASE, "pets", input].join("/");', "/"],
       ["a slash it puts in", 'const url = (PETS + input).replace("-", "/");', "/"],
+      ["a slash that a pattern puts in", 'const url = (PETS + input).replace(/-/g, "/");', "/"],
       ["a constant part", 'const url = BASE + "/" + PETS;', "/"],
       ["a constant last part", 'const url = [BASE, PETS].join("/");', "/"],
     ])("still reports %s", (_, line, text) => {
@@ -404,21 +410,26 @@ export { request };`);
     });
 
     it.each([
-      'request("pets", { method: "GET" })',
-      "request(PETS)",
-      'request("GET", "pets")',
-      'request("/api", "pets")',
-      "run(request)",
+      'send("pets", { method: "GET" })',
+      "send(PETS)",
+      'send("GET", "pets")',
+      'send("/api", "pets")',
+      "run(send)",
     ])("still reports the slash when a caller writes no path that was read: %s", (call) => {
       const line = 'const url = BASE + "/" + input;';
       expect(readHelper(line, call).unreadUrls.map(({ text }) => text)).toEqual(["/"]);
-      expect(readHelper(line, `[request("/api/a"), ${call}]`).unreadUrls).toHaveLength(1);
+      expect(readHelper(line, `[send("/api/a"), ${call}]`).unreadUrls).toHaveLength(1);
+    });
+
+    it("still reports the slash that a pattern puts in front of a path without one", () => {
+      const line = 'const url = BASE + input.replace(/^\\/?/, "/");';
+      expect(readHelper(line, 'send("pets")').unreadUrls).toHaveLength(1);
     });
 
     it("follows a path through a function that passes on its parameter", () => {
       const line = 'const url = BASE + "/" + input;';
       const get = (path: string) => `0;
-const get = <T>(url: string) => request(url, { method: "GET" });
+const get = <T>(url: string) => send(url, { method: "GET" });
 export const load = () => get<Pet[]>("${path}")`;
       expect(readHelper(line, get("/api/pets")).unreadUrls).toEqual([]);
       expect(readHelper(line, get("pets")).unreadUrls).toHaveLength(1);

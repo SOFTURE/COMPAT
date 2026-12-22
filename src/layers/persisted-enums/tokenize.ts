@@ -18,6 +18,8 @@ export type Token = {
   isUnterminated?: boolean;
   /** The source of each `${...}` hole of a TypeScript template literal, in order. */
   holes?: string[];
+  /** The pattern of a TypeScript regular expression that stands right behind the token; it is no token itself. */
+  regexAfter?: string;
 };
 
 /** A name in C#, as the source of a pattern: letters of any alphabet the tokenizer reads, so `CaféOpened` is one name. */
@@ -189,7 +191,10 @@ export function tokenize(
         ...(isUnterminated ? { isUnterminated } : {}),
       });
     } else if (language === "typescript" && char === "/" && isRegexStart(tokens.at(-1))) {
+      const start = index + 1;
       skipRegex();
+      const previous = tokens.at(-1);
+      if (previous !== undefined) previous.regexAfter = text.slice(start, index).replace(/\/[a-z]*$/, "");
     } else if (language === "csharp" && char === "@" && next !== undefined && IDENTIFIER_START.test(next)) {
       // `@event` is the identifier `event`.
       advance(1);
@@ -243,6 +248,7 @@ export function tokenize(
   /** Moves `index` to the `}` closing a template hole, or to the end of the text. */
   function skipHole(): void {
     let depth = 0;
+    const start = index;
     while (index < text.length) {
       const current = text[index] as string;
       const following = text[index + 1];
@@ -263,11 +269,22 @@ export function tokenize(
         advance(end === -1 ? text.length - index : end + 2 - index);
         continue;
       }
+      if (current === "/" && isRegexInHole(start)) {
+        skipRegex();
+        continue;
+      }
       if (current === "}" && depth === 0) return;
       if (current === "{") depth++;
       if (current === "}") depth--;
       advance(1);
     }
+  }
+
+  /** Whether the `/` at `index` starts a regular expression in the hole that starts at `start`: `url.replace(/\/$/, "")`. */
+  function isRegexInHole(start: number): boolean {
+    let before = index - 1;
+    while (before >= start && /\s/.test(text[before] as string)) before--;
+    return before < start || REGEX_AFTER_PUNCTUATION.has(text[before] as string);
   }
 
   /** Whether the quote at `index` follows a word or a `}` directly, as in `Don't` and `{name}'s` of JSX text. */
