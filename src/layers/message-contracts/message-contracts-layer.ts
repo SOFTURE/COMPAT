@@ -3,6 +3,7 @@ import type { Evidence, Finding, LayerResult, Side } from "../../model/finding.j
 import { err, ok, type Result } from "../../result.js";
 import { stripComments } from "../config/comments.js";
 import { defineLayer } from "../layer.js";
+import { describeUnmatchedBase } from "../moved-files.js";
 import { createLineLocator } from "../text.js";
 import { findBrokerUsage, type MessageUsage } from "./broker-usage.js";
 import {
@@ -25,6 +26,7 @@ import {
   type RegexQueueSource,
 } from "./config.js";
 import { compareConsumers } from "./consumers.js";
+import { findMovedContracts } from "./moved-contracts.js";
 import { parseContracts } from "./parse-contracts.js";
 import { createProjectFinder } from "./projects.js";
 import type { Using } from "./resolve-types.js";
@@ -53,8 +55,12 @@ export const messageContractsLayer = defineLayer({
     const changes: ContractChange[] = [];
 
     const scans: Record<Side, SourceScan[]> = { base: [], revision: [] };
+    const moved = await findMovedContracts(context.config.sources, sides);
+    if (!moved.ok) errors.push(`moved files: ${moved.error}`);
     for (const source of context.config.sources) {
-      const scanned = await scanSourceAtBothRefs(source, sides);
+      const movedFrom = moved.ok ? moved.value.get(source.name) : undefined;
+      notes.push(...(movedFrom?.notes ?? []));
+      const scanned = await scanSourceAtBothRefs(source, sides, movedFrom?.paths ?? []);
       if (!scanned.ok) {
         errors.push(`source "${source.name}": ${scanned.error}`);
         continue;
@@ -243,9 +249,13 @@ async function mapWithConcurrency<T, R>(
 async function readFiles(tree: RefTree, globs: string | string[]): Promise<Result<[string, string][]>> {
   const listed = await tree.listFiles(globs);
   if (!listed.ok) return err(`cannot list files at ${tree.ref}: ${listed.error}`);
-  const contents = await mapWithConcurrency(listed.value, READ_CONCURRENCY, (path) => tree.readFile(path));
+  return readPaths(tree, listed.value);
+}
+
+async function readPaths(tree: RefTree, paths: string[]): Promise<Result<[string, string][]>> {
+  const contents = await mapWithConcurrency(paths, READ_CONCURRENCY, (path) => tree.readFile(path));
   const files: [string, string][] = [];
-  for (const [position, path] of listed.value.entries()) {
+  for (const [position, path] of paths.entries()) {
     const content = contents[position] as Result<string | null>;
     if (!content.ok) return err(content.error);
     if (content.value !== null) files.push([path, content.value]);
@@ -253,8 +263,13 @@ async function readFiles(tree: RefTree, globs: string | string[]): Promise<Resul
   return ok(files);
 }
 
-async function scanSource(source: ContractSource, tree: RefTree): Promise<Result<SourceScan>> {
-  const files = await readFiles(tree, source.files);
+/** `paths` replace the globs of the source when it has any: the files that the revision moved into them. */
+async function scanSource(
+  source: ContractSource,
+  tree: RefTree,
+  paths: string[] = [],
+): Promise<Result<SourceScan>> {
+  const files = await (paths.length > 0 ? readPaths(tree, paths) : readFiles(tree, source.files));
   if (!files.ok) return files;
   const scan: SourceScan = { files: [], types: [], enums: [], failures: [] };
   const globalUsings: { path: string; usings: Using[] }[] = [];
@@ -291,8 +306,9 @@ async function scanSource(source: ContractSource, tree: RefTree): Promise<Result
 async function scanSourceAtBothRefs(
   source: ContractSource,
   sides: Sides,
+  movedFrom: string[],
 ): Promise<Result<[SourceScan, SourceScan]>> {
-  const base = await scanSource(source, sides.base);
+  const base = await scanSource(source, sides.base, movedFrom);
   if (!base.ok) return base;
   const revision = await scanSource(source, sides.revision);
   if (!revision.ok) return revision;
@@ -352,6 +368,10 @@ async function scanAllQueues(sources: QueueSource[], sides: Sides): Promise<Queu
       `queue source "${source.name}": ${atBase.queues.size} queue(s) at the base, ${atRevision.queues.size} in the revision` +
         (source.report ? "" : " (a part, not reported)"),
     );
+    const label = `queue source "${source.name}"`;
+    const unmatched = await describeUnmatchedBase(sides, { label, globs: source.files });
+    if (!unmatched.ok) outcome.errors.push(`${label}: ${unmatched.error}`);
+    else outcome.notes.push(...unmatched.value);
   }
   for (const source of sources) {
     if (source.kind !== "composed") continue;

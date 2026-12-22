@@ -5,6 +5,7 @@ import { DEFAULT_COMPOSE_FILES } from "../config/config.js";
 import { getDeployKeyId } from "../config/keys.js";
 import { readSettingLeaves, type SettingLeaf } from "../config/scan-appsettings.js";
 import { defineLayer } from "../layer.js";
+import { describeUnmatchedBase } from "../moved-files.js";
 import { blankSourceComments } from "../source-comments.js";
 import { applyOutboundAccept, classifyOutbound, type TargetDeclaration } from "./classify.js";
 import { compileTargetPattern, OUTBOUND_LAYER, outboundConfigSchema, type TargetSource } from "./config.js";
@@ -34,6 +35,10 @@ export const outboundLayer = defineLayer({
       addFirst(base, outcome.value.base);
       addFirst(revision, outcome.value.revision);
       notes.push(describeSource(source, outcome.value));
+      const label = `target source "${source.name}"`;
+      const unmatched = await describeUnmatchedBase(context, { label, globs: source.files });
+      if (!unmatched.ok) errors.push(`${label}: ${unmatched.error}`);
+      else notes.push(...unmatched.value);
     }
     if (errors.length > 0) {
       // Without every source, a target another source calls could read as added or removed; report nothing then.

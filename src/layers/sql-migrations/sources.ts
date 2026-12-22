@@ -2,6 +2,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import type { Side } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { splitStatements } from "../../sql/statements.js";
+import { listGoneFiles } from "../moved-files.js";
 import { getCreatedTables, type Migration } from "./classify.js";
 import type { MigrationSource } from "./config.js";
 import { blankDownSections } from "./down-sections.js";
@@ -125,15 +126,6 @@ async function readText(tree: RefTree, path: string): Promise<Result<string | nu
 /** The files under `prefix` that the source includes. */
 function listIncluded(source: FolderSource, prefix: string, tree: RefTree): Promise<Result<string[]>> {
   return tree.listFiles(source.include.map((glob) => `${prefix}${glob}`));
-}
-
-/** Paths of the base that the revision does not have. */
-async function listGone({ base, revision }: ReadSourceOptions): Promise<Result<string[]>> {
-  const [atBase, atRevision] = await Promise.all([base.listFiles("**"), revision.listFiles("**")]);
-  if (!atBase.ok) return atBase;
-  if (!atRevision.ok) return atRevision;
-  const kept = new Set(atRevision.value);
-  return ok(atBase.value.filter((path) => !kept.has(path)));
 }
 
 /**
@@ -276,7 +268,7 @@ async function findBaseFiles(
     const ids = added.filter((id) => !paired.value.has(id));
     if (ids.length === 0) break;
     if (gone === undefined) {
-      const listed = await listGone(options);
+      const listed = await listGoneFiles(options);
       if (!listed.ok) return listed;
       gone = listed.value;
     }

@@ -392,7 +392,9 @@ would report a breaking change as no change: export OpenAPI 3 or convert it firs
 Spec sources:
 
 - `{ "kind": "file", "path": "api/openapi.yaml" }`: a committed spec. A spec present only in the revision is
-  `api-added` (`safe`); one present only at the base is `api-removed` (`breaking`).
+  `api-added` (`safe`); one present only at the base is `api-removed` (`breaking`). A spec that the release moved is
+  `api-added` too, so nothing is compared; a note names the specs that are gone. Compare it through a `command` source
+  that copies the spec from either path to one `output`.
 - `{ "kind": "command", "run": "...", "output": "openapi.json", "timeoutSeconds": 600 }`: **the command runs twice,
   once inside each materialised ref**: a temporary checkout of the base commit and one of the revision commit (never
   your working tree). It runs through the shell with that checkout as the working directory and must write `output`,
@@ -1465,6 +1467,13 @@ the publisher consumes it, the finding is `needs-action` and names both with the
 consumer (or declare its topology) first, because a publish to an exchange with no bound queue is dropped. A message
 published through a variable (`Publish(message)`) is not seen, and two projects that deploy together still count as
 apart; accept the finding then.
+
+When the revision moved the folder of a source, so that its `files` match nothing at the base, each of its files is
+compared with the one of the same name, with a type in common, that is gone from the revision, and the other `.cs` files of a folder that is gone
+with it count as the source's too; notes name the pairs and the files without one. When nothing pairs, everything in the
+source counts as new and a note says so: list the old globs beside the new ones, and both refs are read. The same note
+tells of a queue or consumer source, and of a source of [`config`](#config), [`dependencies`](#dependencies),
+[`outbound`](#outbound) or [`error-codes`](#error-codes), whose files the revision may have moved.
 
 The layer fails, keeping its findings, when a source or queue source matches no file at either ref or loses all its
 files in the revision, when a source declares no public type or a queue source finds no queue, and when a
