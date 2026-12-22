@@ -29,7 +29,7 @@ inputs:
     required: false
     default: "."
   args:
-    description: Extra CLI arguments, split on whitespace (e.g. `--allow-incomplete --no-download`).
+    description: Extra CLI arguments, split on whitespace, on one line or several (e.g. `--allow-incomplete --no-download`).
     required: false
     default: ""
   comment:
@@ -45,7 +45,7 @@ inputs:
     required: false
     default: "true"
   package:
-    description: npm package spec of the CLI to run instead of the pinned version (a version, a tag or a tarball path).
+    description: npm package spec of the CLI to run instead of the pinned version (a version or a dist-tag of `@softure-ai/compat`, a full spec such as `name@1.2.3`, or a tarball path).
     required: false
     default: ""
   node-version:
@@ -95,6 +95,9 @@ runs:
         if [ -z "${PACKAGE}" ]; then
           VERSION=$(node -p "require(process.argv[1]).version" "${COMPAT_ACTION_PATH}/package.json")
           PACKAGE="@softure-ai/compat@${VERSION}"
+        elif [[ "${PACKAGE}" =~ ^[~^]?[0-9A-Za-z][0-9A-Za-z.+-]*$ && "${PACKAGE}" != *.tgz && "${PACKAGE}" != *.tar.gz && ! -e "${PACKAGE}" ]]; then
+          # A bare version or dist-tag; npm would read it as the name of some other package.
+          PACKAGE="@softure-ai/compat@${PACKAGE}"
         fi
         REPORT="${RUNNER_TEMP}/softure-compat-report.md"
         JSON_REPORT="${RUNNER_TEMP}/softure-compat-report.json"
@@ -107,7 +110,8 @@ runs:
         if [ -n "${COMPAT_REVISION}" ]; then ARGS+=(--revision "${COMPAT_REVISION}"); fi
         if [ -n "${COMPAT_FAIL_ON}" ]; then ARGS+=(--fail-on "${COMPAT_FAIL_ON}"); fi
         if [ -n "${COMPAT_CONFIG}" ]; then ARGS+=(--config "${COMPAT_CONFIG}"); fi
-        read -r -a EXTRA <<< "${COMPAT_ARGS}"
+        # `-d ''` reads every line of a multi-line input; `read` then ends at the end of the text with status 1.
+        read -r -d '' -a EXTRA <<< "${COMPAT_ARGS}" || true
         ARGS+=("${EXTRA[@]}")
 
         echo "Running ${PACKAGE}: softure-compat ${ARGS[*]}"

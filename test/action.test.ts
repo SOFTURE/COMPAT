@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -160,6 +161,85 @@ describe("the action's report comment", () => {
         });
       },
     );
+  });
+});
+
+describe("the action's check step", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "compat-action-check-"));
+    writeFileSync(
+      join(dir, "npx"),
+      '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$FAKE_NPX_LOG"\nexit "$FAKE_NPX_EXIT"\n',
+    );
+    chmodSync(join(dir, "npx"), 0o755);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** Runs the check step as the runner does; returns the arguments `npx` got and the outputs of the step. */
+  function check(inputs: Record<string, string> = {}, exitCode = 0) {
+    writeFileSync(join(dir, "step.sh"), getStepScript("Run softure-compat check"));
+    execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir, "step.sh")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        RUNNER_TEMP: dir,
+        GITHUB_OUTPUT: join(dir, "output"),
+        GITHUB_STEP_SUMMARY: join(dir, "summary"),
+        COMPAT_ACTION_PATH: fileURLToPath(new URL("..", import.meta.url)),
+        COMPAT_BASE: "",
+        COMPAT_REVISION: "",
+        COMPAT_FAIL_ON: "",
+        COMPAT_CONFIG: "",
+        COMPAT_ARGS: "",
+        COMPAT_PACKAGE: "",
+        ...inputs,
+        FAKE_NPX_LOG: join(dir, "npx.log"),
+        FAKE_NPX_EXIT: String(exitCode),
+      },
+    });
+    const args = readFileSync(join(dir, "npx.log"), "utf8").trimEnd().split("\n");
+    // What comes after the report paths, which every run gets.
+    return {
+      args: args.slice(args.indexOf("--log-dir") + 2),
+      all: args,
+      output: readFileSync(join(dir, "output"), "utf8"),
+    };
+  }
+
+  it("passes every flag of a multi-line args input", () => {
+    const { args } = check({
+      COMPAT_ARGS: "--allow-incomplete\n--require  openapi,sql-migrations\n--no-download\n",
+    });
+    expect(args).toEqual(["--allow-incomplete", "--require", "openapi,sql-migrations", "--no-download"]);
+  });
+
+  it("passes inputs that are set and leaves out empty ones", () => {
+    expect(check().args).toEqual([]);
+    expect(
+      check({ COMPAT_BASE: "latest-tag:v*", COMPAT_FAIL_ON: "never", COMPAT_ARGS: "--no-download" }).args,
+    ).toEqual(["--base", "latest-tag:v*", "--fail-on", "never", "--no-download"]);
+  });
+
+  it("keeps the exit code of the CLI for the gate step", () => {
+    expect(check({}, 1).output).toContain("exit-code=1\n");
+  });
+
+  const { version } = JSON.parse(read("../package.json")) as { version: string };
+  it.each([
+    ["", `@softure-ai/compat@${version}`],
+    ["0.14.1", "@softure-ai/compat@0.14.1"],
+    ["^0.14.0", "@softure-ai/compat@^0.14.0"],
+    ["next", "@softure-ai/compat@next"],
+    ["@softure-ai/compat@0.14.1", "@softure-ai/compat@0.14.1"],
+    ["./compat.tgz", "./compat.tgz"],
+    ["compat.tgz", "compat.tgz"],
+    ["https://example.com/compat.tgz", "https://example.com/compat.tgz"],
+  ])("runs the package input %j as %s", (input, expected) => {
+    expect(check({ COMPAT_PACKAGE: input }).all).toContain(`--package=${expected}`);
   });
 });
 
