@@ -45,7 +45,10 @@ function formatEvidence(evidence: Evidence[]): string {
     refsByLocation.set(formatLocation(item), refs);
   }
   return [...refsByLocation]
-    .map(([location, refs]) => `\`${location.replace(/`/g, "'")}\` @ ${refs.map(escapeMarkdown).join(", ")}`)
+    .map(
+      ([location, refs]) =>
+        `\`${location.replace(/`/g, "'").replace(/[\r\n]+/g, " ")}\` @ ${refs.map(escapeMarkdown).join(", ")}`,
+    )
     .join("; ");
 }
 

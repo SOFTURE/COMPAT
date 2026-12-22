@@ -6,6 +6,7 @@ import { err, ok, type Result } from "../../result.js";
 import { defineLayer, type LayerContext } from "../layer.js";
 import { applyAccept, classifyChanges, OPENAPI_LAYER } from "./classify.js";
 import { type ApiConfig, type OpenapiConfig, openapiConfigSchema } from "./config.js";
+import { confirmLoweredChanges } from "./confirm-all-of.js";
 import {
   locateOasdiff,
   OASDIFF_ENV_VAR,
@@ -218,14 +219,15 @@ async function checkApi(options: CheckApiOptions): Promise<Result<ApiOutcome>> {
     return applyAcceptToOutcome(api, [{ finding, operation: undefined }]);
   }
 
-  const changes = await runOasdiffChangelog({
+  const changelog = {
     oasdiff,
     baseFile: base.file,
     revisionFile: revision.file,
     args: context.config.oasdiff?.args,
     isCrossVersion: getMinorVersion(base.version) !== getMinorVersion(revision.version),
     env: context.env,
-  });
+  };
+  const changes = await runOasdiffChangelog(changelog);
   if (!changes.ok) return changes;
   const classified = classifyChanges({
     apiName: api.name,
@@ -234,6 +236,7 @@ async function checkApi(options: CheckApiOptions): Promise<Result<ApiOutcome>> {
     revision: context.revision,
     baseSpec: base,
     revisionSpec: revision,
+    isConfirmed: await confirmLoweredChanges(changes.value, changelog),
   });
   return applyAcceptToOutcome(api, classified);
 }

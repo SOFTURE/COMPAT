@@ -169,10 +169,12 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))(
 describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on spec shapes oasdiff plays down", () => {
   type Schema = Record<string, unknown>;
 
-  /** The finding ids and classes between two specs that differ as given. */
-  async function compare(base: Schema, revision: Schema): Promise<string[]> {
-    const document = (parts: Schema) =>
-      JSON.stringify({ openapi: "3.0.3", info: { title: "t", version: "1" }, ...parts });
+  /** The finding ids and classes between two specs that differ as given: parts of a JSON document, or whole YAML ones. */
+  async function compare(base: Schema | string, revision: Schema | string): Promise<string[]> {
+    const document = (parts: Schema | string) =>
+      typeof parts === "string"
+        ? parts
+        : JSON.stringify({ openapi: "3.0.3", info: { title: "t", version: "1" }, ...parts });
     const shapes = createRepo([
       { files: { "api.json": document(base) }, tag: "2.2.4" },
       { files: { "api.json": document(revision) }, tag: "2.3.4" },
@@ -208,32 +210,107 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on spec shapes oa
     ]);
   });
 
-  it("keeps a breaking change of an inherited DTO breaking", async () => {
-    const spec = (id: string, extra: Schema) => ({
-      paths: {
-        "/pets": {
-          post: {
-            requestBody: {
-              content: { "application/json": { schema: { $ref: "#/components/schemas/Dog" } } },
-            },
-            responses: { "200": { description: "ok" } },
-          },
-        },
-      },
-      components: {
-        schemas: {
-          Base: { type: "object", properties: { id: { type: id } } },
-          Dog: {
-            allOf: [{ $ref: "#/components/schemas/Base" }, { type: "object", properties: extra }],
-          },
-        },
-      },
-    });
+  describe("allOf", () => {
     const text = { type: "string" };
-    expect(await compare(spec("string", { tag: text }), spec("integer", {}))).toEqual([
-      "request-property-removed needs-action",
-      "request-property-type-changed breaking",
-    ]);
+    const object = (properties: Schema, extra: Schema = {}) => ({ type: "object", properties, ...extra });
+    const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+    /** One operation that takes and returns `Dog`. */
+    const spec = (schemas: Schema) => {
+      const content = { "application/json": { schema: ref("Dog") } };
+      const responses = { "200": { description: "ok", content } };
+      return {
+        paths: { "/pets": { post: { requestBody: { content }, responses } } },
+        components: { schemas },
+      };
+    };
+    const inherited = (base: Schema, own: Schema, name = "Base") =>
+      spec({ [name]: base, Dog: { allOf: [ref(name), own] } });
+    const closed = { additionalProperties: false };
+    const required = (...names: string[]) => ({ required: names });
+
+    it.each([
+      [
+        "a type changed in the base class",
+        inherited(object({ id: text }), object({ tag: text })),
+        inherited(object({ id: { type: "integer" } }), object({ tag: text })),
+        ["request-property-type-changed", "response-property-type-changed"],
+      ],
+      [
+        "a required response property removed from closed classes",
+        inherited(
+          object({ id: text, at: text }, { ...required("id", "at"), ...closed }),
+          object({ tag: text }, closed),
+        ),
+        inherited(object({ id: text }, { ...required("id"), ...closed }), object({ tag: text }, closed)),
+        ["response-required-property-removed"],
+      ],
+    ])("keeps %s breaking", async (_, base, revision, expected) => {
+      const breaking = (await compare(base, revision)).filter((finding) => finding.endsWith(" breaking"));
+      expect(breaking).toEqual(expected.map((id) => `${id} breaking`));
+    });
+
+    it("keeps a property removed from closed classes breaking in YAML", async () => {
+      const yaml = (required: string) => `openapi: 3.0.3
+info: { title: t, version: "1" }
+paths:
+  /pets:
+    get:
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dog" }
+components:
+  schemas:
+    Base:
+      type: object
+      additionalProperties: false # closed
+      required: [${required}]
+      properties:
+        id: { type: string }
+${required.includes("at") ? "        at: { type: string }\n" : ""}    Dog:
+      allOf:
+        - $ref: "#/components/schemas/Base"
+        - type: object
+          additionalProperties: false
+          properties:
+            tag: { type: string }
+`;
+      expect(await compare(yaml("id, at"), yaml("id"))).toEqual([
+        "response-required-property-removed breaking",
+      ]);
+    });
+
+    const flat = spec({ Dog: object({ id: text, at: text, tag: text }, required("id", "at")) });
+    const extracted = inherited(object({ id: text, at: text }, required("id", "at")), object({ tag: text }));
+    const kind = { type: "string", enum: ["A", "B"] };
+    it.each([
+      ["a base class extracted", flat, extracted],
+      ["a base class inlined", extracted, flat],
+      [
+        "a base class extracted from a closed class",
+        spec({ Dog: object({ id: text, tag: text }, { ...required("id"), ...closed }) }),
+        inherited(object({ id: text }, { ...required("id"), ...closed }), object({ tag: text }, closed)),
+      ],
+      [
+        "a base class renamed",
+        inherited(object({ id: text }, required("id")), object({ tag: text })),
+        inherited(object({ id: text }, required("id")), object({ tag: text }), "BaseDto"),
+      ],
+      [
+        "a required property moved to the base class",
+        inherited(object({ id: text }), object({ at: text }, required("at"))),
+        inherited(object({ id: text, at: text }, required("at")), object({})),
+      ],
+      [
+        "a reference wrapped for its description",
+        spec({ Kind: kind, Dog: object({ kind: ref("Kind") }) }),
+        spec({ Kind: kind, Dog: object({ kind: { description: "x", allOf: [ref("Kind")] } }) }),
+      ],
+    ])("does not call %s breaking", async (_, base, revision) => {
+      expect((await compare(base, revision)).filter((finding) => finding.endsWith(" breaking"))).toEqual([]);
+    });
   });
 
   it("knows which checks oasdiff rates as a warning by themselves", () => {
@@ -250,6 +327,7 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on spec shapes oa
       revision: tree("revision"),
       baseSpec: spec,
       revisionSpec: spec,
+      isConfirmed: () => true,
     });
     const kept = classified
       .filter(({ finding }) => finding.class === "needs-action")

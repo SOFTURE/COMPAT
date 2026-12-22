@@ -185,6 +185,16 @@ describe("renderMarkdown", () => {
     );
   });
 
+  it("keeps an evidence path on one line", () => {
+    const finding = createFinding("safe", {
+      evidence: [{ side: "revision", ref: "v2", commit: "b".repeat(40), path: "a\n\n<!-- .sql", line: 1 }],
+    });
+    const markdown = renderMarkdown(
+      buildReport([{ layer: "x", status: "ran", findings: [finding], notes: [] }]),
+    );
+    expect(markdown).toContain("`a <!-- .sql:1` @ v2");
+  });
+
   it("ends a line at a lone carriage return, as Markdown does", () => {
     expect(escapeMarkdown("a\rb\r\nc\nd")).toBe("a b c d");
     const markdown = renderMarkdown(

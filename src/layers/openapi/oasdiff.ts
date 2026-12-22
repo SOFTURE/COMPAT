@@ -97,6 +97,8 @@ export async function runOasdiffChangelog(options: {
    * 3.0, `type: [string, "null"]` in 3.1); oasdiff then has to bring both to one version first.
    */
   isCrossVersion?: boolean;
+  /** Merge every `allOf` before the comparison. */
+  isFlattened?: boolean;
   env: NodeJS.ProcessEnv;
 }): Promise<Result<OasdiffChange[]>> {
   // User args first, so the fixed output format always wins.
@@ -105,6 +107,7 @@ export async function runOasdiffChangelog(options: {
     ...(options.args ?? []),
     // Without it oasdiff ignores most changes of parameters declared for a whole path.
     "--flatten-params",
+    ...(options.isFlattened ? ["--flatten-allof"] : []),
     ...(options.isCrossVersion ? ["--auto-upgrade"] : []),
     "--format",
     "json",

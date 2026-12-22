@@ -298,7 +298,8 @@ security requirement are info for oasdiff but `needs-action` here, because a cli
 are brought to the newer one first (`--auto-upgrade`), so `nullable: true` and `type: [string, "null"]` compare as equal; a nullable
 `$ref` that the two versions wrap differently (`oneOf`) is still reported and may need an `accept` entry.
 A breaking change inside an `allOf` (an
-inherited DTO, a wrapped reference), which oasdiff lowers to a warning, stays `breaking`. Parameters declared for a whole path count for each of its operations (`--flatten-params`). oasdiff does not compare `servers`, nor an
+inherited DTO, a wrapped reference), which oasdiff lowers to a warning, stays `breaking` when it is still there for the
+operation with every `allOf` merged; a property that only moved to a base class is not. Parameters declared for a whole path count for each of its operations (`--flatten-params`). oasdiff does not compare `servers`, nor an
 operation that loses its own `security: []` under a global requirement. It also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are oasdiff check ids (for example
 `endpoint-added`, `request-property-became-not-nullable`); see the
 [oasdiff checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md).
@@ -318,7 +319,7 @@ operation that loses its own `security: []` under a global requirement. It also 
       ]
     }
   ],
-  "oasdiff": { "path": "tools/oasdiff", "args": ["--exclude-elements", "description"] }
+  "oasdiff": { "path": "tools/oasdiff", "args": ["--exclude-extensions", "x-internal"] }
 }
 ```
 

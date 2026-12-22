@@ -23,7 +23,7 @@ const revisionSpec: FoundSpec = {
 };
 
 function classify(changes: OasdiffChange[], specs = { baseSpec, revisionSpec }): ClassifiedChange[] {
-  return classifyChanges({ apiName: "b2c", changes, base, revision, ...specs });
+  return classifyChanges({ apiName: "b2c", changes, base, revision, ...specs, isConfirmed: () => true });
 }
 
 describe("classifyChanges", () => {
