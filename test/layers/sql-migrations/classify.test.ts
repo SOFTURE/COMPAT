@@ -144,6 +144,16 @@ describe("classifyMigrations", () => {
     ["EXEC sp_executesql @sql", "sqlserver", ["unreadable-sql needs-action 0002: dynamic SQL"]],
     ["EXEC(N'ALTER TABLE T ' + @action)", "sqlserver", ["unreadable-sql needs-action 0002: dynamic SQL"]],
     ["IF @v IS NOT NULL EXEC(N'ALTER TABLE [T] DROP CONSTRAINT [' + @v + '];')", "sqlserver", []],
+    [
+      "EXEC(N'ALTER TABLE [T] SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [' + @schema + '].[H]))')",
+      "sqlserver",
+      [],
+    ],
+    [
+      `${"IF 1 = 1 BEGIN ".repeat(25)} DROP TABLE x`,
+      "sqlserver",
+      ["unreadable-sql needs-action 0002: dynamic SQL"],
+    ],
     ["EXEC dbo.RefreshCache @full = 1", "sqlserver", []],
     [
       "DO $$ BEGIN EXECUTE format('ALTER TABLE %I DROP COLUMN name', t); END $$",
@@ -195,6 +205,21 @@ describe("classifyMigrations", () => {
     expect(summary(classify([migration("0002", sql)]))).toEqual([
       "drop-table breaking 0002: users",
       "drop-column breaking 0002: legacy.name",
+    ]);
+  });
+
+  it("gives no finding for T-SQL temp tables and table variables", () => {
+    const sql = [
+      "CREATE TABLE #s (Id int NOT NULL)",
+      "INSERT INTO #s (Id) VALUES (1)",
+      "UPDATE #s SET Id = 2",
+      "TRUNCATE TABLE #s",
+      "DROP TABLE #s",
+      "DELETE FROM @ids",
+      "DROP TABLE Orders",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" }))).toEqual([
+      "drop-table breaking 0002: Orders",
     ]);
   });
 

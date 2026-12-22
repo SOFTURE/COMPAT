@@ -1,7 +1,8 @@
 import type { SqlDialect } from "./statements.js";
 
 /** One identifier: `"x"`, `[x]`, `` `x` `` or a bare name. A regular-expression source without groups. */
-export const IDENTIFIER_PATTERN = '(?:"(?:[^"]|"")+"|\\[(?:[^\\]]|\\]\\])+\\]|`[^`]+`|[A-Za-z_#@][\\w$#@]*)';
+export const IDENTIFIER_PATTERN =
+  '(?:"(?:[^"]|"")+"|\\[(?:[^\\]]|\\]\\])+\\]|`[^`]+`|[A-Za-z_#@\\u0080-\\uffff][\\w$#@\\u0080-\\uffff]*)';
 
 /** A possibly qualified name (`table`, `schema.table`, `db.schema.table`). A regular-expression source without groups. */
 export const NAME_PATTERN = `${IDENTIFIER_PATTERN}(?:\\s*\\.\\s*${IDENTIFIER_PATTERN}){0,2}`;

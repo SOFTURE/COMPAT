@@ -89,6 +89,8 @@ describe("matchStatement rules", () => {
       "sp_rename 'dbo.Orders.Total', 'Sum', 'COLUMN'",
       ["rename-column breaking dbo.Orders.Total"],
     ],
+    ["sqlserver", "ALTER TABLE [T] ADD [V] rowversion NOT NULL", ["add-column safe T.V"]],
+    ["postgres", "ALTER TABLE größen DROP COLUMN länge", ["drop-column breaking größen.länge"]],
     ["sqlserver", "EXEC(@sql)", ["unreadable-sql needs-action dynamic SQL"]],
     ["sqlserver", "EXEC sp_rename N'[PK_Pets]', N'PK_Animals'", []],
     ["sqlserver", "EXEC sp_rename N'[Pets].[MyIndex]', N'Other', N'INDEX'", []],

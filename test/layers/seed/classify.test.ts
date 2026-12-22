@@ -150,6 +150,20 @@ describe("classifySeedFile: rows", () => {
     ).toEqual([]);
   });
 
+  it("reads a quoted key column in a new guard, and only as a whole name", () => {
+    const base = "INSERT INTO [Roles] ([Id]) VALUES (1) ON CONFLICT DO NOTHING;";
+    const added = (guard: string) =>
+      summary(
+        classify(
+          base,
+          `${base}\nIF NOT EXISTS (${guard}) INSERT INTO [Roles] ([Id]) VALUES (3);`,
+          "sqlserver",
+        ),
+      )[0]?.[0];
+    expect(added("SELECT 1 FROM [dbo].[Roles] WHERE [Id] = 3")).toBe("row-added");
+    expect(added("SELECT 1 FROM Providers")).toBe("row-added-skipped");
+  });
+
   it("reports a row added under a new table-wide guard of a table the base already seeded", () => {
     const base = "INSERT INTO Roles (Id) VALUES (1) ON CONFLICT DO NOTHING;";
     const revision = `${base}\nIF NOT EXISTS (SELECT 1 FROM Roles WHERE Name = 'x') INSERT INTO Roles (Id) VALUES (2);`;

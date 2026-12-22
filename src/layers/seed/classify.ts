@@ -1,6 +1,6 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import type { Evidence, Finding, FindingClass } from "../../model/finding.js";
-import type { SqlName } from "../../sql/identifiers.js";
+import { IDENTIFIER_PATTERN, type SqlName, unquoteIdentifier } from "../../sql/identifiers.js";
 import type { ConflictMode, SeedRow, SeedStatement } from "./seed-statements.js";
 
 export const SEED_LAYER = "seed";
@@ -230,9 +230,12 @@ function buildFinding(
   };
 }
 
+const IDENTIFIER = new RegExp(IDENTIFIER_PATTERN, "g");
+
 /** Whether a guard condition names one of the key columns, so it checks a row rather than the whole table. */
 function isRowGuard(guard: string, keyColumns: string[]): boolean {
-  return keyColumns.some((column) => guard.includes(column.toUpperCase()));
+  const names = [...guard.matchAll(IDENTIFIER)].map((match) => unquoteIdentifier(match[0]).toUpperCase());
+  return keyColumns.some((column) => names.includes(column.toUpperCase()));
 }
 
 function compareRows(options: ClassifySeedSourceOptions, base: Located[], revision: Located[]) {

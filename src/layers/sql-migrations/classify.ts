@@ -7,12 +7,14 @@ import {
   type ExplicitIds,
   getDefinedObject,
   isSequenceMovedPast,
+  isSessionTable,
   matchStatement,
   mergeExplicitIds,
   RULE_CLASSES,
   type RuleId,
   type RuleMatch,
   type SequenceReset,
+  UNREADABLE_SQL,
 } from "./rules.js";
 
 export const SQL_MIGRATIONS_LAYER = "sql-migrations";
@@ -102,13 +104,15 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
         if (match.isEnabled) identityInsertTables.add(match.table.key);
         else identityInsertTables.delete(match.table.key);
       } else if (match.kind === "rule" || match.kind === "sequence-reset") {
-        located.push({ match, line, order: walk.order });
+        if (!isSessionTable(match.table, dialect)) located.push({ match, line, order: walk.order });
       } else if (depth < MAX_NESTING) {
         const nestedLine =
           match.offset === null ? null : line + countNewlines(statement.sql.slice(0, match.offset));
         for (const inner of splitStatements(match.sql, dialect)) {
           visitParts(inner, nestedLine === null ? line : nestedLine + inner.line - 1, depth + 1);
         }
+      } else {
+        located.push({ match: UNREADABLE_SQL, line, order: walk.order });
       }
     }
   };

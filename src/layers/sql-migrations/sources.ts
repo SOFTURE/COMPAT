@@ -27,6 +27,20 @@ type SourceChanges = {
 
 type ReadSourceOptions = { source: MigrationSource; base: RefTree; revision: RefTree };
 
+/** Orders migration files the way tools run them: by name, with numbers compared as numbers (`V9__a` before `V10__b`). */
+export function compareRunOrder(a: string, b: string): number {
+  const aParts = a.split(/(\d+)/);
+  const bParts = b.split(/(\d+)/);
+  for (let index = 0; index < Math.min(aParts.length, bParts.length); index += 1) {
+    const [left, right] = [aParts[index] as string, bParts[index] as string];
+    // Odd positions hold the digits; a timestamp may be longer than a safe integer.
+    const difference = index % 2 === 1 ? BigInt(left) - BigInt(right) : 0n;
+    if (difference !== 0n) return difference < 0n ? -1 : 1;
+    if (left !== right && index % 2 === 0) return left < right ? -1 : 1;
+  }
+  return a.length - b.length;
+}
+
 /** Migration id given to statements of an EF script that sit outside every migration guard. */
 const UNGUARDED_MIGRATION = "(outside migration guards)";
 
@@ -80,7 +94,8 @@ async function readFolder(
   }
   const baseSet = new Set(baseFiles.value);
   const newMigrations: Migration[] = [];
-  for (const path of revisionFiles.value.filter((file) => !baseSet.has(file))) {
+  const newFiles = revisionFiles.value.filter((file) => !baseSet.has(file)).sort(compareRunOrder);
+  for (const path of newFiles) {
     const text = await readText(revision, path);
     if (!text.ok) return text;
     newMigrations.push({
