@@ -21,7 +21,26 @@ const CLIENT_VISIBLE_INFO_IDS: ReadonlySet<string> = new Set([
   "api-global-security-added",
 ]);
 
+/**
+ * oasdiff reports a breaking change inside an `allOf` (inherited DTOs, wrapped references) as a warning, because
+ * another branch could make up for it. Clients of such a DTO break like any others, so the lowering is undone.
+ */
+const LOWERED_IN_ALL_OF = "all-of-not-flattened";
+
+/** The checks oasdiff 1.33 rates as a warning by themselves (`oasdiff checks changelog`). */
+const WARNING_CHECK =
+  /^(?:request|response)-(?:body|property)-prefix-items-(?:added|removed)$|-wrapped-in-one-of-original-preserved$|-pattern-changed$|^request-parameter-property-type-changed$|^request-(?:parameter|property)-removed$|^response-media-type-name-changed$/;
+
+function isLoweredBreaking(change: OasdiffChange): boolean {
+  return (
+    change.level === 2 &&
+    change.disclaimers?.includes(LOWERED_IN_ALL_OF) === true &&
+    !WARNING_CHECK.test(change.id)
+  );
+}
+
 function getClass(change: OasdiffChange): FindingClass {
+  if (isLoweredBreaking(change)) return "breaking";
   const byLevel = LEVEL_TO_CLASS[change.level] ?? "breaking";
   return byLevel === "safe" && CLIENT_VISIBLE_INFO_IDS.has(change.id) ? "needs-action" : byLevel;
 }

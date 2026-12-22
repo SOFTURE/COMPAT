@@ -1,5 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { RefTree } from "../../src/git/ref-tree.js";
+import { classifyChanges } from "../../src/layers/openapi/classify.js";
 import { main } from "../../src/main.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { findRealOasdiff, shouldSkipRealOasdiff } from "../helpers/oasdiff.js";
@@ -203,5 +206,55 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on spec shapes oa
     expect(await compare(paths("string"), paths("integer"))).toEqual([
       "request-parameter-type-changed breaking",
     ]);
+  });
+
+  it("keeps a breaking change of an inherited DTO breaking", async () => {
+    const spec = (id: string, extra: Schema) => ({
+      paths: {
+        "/pets": {
+          post: {
+            requestBody: {
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Dog" } } },
+            },
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+      components: {
+        schemas: {
+          Base: { type: "object", properties: { id: { type: id } } },
+          Dog: {
+            allOf: [{ $ref: "#/components/schemas/Base" }, { type: "object", properties: extra }],
+          },
+        },
+      },
+    });
+    const text = { type: "string" };
+    expect(await compare(spec("string", { tag: text }), spec("integer", {}))).toEqual([
+      "request-property-removed needs-action",
+      "request-property-type-changed breaking",
+    ]);
+  });
+
+  it("knows which checks oasdiff rates as a warning by themselves", () => {
+    const listed = execFileSync(oasdiff ?? "oasdiff", ["checks", "changelog", "--format", "json"], {
+      encoding: "utf8",
+    });
+    const checks = JSON.parse(listed) as { id: string; level: string }[];
+    const tree = (side: "base" | "revision") => ({ side, ref: side, commit: "a" }) as unknown as RefTree;
+    const spec = { status: "found" as const, file: "/x", root: null, displayPath: "x" };
+    const classified = classifyChanges({
+      apiName: "a",
+      changes: checks.map(({ id }) => ({ id, text: "t", level: 2, disclaimers: ["all-of-not-flattened"] })),
+      base: tree("base"),
+      revision: tree("revision"),
+      baseSpec: spec,
+      revisionSpec: spec,
+    });
+    const kept = classified
+      .filter(({ finding }) => finding.class === "needs-action")
+      .map(({ finding }) => finding.id);
+    expect(kept).toEqual(checks.filter(({ level }) => level === "warning").map(({ id }) => id));
+    expect(kept.length).toBeGreaterThan(0);
   });
 });
