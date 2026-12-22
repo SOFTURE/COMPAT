@@ -98,7 +98,9 @@ function isWrittenOut({ s }: File, name: string): boolean {
         cursor = Math.max(cursor, match[cursor] ?? cursor);
       }
     }
-    return true;
+    // `{ ... }.api` and `[...].map(...)` are not what they start with.
+    const end = tokens[close + 1];
+    return end?.kind !== "punctuation" || [";", ",", "}", ")"].includes(end.text);
   });
 }
 

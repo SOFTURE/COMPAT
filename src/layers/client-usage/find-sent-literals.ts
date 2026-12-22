@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "../../result.js";
 import type { Token } from "../persisted-enums/tokenize.js";
-import { findInitializer } from "./declarations.js";
+import { findExpressionEnd, findInitializer } from "./declarations.js";
 import { type ClientPackages, createNameResolver, type NameResolver } from "./module-names.js";
 import { findPossibleChange, isWritten } from "./name-uses.js";
 import { findOwnMutateCalls, MUTATE } from "./own-mutations.js";
@@ -609,7 +609,7 @@ function readFunction(file: File, open: number, close: number): FunctionNode | u
   else if (isPunctuation(tokens[cursor], "=>")) {
     bodyEnd = isPunctuation(tokens[cursor + 1], "{")
       ? (match[cursor + 1] ?? -1)
-      : findExpressionEnd(file, cursor + 1);
+      : findExpressionEnd(file.s, cursor + 1);
   } else return undefined;
   if (bodyEnd < 0) return undefined;
   const node: FunctionNode = { open, close, bodyEnd };
@@ -631,21 +631,6 @@ function readFunctionName(file: File, open: number): string | undefined {
   }
   if (isIdentifier(token) && !CONTROL.has((token as Token).text)) return (token as Token).text;
   return undefined;
-}
-
-/** The end of an expression starting at `start`: the first top-level `,` or `;`, or the enclosing closer. */
-function findExpressionEnd(file: File, start: number): number {
-  const { tokens, match } = file.s;
-  for (let index = start; index < tokens.length; index++) {
-    const token = tokens[index] as Token;
-    if (token.kind !== "punctuation") continue;
-    if ("([{".includes(token.text)) {
-      index = Math.max(index, match[index] ?? index);
-      continue;
-    }
-    if (",;)]}".includes(token.text)) return index;
-  }
-  return tokens.length;
 }
 
 /** The parameter of the function that binds `name`: directly, or as a key of a destructured object. */
@@ -1133,10 +1118,10 @@ function readDeclarations(context: Context, file: File, name: string): Declarati
       const equals = findInitializer(file.s, index + 2);
       if (isPunctuation(tokens[index + 2], ":")) {
         declarations.push(
-          fromAnnotation(index + 3, equals < 0 ? findExpressionEnd(file, index + 3) : equals, false),
+          fromAnnotation(index + 3, equals < 0 ? findExpressionEnd(file.s, index + 3) : equals, false),
         );
       } else if (token.text === "const" && equals >= 0) {
-        const end = findExpressionEnd(file, equals + 1);
+        const end = findExpressionEnd(file.s, equals + 1);
         declarations.push({ isNonNullish: isNonNullish(context, { file, start: equals + 1, end }) });
       } else declarations.push({ isNonNullish: false });
       continue;

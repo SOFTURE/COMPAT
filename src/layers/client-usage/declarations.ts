@@ -328,18 +328,36 @@ function isStatementStart(tokens: Token[], index: number): boolean {
   return STATEMENT_WORDS.has(text) && !(isOperand && ["function", "class", "import"].includes(text));
 }
 
-/** Index after an expression starting at `start`: a `,` or `;` at its depth, an unmatched closer, or a new statement line. */
+/** Punctuation that starts a statement, or an operand, on a new line; any other goes on with the line before it. */
+const STARTS_OPERAND = new Set(["!", "~", "{", "@"]);
+/** Words that go on with the expression of the line before them. */
+const CONTINUES_EXPRESSION = new Set(["as", "satisfies", "in", "instanceof"]);
+
+/** Whether the token at `index`, the first of its line, belongs to the expression that starts at `start`. */
+function isExpressionContinued(tokens: Token[], start: number, index: number): boolean {
+  if (isStatementStart(tokens, index)) return false;
+  const { kind, text } = tokens[index] as Token;
+  if (
+    kind === "punctuation"
+      ? !STARTS_OPERAND.has(text)
+      : kind === "identifier" && CONTINUES_EXPRESSION.has(text)
+  )
+    return true;
+  const before = tokens[index - 1];
+  // `form.name!` and `x as Promise<Pet[]>` end a value like a bracket does; `a >` waits for its right side.
+  if (before?.kind !== "punctuation" || ["}", ")", "]", "!"].includes(before.text)) return false;
+  return countClosedAngles(before) === 0 || skipGenericBackwards(tokens, index - 1) <= start;
+}
+
+/**
+ * Index after an expression starting at `start`: a `,` or `;` at its depth, an unmatched closer, or a line that does
+ * not go on with it, as in code without semicolons.
+ */
 export function findExpressionEnd(s: Scan, start: number): number {
   for (let index = start; index < s.tokens.length; index++) {
     const token = s.tokens[index] as Token;
-    const previous = s.tokens[index - 1] as Token;
-    if (index > start && token.line > previous.line) {
-      // `x as Promise<Pet[]>` ends with a `>` that no operand follows.
-      if (isStatementStart(s.tokens, index)) return index;
-      const continues = previous.kind === "punctuation" && !["}", ")", "]"].includes(previous.text);
-      const isContinued = token.kind === "punctuation" && ["+", ".", "?."].includes(token.text);
-      if (!continues && !isContinued) return index;
-    }
+    const isNewLine = index > start && token.line > (s.tokens[index - 1] as Token).line;
+    if (isNewLine && !isExpressionContinued(s.tokens, start, index)) return index;
     if (token.kind !== "punctuation") continue;
     if (OPENERS[token.text] !== undefined) {
       const close = s.match[index] ?? -1;

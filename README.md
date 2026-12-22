@@ -586,7 +586,9 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   `z.infer`/`z.output`/`z.input<typeof s>` of a local or imported `s = z.object({ ... })` counts, also
   through `s = base.superRefine(...)` (or `refine`, `strict`, `strip`, `passthrough`, `describe`) of such a schema, its
   members read from the schema: no `.optional()`/`.exactOptional()`/`.nullable()`/`.nullish()`, and for `z.input` no
-  `.default()`/`.prefault()`).
+  `.default()`/`.prefault()`;
+  a member of such a type (`z.infer<typeof s>["item"]`), a union with `null` and a schema `as` another type prove
+  nothing).
   The `const` or the parameter that carries the body must reach the call as it is: in its scope the reader allows only
   the call itself, reads of its members, a shallow copy (`{ ...body }`), a test (`if (!body)`), `console.*` and
   `JSON.stringify`. A member written or deleted, another name for it, or a call that gets it (`removeEmpty(body)`)

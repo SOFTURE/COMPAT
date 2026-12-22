@@ -1,6 +1,7 @@
 import type { Token } from "../persisted-enums/tokenize.js";
 import type { TypeMember } from "./read-typescript-client.js";
-import { isPunctuation, type Scan } from "./type-shape.js";
+import { isPunctuation, readTypeShape, type Scan, splitType, UNREAD_TYPE } from "./type-shape.js";
+import { findAliasEnd } from "./type-values.js";
 
 /** `z.infer` and `z.output` give the parsed value, `z.input` what the schema accepts. */
 type Side = "input" | "output";
@@ -91,7 +92,13 @@ function isIdentifier(token: Token | undefined, text?: string): boolean {
   return token?.kind === "identifier" && (text === undefined || token.text === text);
 }
 
-/** `type Name = z.<side><typeof schema>` starting at `index`. */
+/** The tokens of `z.infer<typeof schema>`. */
+const INFER_LENGTH = 7;
+
+/**
+ * `type Name = z.<side><typeof schema>` starting at `index`, alone or with more members (`& { note: string }`).
+ * `z.infer<typeof schema>["item"]` and `z.infer<typeof schema> | null` are other types.
+ */
 function readAlias(s: Scan, index: number): { name: string; schema: string; side: Side } | undefined {
   const t = s.tokens;
   const isAlias =
@@ -106,6 +113,11 @@ function readAlias(s: Scan, index: number): { name: string; schema: string; side
     isPunctuation(t[index + 9], ">");
   const side = SIDES[t[index + 5]?.text ?? ""];
   if (!isAlias || side === undefined) return undefined;
+  const type = t.slice(index + 3, findAliasEnd(s, index + 3));
+  const [first, ...added] = splitType(type, "&");
+  const isWhole = splitType(type, "|").length === 1 && first?.length === INFER_LENGTH;
+  if (!isWhole || added.some((part) => readTypeShape(part).valueTypes.includes(UNREAD_TYPE)))
+    return undefined;
   return { name: (t[index + 1] as Token).text, schema: (t[index + 8] as Token).text, side };
 }
 
@@ -141,15 +153,12 @@ function readDerivedSchema(s: Scan, start: number): string | undefined {
   if (!isIdentifier(from) || isIdentifier(from, "z")) return undefined;
   const chain = readCalls(s, start + 1);
   if (chain === undefined || chain.calls.some((call) => !OBJECT_PRESERVING.has(call.name))) return undefined;
-  const next = t[chain.end];
-  // Anything else after the chain (a call, an index, an operator, `as`) changes what the value is.
-  const isEnd =
-    next === undefined ||
-    isPunctuation(next, ";") ||
-    isPunctuation(next, "}") ||
-    (next.kind === "identifier" && next.text !== "as" && next.text !== "satisfies");
-  return isEnd ? (from as Token).text : undefined;
+  return isSchemaEnd(t[chain.end]) ? (from as Token).text : undefined;
 }
+
+/** Whether a schema ends in front of `next`: a call, an index, an operator or `as` makes it another value. */
+const isSchemaEnd = (next: Token | undefined) =>
+  next?.kind === "punctuation" ? [";", ",", "}"].includes(next.text) : !isIdentifier(next, "as");
 
 /** The members of `z.object({ ... })` plus object-preserving calls starting at `start`; `undefined` otherwise. */
 function readObjectSchema(s: Scan, start: number): SchemaMember[] | undefined {
@@ -165,6 +174,7 @@ function readObjectSchema(s: Scan, start: number): SchemaMember[] | undefined {
   if (!isObject || close < 0 || !isPunctuation(t[close + 1], ")")) return undefined;
   const chain = readCalls(s, close + 2);
   if (chain === undefined || chain.calls.some((call) => !OBJECT_PRESERVING.has(call.name))) return undefined;
+  if (!isSchemaEnd(t[chain.end])) return undefined;
   const members: SchemaMember[] = [];
   for (const item of splitItems(s, open + 1, close)) {
     const key = t[item.start];
