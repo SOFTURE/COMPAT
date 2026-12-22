@@ -84,6 +84,28 @@ export async function save(v: V) {
     expect(isProven(text)).toBe(expected);
   });
 
+  it.each([
+    ["with semicolons", ";"],
+    ["without semicolons", ""],
+  ])("does not take a call in a ternary for a function with the code behind it %s", (_, end) => {
+    const text = `type V = { name: string }${end}
+export function useSave(v: V, ok: boolean) {
+  const label = ok ? format(v) : v.name${end}
+  const onSave = async () => {
+    await createPet({ name: v.name })${end}
+  }${end}
+  return { label, onSave }${end}
+}`;
+    expect(isProven(text)).toBe(true);
+    expect(isProven(text.replace("name: string", "name?: string"))).toBe(false);
+  });
+
+  it.each([";", ""])("does not take a method an interface declares for a call, ended by '%s'", (end) => {
+    const api = `interface Api {\n  createPet(body: P): Promise<void>${end}\n  other: string${end}\n}\n`;
+    expect(isProven(`${api}export const go = () => { createPet({ name: "x" }) }`)).toBe(true);
+    expect(isProven(`${api}export const go = () => { createPet({}) }`)).toBe(false);
+  });
+
   it("does not take the statement behind a non-null assertion for a part of the value", () => {
     const text = `export async function save(v: V) {
   const name = v.name!

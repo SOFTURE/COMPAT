@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "../../result.js";
 import type { Token } from "../persisted-enums/tokenize.js";
-import { findExpressionEnd, findInitializer } from "./declarations.js";
+import { findBodyEnd, findExpressionEnd, findInitializer } from "./declarations.js";
 import { type ClientPackages, createNameResolver, type NameResolver } from "./module-names.js";
 import { findPossibleChange, isWritten } from "./name-uses.js";
 import { findOwnMutateCalls, MUTATE } from "./own-mutations.js";
@@ -91,8 +91,6 @@ const CHAIN_LINKS = new Set([".", "?."]);
 const DECLARE = new Set(["const", "let", "var"]);
 const VALUE_KEYWORDS = new Set(["function", "class", "enum", "namespace", "module"]);
 const CONVERSIONS = new Set(["as", "satisfies"]);
-/** Tokens after which `{` opens a type, not a function body: `(): { a: string } {`. */
-const TYPE_CONTINUES = new Set([":", "|", "&", "<", ",", "=>"]);
 /** Tokens before `name(...): T {` that make it a declaration, not a call followed by a `:`. */
 const DECLARATION_PREFIX = new Set([
   "{",
@@ -381,8 +379,8 @@ const isInAttribute = (file: File, name: string) =>
   file.attributes.some(({ tokens }) => tokens.some((token) => isIdentifier(token, name)));
 
 /**
- * `name(...) {`, `name(...) =>` and `name(...): T {` declare a function or method, they do not call
- * one. The return type form counts only where a declaration can start, so `c ? f(x) : y` stays a call.
+ * `name(...) {`, `name(...) =>`, `name(...): T {` and `name(...): T` of an interface declare a function or method,
+ * they do not call one. The return type form counts only where a declaration can start, so `c ? f(x) : y` stays a call.
  */
 function isDeclaration(file: File, nameIndex: number, close: number): boolean {
   const { tokens } = file.s;
@@ -390,9 +388,7 @@ function isDeclaration(file: File, nameIndex: number, close: number): boolean {
   if (isPunctuation(after, "{") || isPunctuation(after, "=>")) return true;
   if (!isPunctuation(after, ":")) return false;
   const before = tokens[nameIndex - 1];
-  const isMemberStart =
-    before === undefined || (before.kind !== "string" && DECLARATION_PREFIX.has(before.text));
-  return isMemberStart && readFunction(file, nameIndex + 1, close) !== undefined;
+  return before === undefined || (before.kind !== "string" && DECLARATION_PREFIX.has(before.text));
 }
 
 /** The identifier at `index` is a name in an `import { ... }` clause. */
@@ -591,26 +587,7 @@ function findEnclosingFunctions(file: File, index: number): FunctionNode[] {
 
 /** The function whose parameter list is `(open, close)`, or `undefined` when the parentheses are not one. */
 function readFunction(file: File, open: number, close: number): FunctionNode | undefined {
-  const { tokens, match } = file.s;
-  let cursor = close + 1;
-  if (isPunctuation(tokens[cursor], ":")) {
-    // A return type annotation runs until the `=>` or the `{` of the body.
-    for (cursor++; cursor < tokens.length; cursor++) {
-      const token = tokens[cursor] as Token;
-      if (isPunctuation(token, "=>")) break;
-      if (isPunctuation(token, "{") && !TYPE_CONTINUES.has(tokens[cursor - 1]?.text ?? "")) break;
-      if (isPunctuation(token, ";")) return undefined;
-      if (token.kind === "punctuation" && "([{".includes(token.text))
-        cursor = Math.max(cursor, match[cursor] ?? cursor);
-    }
-  }
-  let bodyEnd: number;
-  if (isPunctuation(tokens[cursor], "{")) bodyEnd = match[cursor] ?? -1;
-  else if (isPunctuation(tokens[cursor], "=>")) {
-    bodyEnd = isPunctuation(tokens[cursor + 1], "{")
-      ? (match[cursor + 1] ?? -1)
-      : findExpressionEnd(file.s, cursor + 1);
-  } else return undefined;
+  const bodyEnd = findBodyEnd(file.s, close);
   if (bodyEnd < 0) return undefined;
   const node: FunctionNode = { open, close, bodyEnd };
   const name = readFunctionName(file, open);
