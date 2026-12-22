@@ -113,14 +113,16 @@ async function resolveServedSpec(
 async function resolveUrlSpec(options: ResolveSpecOptions, url: string): Promise<Result<ResolvedSpec>> {
   const displayPath = redactUrl(url);
   let response: Response;
+  let body: string;
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(URL_TIMEOUT_MS) });
+    body = await response.text();
   } catch (error) {
     const cause = (error as Error).name === "TimeoutError" ? "timed out" : "request failed";
     return err(`cannot fetch ${displayPath}: ${cause}`);
   }
   if (!response.ok) return err(`cannot fetch ${displayPath}: HTTP ${response.status}`);
   const file = join(options.tempDir, `${options.apiName}-${options.tree.side}.spec`);
-  await writeFile(file, await response.text(), "utf8");
+  await writeFile(file, body, "utf8");
   return ok({ status: "found", file, root: null, displayPath });
 }

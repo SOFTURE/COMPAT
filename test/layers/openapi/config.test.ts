@@ -46,6 +46,11 @@ describe("openapi config", () => {
     if (!isValid) expect(parsed.error?.issues[0]?.message).toContain("needs its own output file");
   });
 
+  it("accepts a change of a webhook", () => {
+    const accept = [{ id: "request-property-removed", operation: "POST webhook:newPet", reason: "r" }];
+    expect(parse({ apis: [api({ kind: "file", path: "a.json" }, { accept })] }).success).toBe(true);
+  });
+
   it("rejects a nested typo", () => {
     expect(firstIssue({ apis: [api({ kind: "file", path: "a.json" }, { acept: [] })] })).toBe(
       'apis.0: Unrecognized key: "acept"',

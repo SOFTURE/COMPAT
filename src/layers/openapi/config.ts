@@ -49,10 +49,10 @@ export type ServeSource = z.infer<typeof serveSourceSchema>;
 export const acceptEntrySchema = z.strictObject({
   /** oasdiff check id, for example `request-property-became-not-nullable`. */
   id: z.string().min(1),
-  /** `METHOD /path` as oasdiff reports it; required to accept a change that belongs to an operation. */
+  /** `METHOD /path` (or `METHOD webhook:name`) as oasdiff reports it; required to accept a change that belongs to an operation. */
   operation: z
     .string()
-    .regex(/^[A-Z]+ \/\S*$/, "must look like 'POST /api/pets/{petId}'")
+    .regex(/^[A-Z]+ (?:\/|webhook:)\S*$/, "must look like 'POST /api/pets/{petId}'")
     .optional(),
   reason: z.string().min(1),
 });

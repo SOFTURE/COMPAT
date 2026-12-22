@@ -35,6 +35,11 @@ beforeAll(async () => {
       response.end('{"openapi":"3.0.3"}');
       return;
     }
+    if (request.url === "/cut.json") {
+      response.writeHead(200, { "content-length": "100" });
+      response.write('{"openapi":', () => response.destroy());
+      return;
+    }
     response.writeHead(404);
     response.end();
   });
@@ -132,6 +137,18 @@ describe("resolveSpec", () => {
       timeoutSeconds: 1,
     });
     expect(result).toEqual({ ok: false, error: "export command at revision (v2) timed out after 1 s" });
+  });
+
+  it("names the URL whose answer breaks off", async () => {
+    const url = `${serverUrl}/cut.json`;
+    const result = await resolveSpec({
+      source: { kind: "url", base: url, revision: url },
+      tree,
+      tempDir: tempRoot,
+      apiName: "cut",
+      env: process.env,
+    });
+    expect(result).toEqual({ ok: false, error: `cannot fetch ${url}: request failed` });
   });
 
   it("downloads a URL source for the tree's side", async () => {

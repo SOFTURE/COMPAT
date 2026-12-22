@@ -198,7 +198,7 @@ from the same commit, so the action and the CLI never drift apart.
 | `working-directory` | `.` | the repository directory |
 | `args` | | extra CLI arguments, split on whitespace (`--allow-incomplete --no-download`) |
 | `comment` | `true` | create or update the report comment on pull requests |
-| `comment-key` | `default` | one comment per key, for several checks on one pull request |
+| `comment-key` | `default` | one comment per key, for several checks on one pull request; use letters, digits, `.`, `_` and `-` (it is part of the artifact name) |
 | `artifact` | `true` | upload the JSON report and the command logs (`--log-dir`) as the artifact `softure-compat-report-<comment-key>` |
 | `package` | the released version | the CLI to run instead: a version or dist-tag of `@softure-ai/compat` (`0.14.2`, `next`), a full npm package spec or a tarball path |
 | `node-version` | `22` | Node.js set up for the CLI; empty keeps the job's Node.js |
@@ -298,7 +298,8 @@ security requirement are info for oasdiff but `needs-action` here, because a cli
 are brought to the newer one first (`--auto-upgrade`), so `nullable: true` and `type: [string, "null"]` compare as equal; a nullable
 `$ref` that the two versions wrap differently (`oneOf`) is still reported and may need an `accept` entry.
 A breaking change inside an `allOf` (an
-inherited DTO, a wrapped reference), which oasdiff lowers to a warning, stays `breaking`. Parameters declared for a whole path count for each of its operations (`--flatten-params`). oasdiff also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are oasdiff check ids (for example
+inherited DTO, a wrapped reference), which oasdiff lowers to a warning, stays `breaking`. Parameters declared for a whole path count for each of its operations (`--flatten-params`). oasdiff does not compare `servers`, nor an
+operation that loses its own `security: []` under a global requirement. It also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are oasdiff check ids (for example
 `endpoint-added`, `request-property-became-not-nullable`); see the
 [oasdiff checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md).
 
