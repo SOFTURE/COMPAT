@@ -4,6 +4,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import {
   type BackgroundProcess,
   findFreePort,
+  isAcceptingConnections,
   withBackgroundProcess,
 } from "../../process/background-process.js";
 import { pollUrl } from "../../process/http-poll.js";
@@ -37,15 +38,66 @@ export function getServeDisplayPath(url: string): string {
   );
 }
 
+type FixedAddress = { host: string; port: number };
+
+/** The address of a spec URL without `{port}`: every side's app must bind it, and anything else there answers too. */
+function getFixedAddress(url: string): FixedAddress | null {
+  if (url.includes(PORT_PLACEHOLDER)) return null;
+  const parsed = new URL(url); // The config schema accepted it as an http(s) URL.
+  const defaultPort = parsed.protocol === "https:" ? 443 : 80;
+  return {
+    host: parsed.hostname.replace(/^\[|\]$/g, ""),
+    port: parsed.port === "" ? defaultPort : Number(parsed.port),
+  };
+}
+
+/** The last serve source on each fixed address; the next one starts when it is done. */
+const fixedAddressTurns = new Map<string, Promise<void>>();
+
+/**
+ * Runs `use` once no other serve source of this run holds the fixed address: base and revision are
+ * prepared in parallel, and two apps cannot bind one port.
+ */
+function takeTurn<T>(address: FixedAddress | null, use: () => Promise<T>): Promise<T> {
+  if (address === null) return use();
+  const key = `${address.host}:${address.port}`;
+  const result = (fixedAddressTurns.get(key) ?? Promise.resolve()).then(use);
+  fixedAddressTurns.set(
+    key,
+    result.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return result;
+}
+
 /**
  * Starts the app of a `serve` source on a free port inside the materialized ref, waits for the
- * `ready` URL (when set) and the spec URL, saves the spec and always stops the app.
+ * `ready` URL (when set) and the spec URL, saves the spec and always stops the app. The spec must
+ * come from that app: a fixed address that already answers, or an app that is gone when the spec
+ * arrives, fails the source.
  */
-export async function resolveServeSpec(options: ServeSpecOptions): Promise<Result<ServedSpec>> {
+export function resolveServeSpec(options: ServeSpecOptions): Promise<Result<ServedSpec>> {
+  const address = getFixedAddress(options.source.url);
+  return takeTurn(address, () => serveSpec(options, address));
+}
+
+async function serveSpec(
+  options: ServeSpecOptions,
+  address: FixedAddress | null,
+): Promise<Result<ServedSpec>> {
   const { source, tree } = options;
   const label = `serve source at ${tree.side} (${tree.ref})`;
   const headers = interpolateHeaders(source.headers ?? {}, options.env);
   if (!headers.ok) return err(`${label}: ${headers.error}`);
+  if (address !== null && (await isAcceptingConnections(address.host, address.port))) {
+    return err(
+      `${label}: ${address.host}:${address.port} already accepts connections before the app starts, so ` +
+        `${getServeDisplayPath(source.url)} would be answered by another process; stop it, or use ` +
+        `${PORT_PLACEHOLDER} in url so the app gets a free port`,
+    );
+  }
   const port = await findFreePort();
   if (!port.ok) return err(`${label}: ${port.error}`);
   const withPort = (text: string) => text.replaceAll(PORT_PLACEHOLDER, String(port.value));
@@ -92,6 +144,12 @@ export async function resolveServeSpec(options: ServeSpecOptions): Promise<Resul
           );
         }
         body = outcome.body;
+      }
+      const exit = describeExit(app);
+      if (exit !== null) {
+        return err(
+          `${exit} by the time ${displayPath} answered, so the spec came from another process${outputTail(app)}`,
+        );
       }
       return ok(body);
     },
