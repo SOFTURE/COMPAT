@@ -60,6 +60,8 @@ const isInFolder = (path: string, folder: string) => folder === "" || path.start
 type Origin = { specifier: string; name: string };
 
 type ModuleNames = {
+  /** The token ranges `[start, end)` of its `import` and `export` lists. */
+  clauses: { start: number; end: number }[];
   /** Names the file binds by an import. */
   imports: Map<string, Origin>;
   /** Names it exports by a list or as its default, from itself or from another module. */
@@ -94,7 +96,7 @@ function readNameList(s: Scan, open: number): { from: string; to: string }[] {
 /** The `import` and `export` statements of a file, as far as they pass names between modules. */
 function readModuleNames(s: Scan): ModuleNames {
   const { tokens, match } = s;
-  const names: ModuleNames = { imports: new Map(), exports: new Map(), stars: [] };
+  const names: ModuleNames = { clauses: [], imports: new Map(), exports: new Map(), stars: [] };
   const readSpecifier = (from: number) =>
     isWord(tokens[from], "from") && tokens[from + 1]?.kind === "string" ? tokens[from + 1]?.text : undefined;
   for (let index = 0; index < tokens.length; index++) {
@@ -125,6 +127,7 @@ function readModuleNames(s: Scan): ModuleNames {
       cursor = (match[cursor] ?? cursor) + 1;
     }
     const specifier = readSpecifier(cursor);
+    if (found.length > 0 || isStar) names.clauses.push({ start: index, end: cursor });
     if (isExport && isStar && specifier !== undefined) names.stars.push(specifier);
     for (const { from, to } of found) {
       if (isExport) names.exports.set(to, { name: from, ...(specifier === undefined ? {} : { specifier }) });
@@ -158,7 +161,26 @@ export type NameResolver = {
    * the name stays the same on the way. `undefined` otherwise: an unread file may declare another type of that name.
    */
   findDeclaringFile(path: string, name: string): string | undefined;
+  /**
+   * Where a name of all exports of a module (`import * as api`) leads: `read` to the file at `target`, `unread` to a
+   * module nobody read, which may pass on its exports. `undefined` for a name that stands for no whole module.
+   */
+  leadsTo(path: string, name: string, target: string): "read" | "unread" | "elsewhere" | undefined;
+  /** Whether the file imports the name from the file at `target`, directly or through files that pass it on. */
+  isImportOf(path: string, name: string, target: string): boolean;
+  /** Whether the file imports the name from an installed package. */
+  isInstalled(path: string, name: string): boolean;
+  /** Whether the token at `index` stands in an `import` or `export` list. */
+  isInModuleClause(path: string, index: number): boolean;
 };
+
+/** `@acme/api` of `@acme/api/client`, `lodash` of `lodash/get`. */
+function getPackageName(specifier: string): string {
+  return specifier
+    .split("/")
+    .slice(0, specifier.startsWith("@") ? 2 : 1)
+    .join("/");
+}
 
 /** Follows names through the imports and exports of the client's own files. */
 export function createNameResolver({ files, client, packages }: ModuleOptions): NameResolver {
@@ -176,6 +198,16 @@ export function createNameResolver({ files, client, packages }: ModuleOptions): 
     if (posix.basename(module) === "index" && !byModule.has(folder)) byModule.set(folder, path);
   }
 
+  /** Whether a specifier names a package installed from a registry. */
+  const isPackage = (specifier: string): boolean => {
+    if (packages === undefined || /^\.\.?(?:\/|$)/.test(specifier) || ALIAS_MARKER.test(specifier))
+      return false;
+    const name = getPackageName(specifier);
+    if (packages.local.has(name)) return false;
+    const typings = `@types/${name.replace(/^@/, "").replace("/", "__")}`;
+    return packages.installed.has(name) || packages.installed.has(typings);
+  };
+
   /** The files a specifier may name: one for a path, those of the folder for a package of the repository. */
   const findModules = (from: string, written: string): string[] => {
     const specifier = written.replace(SCRIPT_EXTENSION, "");
@@ -186,12 +218,10 @@ export function createNameResolver({ files, client, packages }: ModuleOptions): 
     }
     if (!ALIAS_MARKER.test(specifier)) {
       if (packages === undefined) return [];
-      const segments = specifier.split("/");
-      const name = segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+      const name = getPackageName(specifier);
       const folder = packages.local.get(name);
       if (folder !== undefined) return findPackageFiles(folder, specifier.slice(name.length + 1));
-      const typings = `@types/${name.replace(/^@/, "").replace("/", "__")}`;
-      if (packages.installed.has(name) || packages.installed.has(typings)) return [];
+      if (isPackage(specifier)) return [];
     }
     // An alias stands for a folder above the file that uses it.
     const tail = specifier.replace(ALIAS_MARKER, "");
@@ -255,7 +285,70 @@ export function createNameResolver({ files, client, packages }: ModuleOptions): 
     return follow(path, origin, name, seen);
   };
 
+  /** The module whose exports `name` of the module at `path` holds as a whole, and the file that says so. */
+  const findNamespace = (path: string, origin: Origin, seen: Set<string>): [string, string] | undefined => {
+    if (origin.name === "*") return [path, origin.specifier];
+    const key = `${path}\0${origin.specifier}\0${origin.name}`;
+    if (seen.has(key)) return undefined;
+    seen.add(key);
+    for (const module of findModules(path, origin.specifier)) {
+      const listed = modules.get(module)?.exports.get(origin.name);
+      const next =
+        listed?.specifier === undefined
+          ? modules.get(module)?.imports.get(listed?.name ?? "")
+          : { specifier: listed.specifier, name: listed.name };
+      const passedOn = [
+        ...(next === undefined ? [] : [next]),
+        ...(listed === undefined
+          ? (modules.get(module)?.stars ?? []).map((specifier) => ({ specifier, name: origin.name }))
+          : []),
+      ];
+      for (const item of passedOn) {
+        const found = findNamespace(module, item, seen);
+        if (found !== undefined) return found;
+      }
+    }
+    return undefined;
+  };
+
+  const reach = (
+    from: string,
+    specifier: string,
+    target: string,
+    seen: Set<string>,
+  ): "read" | "unread" | "elsewhere" => {
+    const found = findModules(from, specifier);
+    if (found.length === 0) return isPackage(specifier) ? "elsewhere" : "unread";
+    if (found.includes(target)) return "read";
+    let result: "unread" | "elsewhere" = "elsewhere";
+    for (const module of found) {
+      if (seen.has(module)) continue;
+      seen.add(module);
+      for (const star of modules.get(module)?.stars ?? []) {
+        const next = reach(module, star, target, seen);
+        if (next === "read") return next;
+        if (next === "unread") result = next;
+      }
+    }
+    return result;
+  };
+
   return {
+    leadsTo: (path, name, target) => {
+      const origin = modules.get(path)?.imports.get(name);
+      const namespace = origin && findNamespace(path, origin, new Set());
+      return namespace && reach(...namespace, target, new Set());
+    },
+    isImportOf: (path, name, target) => {
+      const origin = modules.get(path)?.imports.get(name);
+      return origin !== undefined && reach(path, origin.specifier, target, new Set()) === "read";
+    },
+    isInstalled: (path, name) => {
+      const origin = modules.get(path)?.imports.get(name);
+      return origin !== undefined && isPackage(origin.specifier);
+    },
+    isInModuleClause: (path, index) =>
+      modules.get(path)?.clauses.some(({ start, end }) => index >= start && index < end) === true,
     isBound: (path, name) =>
       declared.get(path)?.has(name) === true ||
       typeParameters.get(path)?.has(name) === true ||

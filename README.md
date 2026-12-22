@@ -545,6 +545,10 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   (`useMutation({ mutationFn() { ... } })`), a callback and a named function expression belong to the function around
   them. A default export, a function without such a name and a member of an object that the sources use whole
   (`useQuery(petQueries.list)`, no other request of the object read by its name) count as called.
+  Where some source reads a member that may be a client function by a key (`api[name]()`, or `api[name]` and a module or
+  an object of the client handed on whole), a string with the name of a client function (`useApi("listPets")`) counts as
+  its name, in every source. In a file that is no script (`.vue`, `.html`), so does a name in an attribute that holds
+  code (`@submit="createPet"`, `[load]="api.listPets"`), but not in one that holds text (`name="listPets"`).
   A name that the sources build at runtime (`` client[`get${kind}`]() ``) is not seen.
 - `request-property-became-required`, `new-required-request-property` or `request-property-became-not-nullable`, and
   every calling ref always sends the property (the typed body parameter is not optional and the property is declared
@@ -586,8 +590,8 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   around uncalled keeps the class, and the message says where the reader stopped, e.g. `(client-usage: cannot
   prove data.daysOfWeek non-null at app/pet/[id].tsx:187)`: `no call of <function> in sources`, `<function> is also
   called by <hook> of the generated client` (and the sources use that hook or wrapper), `<function> is used
-  without a call at <file:line>`, `<function> also occurs in <file> where the reader reads no code` (a template hole, or
-  JSX the scanner lost its way in), `cannot follow the body argument at <file:line>`, `cannot follow <param> past
+  without a call at <file:line>`, `<function> also occurs in <file> where the reader reads no code` (a template hole, an attribute
+  of a template, or JSX the scanner lost its way in), `cannot follow the body argument at <file:line>`, `cannot follow <param> past
   <function> (<file:line>)`, `<name> may be changed at <file:line>`, `cannot prove <expr> non-null at <file:line>` or
   `cannot read all of the code at <file:line>`
   (the reader knows no JSX, so a file where JSX text may hide code, as after the apostrophe of `Don't` or a lone bracket,

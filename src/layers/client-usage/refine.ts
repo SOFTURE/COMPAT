@@ -4,16 +4,24 @@ import type { FindingRevision } from "../layer.js";
 import { OPENAPI_LAYER } from "../openapi/classify.js";
 import { CLIENT_USAGE_LAYER } from "./config.js";
 import type { ObjectMember } from "./declarations.js";
-import { findSentLiterals, type SentSite, type SentStop, type SourceFile } from "./find-sent-literals.js";
-import type { ClientPackages } from "./module-names.js";
+import {
+  findSentLiterals,
+  type SentSite,
+  type SentStop,
+  type SourceFile,
+  scanSources,
+} from "./find-sent-literals.js";
+import { type ClientPackages, createNameResolver } from "./module-names.js";
 import { fillsParameter, isSamePath, parseOperation } from "./paths.js";
 import {
   ANY_CALLER,
   type ClientModel,
   type ClientOperation,
+  readDeclaredNames,
   type TypeMember,
 } from "./read-typescript-client.js";
 import type { RequestBody } from "./request-body.js";
+import { findTextCalls } from "./text-names.js";
 
 /** oasdiff checks a client that always sends the property makes harmless, by what "always sends" must mean. */
 const PROPERTY_RULES: Record<string, "required" | "not-nullable"> = {
@@ -64,7 +72,35 @@ export function isCalled(usage: ClientRefUsage, operation: ClientOperation): boo
   if (sourceIdentifiers === undefined) return isPathOnly !== true;
   if (functionName === undefined || sourceIdentifiers.has(functionName)) return true;
   if (!isPathOnly && model.referencedFunctions.has(functionName)) return true;
+  if (getTextCalls(usage).has(functionName)) return true;
   return member !== undefined && mayGetWholeObject(usage, operation, member);
+}
+
+const textCalls = new WeakMap<ClientRefUsage, Map<string, SentSite>>();
+
+/** The client functions the ref's own code may call by a name in a string, each with the first place that holds it. */
+function getTextCalls(usage: ClientRefUsage): Map<string, SentSite> {
+  let found = textCalls.get(usage);
+  if (found === undefined) {
+    const { model, clientPath: target, packages } = usage;
+    const files = scanSources(usage.sources ?? []);
+    const functions = new Set(model.operations.flatMap(({ functionName }) => functionName ?? []));
+    const objects = new Set(model.operations.flatMap(({ member }) => member?.containers.at(-1) ?? []));
+    const types = new Set(model.types.keys());
+    const names = createNameResolver({
+      files: files.map(({ path, s }) => ({
+        path,
+        s,
+        declared: readDeclaredNames(s),
+        typeParameters: new Set(),
+      })),
+      client: { path: target, declared: new Set([...functions, ...objects, ...types]) },
+      packages,
+    });
+    found = findTextCalls({ files, names, target, functions, objects, types });
+    textCalls.set(usage, found);
+  }
+  return found;
 }
 
 /**
@@ -176,6 +212,11 @@ export function findAlwaysSent(
     return err(undefined);
   const wrapper = findUsedWrapper(usage, operation.functionName);
   if (wrapper !== undefined) return err({ reason: `${operation.functionName} is also called by ${wrapper}` });
+  const named = getTextCalls(usage).get(operation.functionName);
+  if (named !== undefined) {
+    const reason = `${operation.functionName} is used without a call at ${named.path}:${named.line}`;
+    return err({ reason, site: named });
+  }
   const sites = findSentLiterals({
     sources: usage.sources,
     functionName: operation.functionName,
