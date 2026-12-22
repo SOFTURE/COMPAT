@@ -342,6 +342,86 @@ export type Either = MedicationBase | Audit;
   });
 });
 
+describe("referencedFunctions", () => {
+  const read = (client: string) => [...readTypescriptClient(client).referencedFunctions].sort();
+
+  it("lists a function that a hook of the generated client calls", () => {
+    expect(
+      read(`
+export const createPet = (createPetBody: CreatePetBody, options?: AxiosRequestConfig): Promise<Pet> => {
+  return axios.post(\`/api/pets\`, createPetBody, options);
+};
+export const getCreatePetMutationOptions = <TError = unknown>(options?: MutationOptions<TError>) => {
+  const mutationFn: MutationFunction<Awaited<ReturnType<typeof createPet>>, { data: CreatePetBody }> = (props) => {
+    const { data } = props ?? {};
+    return createPet(data, options?.axios);
+  };
+  return { mutationFn, ...options?.mutation };
+};
+export const useCreatePet = <TError = unknown>(options?: MutationOptions<TError>) =>
+  useMutation(getCreatePetMutationOptions(options));
+export const listPets = (): Promise<Pet[]> => axios.get(\`/api/pets\`);
+`),
+    ).toEqual(["createPet"]);
+  });
+
+  it("lists a raw method that the method of the same class wraps", () => {
+    expect(
+      read(`
+export class PetApi extends runtime.BaseAPI {
+  async addPetRaw(requestParameters: AddPetRequest): Promise<runtime.ApiResponse<Pet>> {
+    const response = await this.request({ path: \`/pet\`, method: 'POST', body: requestParameters.pet });
+    return new runtime.JSONApiResponse(response);
+  }
+  async addPet(requestParameters: AddPetRequest): Promise<Pet> {
+    const response = await this.addPetRaw(requestParameters);
+    return await response.value();
+  }
+}
+`),
+    ).toEqual(["addPetRaw"]);
+  });
+
+  it("lists a function named inside a template hole, passed on or exported under another name", () => {
+    expect(
+      read("export const getPet = (id: string) => api.get(`/api/pets/${id}`);\nconst key = `${getPet(id)}`;"),
+    ).toEqual(["getPet"]);
+    expect(
+      read('export function ping() { return api.get("/api/ping"); }\nexport const health = { check: ping };'),
+    ).toEqual(["ping"]);
+    expect(read('function ping() { return api.get("/api/ping"); }\nexport { ping as checkHealth };')).toEqual(
+      ["ping"],
+    );
+    expect(
+      read(
+        'const ping = () => api.get("/api/ping");\nexport const check = cached ? ping : (retry: boolean) => ping();',
+      ),
+    ).toEqual(["ping"]);
+  });
+
+  it("does not list a function for its declarations, signatures and plain export list", () => {
+    for (const client of [NSWAG, SWAGGIE, ORVAL, AXIOS]) expect(read(client)).toEqual([]);
+    expect(
+      read(`
+export interface IPetsClient {
+  create(body: CreatePet | undefined): Promise<void>;
+  list: (page: number) => Promise<Pet[]>;
+}
+export class PetsClient implements IPetsClient {
+  create(body: CreatePet | undefined): Promise<void> {
+    let url_ = this.baseUrl + "/api/pets";
+    return this.http.fetch(url_, { method: "POST", body: JSON.stringify(body) }).then(() => this.processCreate());
+  }
+  list = async (page: number): Promise<Pet[]> => this.http.fetch("/api/pets?page=" + page, { method: "GET" });
+}
+export function ping(): Promise<void>;
+export function ping() { return fetch("/api/ping", { method: "GET" }); }
+export { ping, PetsClient };
+`),
+    ).toEqual([]);
+  });
+});
+
 describe("readIdentifiers", () => {
   it("collects identifiers, not strings or comments", () => {
     const identifiers = readIdentifiers("// addMedication\nconst a = petsClient.addMedication('listPets');");

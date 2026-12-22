@@ -30,6 +30,12 @@ export type ClientModel = {
   unreadUrls: UnreadUrl[];
   /** Members of every `interface`, `class` and `type X = { ... }`, by type name. */
   types: Map<string, Map<string, TypeMember>>;
+  /**
+   * Client functions that other code of the generated client names: a hook or a wrapper around the call
+   * (`useCreatePet` around `createPet`, `addPet` around `addPetRaw`). The client's own code reaches such
+   * a function without naming it.
+   */
+  referencedFunctions: Set<string>;
 };
 
 const OPENERS: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
@@ -237,7 +243,7 @@ function readBlockMethod(s: Scan, pathIndex: number): HttpMethod | undefined {
   return findMethodInBlock(s, outer, pathIndex);
 }
 
-type Declaration = { name: string; paramsOpen: number; paramsClose: number; end: number };
+type Declaration = { name: string; nameIndex: number; paramsOpen: number; paramsClose: number; end: number };
 
 /**
  * The nearest function or method declared before `index` that contains it: `name(...) {`,
@@ -259,7 +265,7 @@ function findDeclaration(s: Scan, index: number): Declaration | undefined {
     const name = s.tokens[nameIndex];
     if (name?.kind !== "identifier" || NOT_A_DECLARATION.has(name.text)) continue;
     const end = isBody ? (s.match[close + 1] as number) : s.tokens.length;
-    return { name: name.text, paramsOpen: open, paramsClose: close, end };
+    return { name: name.text, nameIndex, paramsOpen: open, paramsClose: close, end };
   }
   return undefined;
 }
@@ -366,10 +372,18 @@ function readBody(s: Scan, declaration: Declaration): ClientOperation["body"] {
   };
 }
 
-/** Operations, and the indexes of the string tokens they were read from. */
-function readOperations(s: Scan): { operations: ClientOperation[]; read: Set<number> } {
+type OperationRead = {
+  operations: ClientOperation[];
+  /** Indexes of the string tokens the operations were read from. */
+  read: Set<number>;
+  /** Indexes of the name tokens of the functions the operations were read from. */
+  declared: Set<number>;
+};
+
+function readOperations(s: Scan): OperationRead {
   const operations: ClientOperation[] = [];
   const read = new Set<number>();
+  const declared = new Set<number>();
   // Literals inside a concatenation already read are not operations of their own.
   let consumedUntil = 0;
   for (let index = 0; index < s.tokens.length; index++) {
@@ -390,12 +404,87 @@ function readOperations(s: Scan): { operations: ClientOperation[]; read: Set<num
     const declaration = findDeclaration(s, index);
     if (declaration !== undefined) {
       operation.functionName = declaration.name;
+      declared.add(declaration.nameIndex);
       const body = readBody(s, declaration);
       if (body !== undefined) operation.body = body;
     }
     operations.push(operation);
   }
-  return { operations, read };
+  return { operations, read, declared };
+}
+
+/** Tokens a member or statement can follow, so `name(...): T` after one declares `name` instead of calling it. */
+const MEMBER_START = new Set([
+  "{",
+  "}",
+  ";",
+  ",",
+  "async",
+  "public",
+  "private",
+  "protected",
+  "static",
+  "override",
+  "readonly",
+]);
+
+/**
+ * Whether the identifier at `index` declares a function or method of that name: `function name`,
+ * `name(...) {`, `name(...): T` where a member can start, `name = (...) =>`, `name: async (...) =>`.
+ * Anything else names an existing function, so a doubt reads as a reference.
+ */
+function isDeclarationName(s: Scan, index: number): boolean {
+  const before = s.tokens[index - 1];
+  if (before?.kind === "identifier" && before.text === "function") return true;
+  const isMemberStart = before === undefined || (before.kind !== "string" && MEMBER_START.has(before.text));
+  let cursor = index + 1;
+  const isAssigned = isPunctuation(s.tokens[cursor], "=");
+  // `cond ? name : (x) => y` names the function; a key of an object or a type starts a member.
+  const isKey = isPunctuation(s.tokens[cursor], ":") && isMemberStart;
+  if (isAssigned || isKey) {
+    cursor++;
+    if (s.tokens[cursor]?.kind === "identifier" && s.tokens[cursor]?.text === "async") cursor++;
+    if (s.tokens[cursor]?.kind === "identifier" && s.tokens[cursor]?.text === "function") return true;
+    if (isPunctuation(s.tokens[cursor], "<")) cursor = findGenericEnd(s.tokens, cursor) + 1;
+  }
+  if (!isPunctuation(s.tokens[cursor], "(")) return false;
+  const close = s.match[cursor] ?? -1;
+  if (close < 0) return false;
+  const after = s.tokens[close + 1];
+  if (isAssigned || isKey) return isPunctuation(after, "=>") || isPunctuation(after, ":");
+  if (isPunctuation(after, "{")) return true;
+  return isPunctuation(after, ":") && isMemberStart;
+}
+
+/** Whether the identifier at `index` is a plain name of an `import { ... }` or `export { ... }` list. */
+function isModuleListName(s: Scan, index: number): boolean {
+  const open = s.block[index] ?? -1;
+  if (open < 0) return false;
+  let keyword = open - 1;
+  if (s.tokens[keyword]?.kind === "identifier" && s.tokens[keyword]?.text === "type") keyword--;
+  const isList =
+    s.tokens[keyword]?.kind === "identifier" && ["import", "export"].includes(s.tokens[keyword]?.text ?? "");
+  // `export { createPet as create }` gives the function another name, under which the client's code calls it.
+  const isRenamed = s.tokens[index + 1]?.kind === "identifier" && s.tokens[index + 1]?.text === "as";
+  return isList && !isRenamed;
+}
+
+/**
+ * The operation functions the generated client itself names outside their own declarations: called by a
+ * hook or a wrapper, passed on, or exported under another name. Such a function is reachable from the
+ * client's own code although that code never names it.
+ */
+function findReferencedFunctions(s: Scan, { operations, declared }: OperationRead): Set<string> {
+  const names = new Set(operations.flatMap((operation) => operation.functionName ?? []));
+  const referenced = new Set<string>();
+  s.tokens.forEach((token, index) => {
+    for (const hole of token.holes ?? []) {
+      for (const identifier of readIdentifiers(hole)) if (names.has(identifier)) referenced.add(identifier);
+    }
+    if (token.kind !== "identifier" || !names.has(token.text) || declared.has(index)) return;
+    if (!isDeclarationName(s, index) && !isModuleListName(s, index)) referenced.add(token.text);
+  });
+  return referenced;
 }
 
 /**
@@ -632,8 +721,13 @@ function findGenericEnd(tokens: Token[], open: number): number {
  */
 export function readTypescriptClient(text: string): ClientModel {
   const s = scan(text);
-  const { operations, read } = readOperations(s);
-  return { operations, unreadUrls: findUnreadUrls(s, read), types: readTypes(s) };
+  const read = readOperations(s);
+  return {
+    operations: read.operations,
+    unreadUrls: findUnreadUrls(s, read.read),
+    types: readTypes(s),
+    referencedFunctions: findReferencedFunctions(s, read),
+  };
 }
 
 /** Every identifier in a TypeScript source, for finding which client functions it references. */

@@ -28,7 +28,7 @@ function usage(api: string, ref: string, sites?: { path: string; line: number }[
     ref,
     commit: "c".repeat(40),
     clientPath: "client.ts",
-    model: { operations: [], unreadUrls: [], types: new Map() },
+    model: { operations: [], unreadUrls: [], types: new Map(), referencedFunctions: new Set() },
   };
   if (sites !== undefined) {
     const target = toBranchTarget("NotificationType", api === "b2c" ? b2c : admin);
