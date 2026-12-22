@@ -358,6 +358,77 @@ ${required.includes("at") ? "        at: { type: string }\n" : ""}    Dog:
     });
   });
 
+  describe("types named in a discriminator mapping", () => {
+    const text = { type: "string" };
+    const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+    const json = (schema: Schema) => ({ content: { "application/json": { schema } } });
+    const CARD = {
+      type: "object",
+      required: ["last4"],
+      properties: { last4: text },
+      additionalProperties: false,
+    };
+    const TRANSFER = { type: "object", properties: { iban: text } };
+    /** The spec NSwag writes for a base class with derived classes: it takes one payment and returns a list. */
+    const payments = (own: Record<string, Schema>, id: Schema = text) => ({
+      paths: {
+        "/payments": {
+          post: {
+            requestBody: { required: true, ...json(ref("Payment")) },
+            responses: { "200": { description: "ok", ...json({ type: "array", items: ref("Payment") }) } },
+          },
+        },
+      },
+      components: {
+        schemas: {
+          Payment: {
+            type: "object",
+            discriminator: {
+              propertyName: "kind",
+              mapping: Object.fromEntries(Object.keys(own).map((name) => [name, ref(name).$ref])),
+            },
+            required: ["kind"],
+            properties: { kind: text, id },
+            additionalProperties: false,
+          },
+          ...Object.fromEntries(
+            Object.entries(own).map(([name, schema]) => [name, { allOf: [ref("Payment"), schema] }]),
+          ),
+        },
+      },
+    });
+    const both = { Card: CARD, Transfer: TRANSFER };
+
+    it("reports breaking changes of a derived type", async () => {
+      const revision = {
+        ...both,
+        Card: { ...CARD, required: ["threeDsId"], properties: { threeDsId: text } },
+      };
+      expect((await compare(payments(both), payments(revision))).sort()).toEqual([
+        "new-required-request-property breaking",
+        "request-property-removed needs-action",
+        "response-required-property-added safe",
+        "response-required-property-removed breaking",
+      ]);
+    });
+
+    it("reports a derived type that is gone as breaking and a new one as needs-action", async () => {
+      const getOneOf = async (base: Schema, revision: Schema) =>
+        (await compare(base, revision)).filter((finding) => finding.includes("one-of"));
+      const one = payments({ Card: CARD });
+      expect(await getOneOf(payments(both), one)).toEqual(["request-body-one-of-removed breaking"]);
+      expect(await getOneOf(one, payments(both))).toEqual(["response-property-one-of-added needs-action"]);
+    });
+
+    it("reports a change of the base type once per operation side, and nothing when nothing changed", async () => {
+      expect(await compare(payments(both), payments(both))).toEqual([]);
+      expect(await compare(payments(both), payments(both, { type: "integer" }))).toEqual([
+        "request-property-type-changed breaking",
+        "response-property-type-changed breaking",
+      ]);
+    });
+  });
+
   it("knows which checks oasdiff rates as a warning by themselves", () => {
     const listed = execFileSync(oasdiff ?? "oasdiff", ["checks", "changelog", "--format", "json"], {
       encoding: "utf8",

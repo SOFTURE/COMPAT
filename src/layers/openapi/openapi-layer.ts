@@ -5,6 +5,7 @@ import type { Finding, LayerResult } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { defineLayer, type LayerContext } from "../layer.js";
 import { applyAccept, classifyChanges, OPENAPI_LAYER } from "./classify.js";
+import { compareSubtypes } from "./compare-subtypes.js";
 import { type ApiConfig, type OpenapiConfig, openapiConfigSchema } from "./config.js";
 import {
   locateOasdiff,
@@ -229,16 +230,24 @@ async function checkApi(options: CheckApiOptions): Promise<Result<ApiOutcome>> {
   };
   const changes = await runOasdiffChangelog(changelog);
   if (!changes.ok) return changes;
-  const classified = classifyChanges({
+  const subtypes = await compareSubtypes(changelog);
+  if (!subtypes.ok) return err(`subtypes: ${subtypes.error}`);
+  const sides = {
     apiName: api.name,
-    changes: changes.value,
     base: context.base,
     revision: context.revision,
     baseSpec: base,
     revisionSpec: revision,
-    isBreak: await settleAllOfChanges(changes.value, changelog),
-  });
-  return applyAcceptToOutcome(api, classified);
+  };
+  const isBreak = await settleAllOfChanges(changes.value, changelog);
+  const outcome = applyAcceptToOutcome(api, [
+    ...classifyChanges({ ...sides, changes: changes.value, isBreak }),
+    ...classifyChanges({ ...sides, changes: subtypes.value.changes, isBreak: subtypes.value.isBreak }),
+  ]);
+  if (outcome.ok && subtypes.value.note !== undefined) {
+    outcome.value.notes.push(`API "${api.name}": ${subtypes.value.note}`);
+  }
+  return outcome;
 }
 
 /** `3.0` of `3.0.1`. */

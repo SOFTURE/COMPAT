@@ -299,7 +299,10 @@ are brought to the newer one first (`--auto-upgrade`), so `nullable: true` and `
 `$ref` that the two versions wrap differently (`oneOf`) is still reported and may need an `accept` entry.
 A breaking change inside an `allOf` (an
 inherited DTO, a wrapped reference), which oasdiff lowers to a warning, stays `breaking` when it is still there for the
-operation with every `allOf` merged; a property that only moved to a base class is not. Parameters declared for a whole path count for each of its operations (`--flatten-params`). oasdiff does not compare `servers`, nor an
+operation with every `allOf` merged; a property that only moved to a base class is not. Types that a base type names only in
+`discriminator.mapping` (inheritance as .NET generators write it) are compared as if the base type listed them in a
+`oneOf`; a new such type in a response is `needs-action`. This works for JSON specs; for a YAML spec a note says that
+they were not compared. Parameters declared for a whole path count for each of its operations (`--flatten-params`). oasdiff does not compare `servers`, nor an
 operation that loses its own `security: []` under a global requirement. It also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are oasdiff check ids (for example
 `endpoint-added`, `request-property-became-not-nullable`); see the
 [oasdiff checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md).
