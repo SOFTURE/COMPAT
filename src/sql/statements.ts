@@ -198,16 +198,28 @@ function isInCode(ranges: Range[], offset: number): boolean {
   return false;
 }
 
+/** `[start, end)` of every `GO` line of a T-SQL script that is code; `masked` has no comments. */
+export function findGoLines(masked: string): [number, number][] {
+  return findCodeGoLines(masked, tokenize(masked, "sqlserver"));
+}
+
+function findCodeGoLines(masked: string, ranges: Range[]): [number, number][] {
+  const lines: [number, number][] = [];
+  for (const match of masked.matchAll(GO_LINE)) {
+    const keyword = match.index + match[0].search(/\S/);
+    if (isInCode(ranges, keyword)) lines.push([match.index, match.index + match[0].length]);
+  }
+  return lines;
+}
+
 /** `[start, end)` spans between `GO` lines (SQL Server) or the whole text (Postgres). */
 function getBatches(masked: string, ranges: Range[], dialect: SqlDialect): [number, number][] {
   if (dialect !== "sqlserver") return [[0, masked.length]];
   const batches: [number, number][] = [];
   let start = 0;
-  for (const match of masked.matchAll(GO_LINE)) {
-    const keyword = match.index + match[0].search(/\S/);
-    if (!isInCode(ranges, keyword)) continue;
-    batches.push([start, match.index]);
-    start = match.index + match[0].length;
+  for (const [lineStart, lineEnd] of findCodeGoLines(masked, ranges)) {
+    batches.push([start, lineStart]);
+    start = lineEnd;
   }
   batches.push([start, masked.length]);
   return batches;
