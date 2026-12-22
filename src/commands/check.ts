@@ -8,11 +8,16 @@ import { CONFIG_LAYER } from "../layers/config/classify.js";
 import { configLayerConfigSchema } from "../layers/config/config.js";
 import { listComposeSourceFiles } from "../layers/config/config-layer.js";
 import type { ClientRefCalls, Layer } from "../layers/layer.js";
+import { OPENAPI_LAYER } from "../layers/openapi/classify.js";
+import { openapiConfigSchema } from "../layers/openapi/config.js";
 import { getCacheDir } from "../layers/openapi/oasdiff-download.js";
+import { listHeaderVariables } from "../layers/openapi/serve-spec.js";
 import { LAYERS } from "../layers/registry.js";
 import { applyRevisions, splitOutput } from "../layers/revisions.js";
 import type { LayerResult, Side } from "../model/finding.js";
 import { evaluateGate, type FailOn } from "../model/gate.js";
+import { runInterruptCleanups } from "../process/interrupt.js";
+import { createRedactor, redactDeep } from "../process/redact.js";
 import { killAllProcessGroups } from "../process/run-process.js";
 import { renderJson } from "../report/json.js";
 import { describeSameCommit, renderMarkdown } from "../report/markdown.js";
@@ -154,6 +159,8 @@ export async function runCheck(options: CheckOptions, io: CheckIo): Promise<numb
     const sameCommit = describeSameCommit({ base: base.value.info, revision: revision.value.info });
     if (sameCommit !== undefined) io.stderr(`softure-compat: warning: ${sameCommit}\n`);
 
+    // Command output ends up in the report and in log files, which nothing masks the way a CI job log is masked.
+    const redact = createRedactor(getSecretNames(config.value.layers).map((name) => io.env[name]));
     let results: LayerResult[] = [];
     let calls: ClientRefCalls[] | undefined;
     const deployComposeFiles = getConfiguredDeployComposeFiles(config.value.layers);
@@ -171,7 +178,8 @@ export async function runCheck(options: CheckOptions, io: CheckIo): Promise<numb
             logDir: join(logRoot, layer.name),
             env: io.env,
             fetch: io.fetch,
-            log: (message) => io.stderr(`[${layer.name}] ${message}\n`),
+            log: (message) => io.stderr(`[${layer.name}] ${redact(message)}\n`),
+            redact,
             results: [...results],
             calls,
             ...(deployComposeFiles === undefined ? {} : { deployComposeFiles }),
@@ -204,6 +212,7 @@ export async function runCheck(options: CheckOptions, io: CheckIo): Promise<numb
       }
     }
 
+    results = redactDeep(results, redact);
     const { inactive } = config.value;
     const gate = evaluateGate(
       results,
@@ -293,20 +302,47 @@ async function openSide(options: OpenSideOptions): Promise<Result<{ tree: RefTre
 
 const SIGNAL_EXIT_CODES = { SIGINT: 130, SIGTERM: 143 } as const;
 
+/** How long an interrupted run may spend on what layers registered (a `stop` command); a CI runner kills soon after. */
+const INTERRUPT_CLEANUP_TIMEOUT_MS = 7_000;
+
+const GITHUB_TOKEN_VARIABLES = ["GH_TOKEN", "GITHUB_TOKEN"];
+
+/** Environment variables whose values are secrets: the GitHub tokens and what `serve` sources send as headers. */
+function getSecretNames(layers: CompatConfig["layers"]): string[] {
+  const entry = layers.find(({ layer }) => layer.name === OPENAPI_LAYER);
+  const parsed = entry === undefined ? undefined : openapiConfigSchema.safeParse(entry.config);
+  const headerVariables = (parsed?.success ? parsed.data.apis : []).flatMap(({ source }) =>
+    source.kind === "serve" ? listHeaderVariables(source.headers ?? {}) : [],
+  );
+  return [...GITHUB_TOKEN_VARIABLES, ...headerVariables];
+}
+
 /**
  * Child processes run in their own process groups, so an interrupt does not reach them. On
- * SIGINT or SIGTERM, stop them, remove the temp dir and exit. Returns the uninstaller.
+ * SIGINT or SIGTERM, stop them, give the registered cleanups (a `stop` command) a short time, remove the
+ * temp dir and exit; a second signal exits at once. Returns the uninstaller.
  */
 function installTerminationHandlers(tempRoot: string, io: CheckIo): () => void {
   if (io.handleSignals !== true) return () => {};
+  let isCleaningUp = false;
   const handlers = Object.entries(SIGNAL_EXIT_CODES).map(([signal, exitCode]) => {
-    const handler = () => {
+    const exit = () => {
       killAllProcessGroups();
       rmSync(tempRoot, { recursive: true, force: true });
       io.stderr(`softure-compat: interrupted by ${signal}\n`);
       process.exit(exitCode);
     };
-    process.once(signal, handler);
+    const handler = () => {
+      if (isCleaningUp) {
+        exit();
+        return;
+      }
+      isCleaningUp = true;
+      killAllProcessGroups();
+      // `exit` runs whatever the cleanups did; they are best effort and never reject.
+      void runInterruptCleanups(INTERRUPT_CLEANUP_TIMEOUT_MS).then(exit);
+    };
+    process.on(signal, handler);
     return () => process.off(signal, handler);
   });
   return () => {

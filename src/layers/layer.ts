@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { RefTree } from "../git/ref-tree.js";
 import type { Finding, LayerResult } from "../model/finding.js";
+import type { Redact } from "../process/redact.js";
 import type { FetchFn } from "../resolve/github.js";
 
 export type LayerContext<C> = {
@@ -19,6 +20,8 @@ export type LayerContext<C> = {
   /** `fetch` for the GitHub resolvers; tests inject a mock here, the CLI leaves it unset. */
   fetch?: FetchFn;
   log(message: string): void;
+  /** Replaces known secret values in text that outlives the run (log files); absent when run on its own. */
+  redact?: Redact;
   /** Results of the layers that ran before this one, in registry order; absent when run on its own. */
   results?: readonly LayerResult[];
   /** What live client refs call, shared by `client-usage` when it ran before this layer. */

@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { main } from "../../src/main.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
-import { findRealOasdiff, shouldSkipRealOasdiff } from "../helpers/oasdiff.js";
+import { FAKE_OASDIFF, findRealOasdiff, shouldSkipRealOasdiff } from "../helpers/oasdiff.js";
 import { createIo } from "../helpers/stub-layer.js";
 
 const fixture = (name: string) =>
@@ -73,5 +73,38 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi serve source with real 
         ],
       }),
     ]);
+  });
+});
+
+describe("openapi serve source whose app prints what a header variable holds", () => {
+  it("redacts the value of the header variable in the report", async () => {
+    const key = "internal-key-0123456789";
+    writeRepoFile(
+      repo,
+      "leaking.json",
+      JSON.stringify({
+        layers: {
+          openapi: {
+            apis: [
+              {
+                name: "b2c",
+                source: {
+                  kind: "serve",
+                  run: 'echo "expected X-Internal-Api-Key $INTERNAL_API_KEY" >&2; exit 3',
+                  url: "http://127.0.0.1:{port}/swagger/v1/swagger.json",
+                  headers: { "X-Internal-Api-Key": "${INTERNAL_API_KEY}" },
+                },
+              },
+            ],
+            oasdiff: { path: FAKE_OASDIFF },
+          },
+        },
+      }),
+    );
+    const run = createIo(repo.dir);
+    const args = ["check", "--base", "2.2.4", "--revision", "2.3.4", "--config", "leaking.json"];
+    expect(await main(args, { ...run.io, env: { ...process.env, INTERNAL_API_KEY: key } })).toBe(1);
+    expect(run.stdout()).toContain("app output: expected X-Internal-Api-Key ***");
+    expect(run.stdout()).not.toContain(key);
   });
 });

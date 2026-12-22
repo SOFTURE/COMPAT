@@ -160,6 +160,15 @@ async function serveSpec(
   return ok({ file, displayPath });
 }
 
+const HEADER_VARIABLE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+/** The environment variables the header values of a `serve` source read; their values are secrets. */
+export function listHeaderVariables(headers: Record<string, string>): string[] {
+  return Object.values(headers).flatMap((template) =>
+    [...template.matchAll(HEADER_VARIABLE)].map((match) => match[1] as string),
+  );
+}
+
 /** Replaces `${VAR}` in header values; a missing variable is an error that names it, never a value. */
 export function interpolateHeaders(
   headers: Record<string, string>,
@@ -168,7 +177,7 @@ export function interpolateHeaders(
   const result: Record<string, string> = {};
   for (const [name, template] of Object.entries(headers)) {
     const missing: string[] = [];
-    result[name] = template.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, variable: string) => {
+    result[name] = template.replace(HEADER_VARIABLE, (_, variable: string) => {
       const value = env[variable];
       if (value === undefined) missing.push(variable);
       return value ?? "";
