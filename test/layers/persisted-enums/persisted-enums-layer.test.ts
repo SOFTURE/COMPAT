@@ -33,6 +33,9 @@ beforeAll(async () => {
         "more/Domain/Kind.cs": "enum Kind { A, Gone }",
         "more/Old/Moved.cs": "enum Moved { A, Gone }",
         "more/Lost.cs": "public enum Lost { A, Gone }",
+        "names/CafeDbContext.cs": dbContext("Domain.CaféState?"),
+        "names/State.cs": "public enum CaféState { Open, Gone }",
+        "names/Lost.cs": "public enum CaféMode { A, Gone }",
       },
       tag: "v1",
     },
@@ -53,6 +56,8 @@ beforeAll(async () => {
         "more/New/Moved.cs": "enum Moved { A }",
         // Invalid C#: the unclosed raw string swallows the rest of the file for the scanner.
         "more/Lost.cs": 'var s = """ never closed;\npublic enum Lost { A }',
+        "names/State.cs": "public enum CaféState { Open }",
+        "names/Lost.cs": 'var s = """ never closed;\npublic enum CaféMode { A }',
       },
       tag: "v2",
     },
@@ -107,6 +112,22 @@ describe("persisted-enums layer", () => {
       'enum "Shape" is discovered only at the revision ref (src/AppDbContext.cs:4)',
       "1 file(s) matched by sources are neither C# nor TypeScript and were skipped",
     ]);
+  });
+
+  it("checks an enum with letters beyond ASCII, discovered or named", async () => {
+    const byPattern = { ...discover, files: "names/*DbContext.cs", pattern: "ConfigureEnum<([^>]+)>" };
+    const byName = { kind: "named", name: "CaféState", storage: "string" };
+    for (const entry of [byPattern, byName]) {
+      const result = await run({ sources: "names/*.cs", enums: [entry] });
+      expect(brief(result)).toEqual([["enum-member-removed", "breaking", "CaféState.Gone"]]);
+    }
+  });
+
+  it("fails an enum with letters beyond ASCII whose declaration the scanner lost", async () => {
+    const enums = [{ kind: "named", name: "CaféMode", storage: "string" }];
+    const result = await run({ sources: "names/*.cs", enums });
+    expect(result.status).toBe("failed");
+    expect(JSON.stringify(result)).toContain('\\"enum CaféMode\\" at line 2 was not recognised');
   });
 
   it("gives the member line and the discovery site as evidence", async () => {
