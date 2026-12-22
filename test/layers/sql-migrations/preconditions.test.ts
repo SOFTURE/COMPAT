@@ -17,14 +17,14 @@ const INSERTS = 'INSERT INTO dictionaries."PetBreeds" ("Id", "Name") VALUES (418
 const SETVAL = `SELECT setval(pg_get_serial_sequence('dictionaries."PetBreeds"', 'Id'), (SELECT MAX("Id") FROM dictionaries."PetBreeds"));`;
 
 describe("parsePreconditionsOutput", () => {
-  it("reads table and max id lines, empty tables, and skips everything else", () => {
+  it("reads table and max id lines, empty tables, and skips everything else, an empty max included", () => {
     const maxIds = parsePreconditionsOutput(
-      'dictionaries.PetBreeds\t417\r\n\n# comment\n"Pets"\t\nOther\tNULL\nnoise line\nBad\tx\nMore\t1\t2\n',
+      'dictionaries.PetBreeds\t417\r\n\n# comment\n"Pets"\t\n"Toys"\tnull\nOther\tNULL\nnoise line\nBad\tx\nMore\t1\t2\n',
       "postgres",
     );
     expect([...maxIds]).toEqual([
       ["dictionaries.petbreeds", 417],
-      ["public.pets", null],
+      ["public.toys", null],
       ["public.other", null],
     ]);
   });
