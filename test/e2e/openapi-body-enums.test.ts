@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { main } from "../../src/main.js";
 import { createRepo, writeRepoFile } from "../helpers/git-repo.js";
@@ -65,6 +68,88 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))(
       expect(await getIds(toSpec(STATUS), toSpec(values("Paid", "New")))).toEqual([]);
       const nullable = toSpec({ ...values("New", "Paid", null), nullable: true });
       expect(await getIds(toSpec(STATUS), nullable)).toEqual(["response-body-became-nullable"]);
+    });
+
+    describe("with the settings of oasdiff", () => {
+      const at = (path: string, extra: Schema, status?: Schema) => {
+        const { paths, ...spec } = toSpec(STATUS, status);
+        return { ...spec, paths: { [path]: { get: { ...paths["/status/{id}"].get, ...extra } } } };
+      };
+      const getIds = async (path: string, extra: Schema, args: string[], revisionPath = path) => {
+        const [base, revision] = [at(path, extra), at(revisionPath, extra, MORE)];
+        const { findings } = await compareOpenapiSpecs(base, revision, oasdiff ?? "oasdiff", args);
+        return findings.map((finding) => `${finding.class} ${finding.id}`);
+      };
+      const FOUND = [`breaking ${ID}`];
+      const INTERNAL = "/internal/status/{id}";
+
+      it("leaves out an operation that --unmatch-path or --match-path leaves out", async () => {
+        expect(await getIds(INTERNAL, {}, ["--unmatch-path", "^/internal"])).toEqual([]);
+        expect(await getIds(INTERNAL, {}, ["--match-path", "^/public"])).toEqual([]);
+        expect(await getIds("/public/status/{id}", {}, ["--unmatch-path", "^/internal"])).toEqual(FOUND);
+      });
+
+      it("leaves out an operation that --filter-extension leaves out", async () => {
+        const args = ["--filter-extension", "x-internal"];
+        expect(await getIds(INTERNAL, { "x-internal": true }, args)).toEqual([]);
+        expect(await getIds(INTERNAL, {}, args)).toEqual(FOUND);
+      });
+
+      it("leaves out an operation whose x-stability-level promises nothing", async () => {
+        expect(await getIds(INTERNAL, { "x-stability-level": "alpha" }, [])).toEqual([]);
+        expect(await getIds(INTERNAL, { "x-stability-level": "stable" }, [])).toEqual(FOUND);
+      });
+
+      it("finds it when the prefixes that are stripped differ", async () => {
+        const args = ["--strip-prefix-base", "/v1", "--strip-prefix-revision", "/v2"];
+        expect(await getIds("/v1/status/{id}", {}, args, "/v2/status/{id}")).toEqual(FOUND);
+      });
+
+      it("takes the value of an --err-ignore line and the level of a --severity-levels file", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "body-enums-"));
+        try {
+          const [ignore, levels] = [join(dir, "ignore.txt"), join(dir, "levels.txt")];
+          const line = (value: string) =>
+            `GET /status/{id} added the new \`${value}\` enum value to the \`whole-body\` response property for the response status \`200\`\n`;
+          writeFileSync(ignore, line("Refunded"));
+          expect(await getIds("/status/{id}", {}, ["--err-ignore", ignore])).toEqual([]);
+          writeFileSync(ignore, line("Lost"));
+          expect(await getIds("/status/{id}", {}, ["--err-ignore", ignore])).toEqual(FOUND);
+          writeFileSync(levels, "response-property-enum-value-added warn\n");
+          expect(await getIds("/status/{id}", {}, ["--severity-levels", levels])).toEqual([
+            `needs-action ${ID}`,
+          ]);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+
+      it("never shows the name oasdiff gets for the body", async () => {
+        const other: Schema = { type: "integer", enum: [1, 2] };
+        const bodies: Schema[] = [STATUS, { type: "string" }, other, { type: "array", items: STATUS }, {}];
+        const union = { oneOf: [STATUS, { type: "object", properties: { a: other } }] };
+        for (const lang of ["en", "es"]) {
+          for (const body of [...bodies, union]) {
+            for (const [base, revision] of [
+              [STATUS, body],
+              [body, STATUS],
+            ] as const) {
+              const specs = [
+                toSpec(base, undefined, ["text/plain", "application/json"]),
+                toSpec(revision, MORE, ["text/plain", "application/json"]),
+              ] as const;
+              const run = await compareOpenapiSpecs(...specs, oasdiff ?? "oasdiff", ["--lang", lang]);
+              expect(JSON.stringify(run)).not.toContain("whole-body");
+            }
+          }
+        }
+      });
+
+      it("keeps the changes of a property that has that name", async () => {
+        const toBody = (status: Schema) => ({ type: "object", properties: { "whole-body": status } });
+        const findings = await compare(toSpec(toBody(values("New"))), toSpec(toBody(values("New", "Paid"))));
+        expect(findings.map(({ id }) => id)).toEqual(["response-property-enum-value-added"]);
+      });
     });
 
     it("lets an accept entry name it", async () => {

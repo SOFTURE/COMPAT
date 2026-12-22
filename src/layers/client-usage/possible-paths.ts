@@ -15,15 +15,19 @@ type Options = {
   isParameter(index: number, expression: readonly Token[]): boolean;
   /** The tokens that operations were read from. */
   read: ReadonlySet<number>;
-  /** Paths that a base nobody names may hold: what a class passes to `super`, a `baseURL`. */
-  bases: readonly string[];
 };
 
-/**
- * What an expression may request. Without a path that it reaches, it either gets a text from the callers of its function
- * (`handedIn`, a `path` by its name or some `value`) or shows none (`isUnknown`).
- */
-export type Guess = { paths: string[]; handedIn?: "path" | "value"; isUnknown?: boolean };
+/** What an expression may request, or how it `hides` its path when it reaches none. */
+export type Guess = { paths: string[]; hides?: HiddenPath };
+
+export type HiddenPath = {
+  /** Whether a caller of the function around it writes the path: a `path` by the name of the parameter, or some `value`. */
+  handedIn?: "path" | "value";
+  /** What may stand behind a text that somebody else writes: `/{}` of `` `${this.path}/${id}` ``. */
+  rests: string[];
+  /** Whether a name of another file stands for the path. */
+  isImported: boolean;
+};
 
 /** A path text; `isPart` when code may put more behind it than the expression shows. */
 type PathText = { path: string; isRead: boolean; isPart: boolean };
@@ -49,6 +53,10 @@ const isWord = (token: Token | undefined) => token?.kind === "identifier";
 const isLink = (token: Token | undefined) => isPunctuation(token, ".") || isPunctuation(token, "?.");
 const isOneOf = (token: Token | undefined, signs: readonly string[]) =>
   token?.kind === "punctuation" && signs.includes(token.text);
+
+/** What stands behind each hole of a text. */
+export const readRests = (text: string): string[] =>
+  [...text.matchAll(HOLES)].map(({ index, 0: hole }) => text.slice(index + hole.length));
 
 /** The tokens with those of every template hole behind the literal. */
 const flatten = (tokens: readonly Token[]): Token[] =>
@@ -138,6 +146,17 @@ function readValues(s: Scan): Map<string, Value[]> {
   return values;
 }
 
+/** The names that `import { PETS as pets } from "./urls"` gives. */
+function readImportedNames({ tokens }: Scan): Set<string> {
+  const names = new Set<string>();
+  tokens.forEach((token, start) => {
+    if (!isWord(token) || token.text !== "import" || isOneOf(tokens[start + 1], ["(", "."])) return;
+    for (let at = start + 1; at < tokens.length && tokens[at]?.kind !== "string"; at++)
+      if (isWord(tokens[at])) names.add((tokens[at] as Token).text);
+  });
+  return names;
+}
+
 const ENDS_BEFORE = [",", "=", ":", "?", "{", "}", ";", "=>", "|", "&"];
 const BUILDS_TEXT = /^(?:join|concat|replace(?:All)?)$/;
 
@@ -177,8 +196,9 @@ function skipOptions(tokens: readonly Token[], open: number): number {
   return tokens.length;
 }
 
-export function createPathGuesser({ s, isParameter, read, bases }: Options) {
+export function createPathGuesser({ s, isParameter, read }: Options) {
   const values = readValues(s);
+  const imported = readImportedNames(s);
 
   /** The values of a name that code at `at` may mean: those of the function around it, else any in the file. */
   const findValues = (name: Token, isMember: boolean, at: number): Value[] => {
@@ -301,29 +321,11 @@ export function createPathGuesser({ s, isParameter, read, bases }: Options) {
     return last.some((token) => isWord(token) && PATH_NAME.test(token.text));
   };
 
-  /** The paths that a base nobody names gives a request whose own part is `rest`, `/${id}` or a bare `id`. */
-  const guessFromBases = (
-    pieces: readonly Piece[],
-    rest: string,
-    isRequest: boolean,
-    at: number,
-  ): string[] => {
-    const [behind = isRequest && rest === PARAMETER_HOLE ? `/${rest}` : undefined] =
-      /(?:\/\{=?\})+$/.exec(rest) ?? [];
-    if (behind === undefined || !behind.includes(PARAMETER_HOLE) || endsInPath(pieces)) return [];
-    if (JOINS.test(findDeclaration(s, at)?.name ?? "")) return [];
-    return bases.map((base) => base + behind);
-  };
-
   /**
-   * What the expression `[start, end)` may request; `isRequest` for the first argument of an HTTP client, `isHelper` for
-   * that of a function which may put more behind it.
+   * What the expression `[start, end)` may request; `isHelper` for the first argument of a function which may put more
+   * behind it.
    */
-  return (
-    start: number,
-    end: number,
-    { isRequest = false, isHelper = false }: { isRequest?: boolean; isHelper?: boolean } = {},
-  ): Guess => {
+  return (start: number, end: number, { isHelper = false }: { isHelper?: boolean } = {}): Guess => {
     if (isReadList(start, end)) return { paths: [] };
     const isAdded = isPunctuation(s.tokens[start - 1], "=") && isPunctuation(s.tokens[start - 2], "+");
     const pieces = splitPieces(s.tokens.slice(start, end));
@@ -338,9 +340,77 @@ export function createPathGuesser({ s, isParameter, read, bases }: Options) {
       return { paths };
     }
     const rest = readRest(pieces, start);
-    const paths = guessFromBases(pieces, rest, isRequest, start);
-    if (paths.length > 0) return { paths };
-    if (!rest.includes(PARAMETER_HOLE)) return { paths, isUnknown: true };
-    return { paths, handedIn: endsInPath(pieces) ? "path" : "value" };
+    const rests = readRests(rest);
+    // Of `/${id}` the base stands elsewhere.
+    if (rest.startsWith("/")) rests.push(rest);
+    const hidden = pieces.length > 1 ? pieces.slice(1) : pieces;
+    const isImported = hidden.some((piece) => {
+      const root = "tokens" in piece ? piece.tokens.find(isWord) : undefined;
+      return root !== undefined && imported.has(root.text);
+    });
+    const handedIn = endsInPath(pieces) ? "path" : "value";
+    return { paths: [], hides: { rests, isImported, ...(rest.includes(PARAMETER_HOLE) && { handedIn }) } };
   };
+}
+
+/** Calls that look for a text, name a field of a form or keep a value under a name. */
+const NAMES_VALUE =
+  /^(?:append|set|has|getItem|setItem|removeItem|startsWith|endsWith|includes|indexOf|split|replace|replaceAll|addEventListener|require|import|\w*Error)$/;
+/** Lists of these hold names for a cache or a state container, not paths. */
+const NAMES_LIST = /(?:tags|tagTypes|keys|queryKey|mutationKey)$/i;
+/** How far to look for the name of such a list. */
+const MAX_STEPS_OUT = 300;
+
+/** Whether the string at `index` surely names no path: a key, a module, a type, a text to compare with, a cache key. */
+function isOtherText({ tokens, match, block, paren }: Scan, index: number): boolean {
+  const [before, next] = [tokens[index - 1], tokens[index + 1]];
+  if (["from", "import", "case", "as", "extends"].includes(before?.text ?? "")) return true;
+  if (isPunctuation(next, ":") && isOneOf(before, ["{", ","])) return true;
+  const isAccess = isWord(tokens[index - 2]) || isOneOf(tokens[index - 2], [")", "]", "?."]);
+  if (isPunctuation(before, "[") && isPunctuation(next, "]") && isAccess)
+    return tokens[index - 2]?.text !== "return";
+  // `kind: "a" | "b"`, but `kind || "a"`
+  const isUnion = (at: number, step: number) =>
+    isPunctuation(tokens[at], "|") && !isPunctuation(tokens[at + step], "|");
+  if (isPunctuation(before, "<") || isUnion(index - 1, -1) || isUnion(index + 1, 1)) return true;
+  const isComparison = (at: number) => ["==", "!="].includes(`${tokens[at]?.text}${tokens[at + 1]?.text}`);
+  if (isComparison(index - 2) || isComparison(index + 1)) return true;
+  const call = paren[index] ?? -1;
+  if (call > (block[index] ?? -1) && NAMES_VALUE.test(tokens[call - 1]?.text ?? "")) return true;
+  let isListed = false;
+  let isSibling = false;
+  for (let at = index - 1, steps = 0; at >= 0 && steps < MAX_STEPS_OUT; at--, steps++) {
+    const token = tokens[at];
+    const open = match[at] ?? -1;
+    if (open >= 0 && open < at) at = open;
+    else if (isOneOf(token, ["(", "[", "{"])) {
+      isListed ||= isPunctuation(token, "[");
+      isSibling = false;
+    } else if (isPunctuation(token, ",")) isSibling = true;
+    else if (isOneOf(token, [";", "}"])) return false;
+    else if (!isSibling && isOneOf(token, [":", "="]) && isWord(tokens[at - 1])) {
+      const name = tokens[at - 1]?.text ?? "";
+      if (name === "reducerPath" || name === "headers" || (isListed && NAMES_LIST.test(name))) return true;
+      // Of an arrow function the parameters stand in front, of an object the key around it.
+      if (isPunctuation(token, "=") && !isPunctuation(tokens[at + 1], ">")) return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Every text of the file, but for the tokens in `skipped`, that may be a path or a part of one for a request that does
+ * not show its own: `"posts"`, `` `posts/${id}` ``, `"https://api.test/v1/posts"`.
+ */
+export function findPathTexts(
+  s: Scan,
+  skipped: (index: number) => boolean,
+): { index: number; path: string }[] {
+  return s.tokens.flatMap((token, index) =>
+    token.kind !== "string" || skipped(index) || isOtherText(s, index)
+      ? []
+      : flatten([token])
+          .filter(({ kind }) => kind === "string")
+          .flatMap(({ text }) => toPathText(text).map(({ path }) => ({ index, path }))),
+  );
 }

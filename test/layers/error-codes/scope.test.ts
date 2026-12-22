@@ -257,6 +257,7 @@ describe("scopeErrorCodes operation paths", () => {
     ["GET /api/{v1,v2}/shop/items", "/api/{=}/shop/items", true],
     ["GET /api/v1/shop/{itemId}", "/v{=}/shop/{}", true],
     ["GET /api/v1/shop/items", "/api/{=}/shop/{}", false],
+    ["GET /api/v1/shop/{itemId}", "/{**}/{=}", true],
     ["GET /api/v1/shop/items", "/api/{=}/pets/items", false],
   ])(
     "matches %s with the client path %s, whose hole is a constant: %s",

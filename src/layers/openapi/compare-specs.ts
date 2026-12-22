@@ -47,15 +47,17 @@ export async function compareSpecs(changelog: Changelog): Promise<Result<SpecCom
   const kinds = new Map<OasdiffChange, AddedType>();
   const writtenByPlace = groupByPlace(written.value);
   const changes: OasdiffChange[] = [];
-  const shown = [...found, ...specs.addedBodyValues]
+  const shown = found
     .filter((change) => change.operation !== undefined)
-    .map((change) => {
+    .flatMap((change) => {
+      const read = specs.readChange(change);
+      if (read === undefined) return [];
       const kind = TYPE_ADDED.test(change.id) ? specs.classifyAdded(change.text) : undefined;
       // The lines of a temporary copy say nothing about the spec.
-      const { baseSource: _base, revisionSource: _revision, ...rest } = change;
-      const named = { ...rest, text: specs.restoreNames(change.text) } as OasdiffChange;
+      const { baseSource: _base, revisionSource: _revision, ...rest } = read;
+      const named = rest as OasdiffChange;
       if (kind !== undefined) kinds.set(named, kind);
-      return named;
+      return [named];
     });
   for (const [place, group] of groupByPlace(shown)) {
     const same = writtenByPlace.get(place) ?? [];

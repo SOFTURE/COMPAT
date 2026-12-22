@@ -13,6 +13,9 @@ const COLON_PARAMETER = /^:[A-Za-z_][\w-]*/;
  */
 export const CONSTANT_HOLE = "{=}";
 
+/** In front of a client path of which only the end is known: `/{**}/{}` ends any path with a parameter at its end. */
+export const ANY_PREFIX = "/{**}";
+
 /**
  * `/api/pets/${petId}/x?a=1`, `/api/pets/:petId/x` and `/api/Pets/{PetId}/x/` all become `/api/pets/{}/x`: no query,
  * no trailing slash, parameters as `{}`, literal text lower-cased (ASP.NET routes ignore case). A constant hole (see `CONSTANT_HOLE`) stays one.
@@ -70,6 +73,8 @@ export function isSamePath(clientPath: string, specPath: string): boolean {
 }
 
 function isEqualOrSuffix(clientPath: string, specPath: string): boolean {
+  if (clientPath.startsWith(ANY_PREFIX))
+    return isEndOf(toSegments(clientPath).slice(1), toSegments(specPath));
   if (clientPath.includes(CONSTANT_HOLE)) return isConstantPath(clientPath, specPath);
   if (clientPath === specPath) return true;
   const [shorter, longer] =
@@ -96,10 +101,15 @@ function isConstantPath(clientPath: string, specPath: string): boolean {
     const shorter = client.length < spec.length ? client : spec;
     if (!shorter.some((segment) => segment !== "{}" && segment !== CONSTANT_HOLE)) return false;
   }
-  const tail = spec.slice(spec.length - length);
-  return client
-    .slice(client.length - length)
-    .every((segment, at) => isSameSegment(segment, tail[at] as string));
+  return isEndOf(client.slice(client.length - length), spec);
+}
+
+/** Whether the segments of a client can be the last ones of the spec. */
+function isEndOf(client: string[], spec: string[]): boolean {
+  const tail = spec.slice(-client.length);
+  return (
+    client.length <= spec.length && client.every((segment, at) => isSameSegment(segment, tail[at] as string))
+  );
 }
 
 /**

@@ -13,6 +13,7 @@ export async function compareOpenapiSpecs(
   base: object | string,
   revision: object | string,
   oasdiffPath: string,
+  args: string[] = [],
 ): Promise<OpenapiRun> {
   const repo = createRepo([
     { files: { "api.json": toText(base) }, tag: "2.2.4" },
@@ -20,7 +21,7 @@ export async function compareOpenapiSpecs(
   ]);
   try {
     const api = { name: "api", source: { kind: "file", path: "api.json" } };
-    const config = { layers: { openapi: { apis: [api], oasdiff: { path: oasdiffPath } } } };
+    const config = { layers: { openapi: { apis: [api], oasdiff: { path: oasdiffPath, args } } } };
     writeRepoFile(repo, "c.json", JSON.stringify(config));
     const run = createIo(repo.dir);
     const refs = ["--base", "2.2.4", "--revision", "2.3.4"];

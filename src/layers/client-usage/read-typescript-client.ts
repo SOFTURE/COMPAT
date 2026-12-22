@@ -16,6 +16,7 @@ import {
   skipGenericBackwards,
 } from "./declarations.js";
 import {
+  ANY_PREFIX,
   CONSTANT_HOLE,
   HTTP_METHODS,
   type HttpMethod,
@@ -23,7 +24,14 @@ import {
   normalizePath,
   readPath,
 } from "./paths.js";
-import { createPathGuesser, findExpression, JOINS } from "./possible-paths.js";
+import {
+  createPathGuesser,
+  findExpression,
+  findPathTexts,
+  type HiddenPath,
+  JOINS,
+  readRests,
+} from "./possible-paths.js";
 import { type RequestBody, readRequestBody } from "./request-body.js";
 import {
   type Container,
@@ -573,6 +581,20 @@ function readOperations(s: Scan): OperationRead {
 /** A call and the argument that may be its URL; `isHelper` for one that hands it to another call. */
 type UrlCall = { open: number; start: number; end: number; isHelper: boolean };
 
+/** Names of an HTTP client that is called itself: `api("pets")`, `httpClient(url)`. */
+const CLIENT_NAME = /(?:^api|^http|client)$/i;
+
+/** The first argument of the call at `open`, or the second of `request("GET", url)`; `undefined` for a call without one. */
+function readUrlArgument(s: Scan, open: number): { start: number; end: number } | undefined {
+  const close = s.match[open] ?? -1;
+  if (close <= open + 1) return undefined;
+  const start = open + 1;
+  const end = findListEnd(s, start, close);
+  return end === start + 1 && end < close && toMethod(s.tokens[start]?.text) !== undefined
+    ? { start: end + 1, end: findListEnd(s, end + 1, close) }
+    : { start, end };
+}
+
 /**
  * Calls that request the URL they get, `fetch(`, `api(` and `http.get(`, that hand it to one that does (`send(path)`), or
  * that get a path put together (`send([BASE, "pets"].join("/"))`).
@@ -582,23 +604,18 @@ function findUrlCalls(s: Scan, clients: ReadonlySet<string>): UrlCall[] {
   const builds = new Set<number>();
   s.tokens.forEach((token, open) => {
     const name = isPunctuation(token, "(") ? readCalleeName(s, open) : undefined;
-    const close = s.match[open] ?? -1;
-    if (name === undefined || CONTROL_WORDS.has(name) || close <= open + 1 || isStoreCall(s, open)) return;
+    const argument = readUrlArgument(s, open);
+    if (name === undefined || CONTROL_WORDS.has(name) || argument === undefined || isStoreCall(s, open))
+      return;
     const callee =
       countClosedAngles(s.tokens[open - 1]) > 0 ? skipGenericBackwards(s.tokens, open - 1) : open;
     if (isDeclarationName(s, callee - 1)) return;
+    if (CLIENT_NAME.test(name)) builds.add(open);
     if (name === "URL" || (name === "join" ? isJoin(s, open - 1) : JOINS.test(name)))
       builds.add(s.paren[open] ?? -1);
-    let start = open + 1;
-    let end = findListEnd(s, start, close);
-    // `request("GET", url)`
-    if (end === start + 1 && end < close && toMethod(s.tokens[start]?.text) !== undefined) {
-      start = end + 1;
-      end = findListEnd(s, start, close);
-    }
     const isRequest = REQUEST_NAME.test(name) || clients.has(name) || toMethod(name) !== undefined;
     const known = calls.get(name) ?? [];
-    known.push({ open, start, end, isHelper: !isRequest });
+    known.push({ open, ...argument, isHelper: !isRequest });
     calls.set(name, known);
   });
   const found = new Set(
@@ -618,7 +635,9 @@ function findUrlCalls(s: Scan, clients: ReadonlySet<string>): UrlCall[] {
 const STORE_NAME = /(?:cache|storage|store|map|params|headers|cookies|registry)$/i;
 
 const isStoreCall = (s: Scan, open: number) =>
-  isPunctuation(s.tokens[open - 2], ".") && STORE_NAME.test(s.tokens[open - 3]?.text ?? "");
+  isPunctuation(s.tokens[open - 2], ".") &&
+  // `cookies().get("session")`
+  STORE_NAME.test(readCalleeName(s, s.match[open - 3] ?? -1) ?? s.tokens[open - 3]?.text ?? "");
 
 /** Methods whose slashes are only looked for or cleaned up: `path.startsWith("/")`, `url.replace(/\/+/g, "/")`. */
 const SEARCHES = /^(?:startsWith|endsWith|includes|indexOf|lastIndexOf|split|replace|replaceAll)$/;
@@ -662,10 +681,22 @@ const isJoin = (s: Scan, index: number) =>
   isPunctuation(s.tokens[index + 1], "(") &&
   s.tokens[index + 2]?.text === "/";
 
+/** Names of a whole request, which was read where the file makes it. */
+const CONFIG_NAME = /(?:config|options|opts|original|request|req)$/i;
+
+/** Whether a string between the brackets that open at `open` was read as a path. */
+const holdsRead = (s: Scan, open: number, read: ReadonlySet<number>) =>
+  s.tokens.slice(open, s.match[open]).some((_, at) => read.has(open + at));
+
+/** Functions of RTK Query that take the paths of requests from whoever sets up the endpoints. */
+const SETS_UP_REQUESTS = /^(?:fetchBaseQuery|createApi|injectEndpoints)$/;
+
 /**
- * Adds an operation that `isPossible` for every path that a request may ask for without showing it (see
- * `createPathGuesser`), and gives the strings of requests that show no path at all, each with whether a caller of the
- * function around it writes the path.
+ * Adds an operation that `isPossible` for every path that a request may ask for without showing it: first the paths
+ * that the request itself reaches (see `createPathGuesser`). A request that reaches none is open: it may ask for every
+ * text of the file that is no request of its own (`super("pets")`, `crud("pets")`, `useSWR("pets", fetcher)`). Gives the
+ * strings of requests for which the file holds no path at all, each with whether a caller of the function around it
+ * writes the path.
  */
 function addPossibleOperations(
   s: Scan,
@@ -683,21 +714,17 @@ function addPossibleOperations(
     s,
     isParameter: (index, expression) => isParameterHole(s, index, expression),
     read,
-    bases: [
-      ...operations.flatMap(({ method, path }) => (method === "*" ? path : [])),
-      ...s.tokens.flatMap((token, index) =>
-        token.kind === "string" && isBaseUrl(s, index) ? (readPathText(token) ?? []) : [],
-      ),
-    ].filter((path) => /[a-z]/i.test(path)),
   });
-  const seen = new Set<string>();
-  const add = (index: number, paths: readonly string[], method?: "*") => {
+  const getKey = ({ method, path, functionName }: ClientOperation) =>
+    JSON.stringify([method, path, functionName]);
+  const seen = new Set(operations.filter(({ isPathOnly }) => !isPathOnly).map(getKey));
+  const add = (index: number, paths: readonly string[], method?: ClientOperation["method"]) => {
     if (paths.length === 0) return;
     const declaration = findDeclaration(s, index);
     const { body: _, ...request } = readRequest(s, index, declaration);
-    for (const path of paths.map((written) => normalizePath(`/${written}`))) {
+    for (const path of paths) {
       const operation: ClientOperation = { ...request, path, isPossible: true, ...(method && { method }) };
-      const key = JSON.stringify([operation.method, path, declaration?.nameIndex]);
+      const key = getKey(operation);
       if (seen.has(key)) continue;
       seen.add(key);
       operations.push(operation);
@@ -706,19 +733,42 @@ function addPossibleOperations(
     declared.add(declaration.nameIndex);
     functions.set(declaration.nameIndex, declaration);
   };
-  /** Functions that get a path this file does not show, and what they hand on to which function. */
-  const unknown = new Set<string>();
-  const handedOn: { from: string; to: string }[] = [];
-  for (const { open, isHelper, start, end } of calls) {
-    if (isPunctuation(s.tokens[start], "{")) continue;
-    const isRequest = isClientRequest(s, open, clients);
-    const { paths, handedIn, isUnknown } = guess(start, end, { isRequest, isHelper });
-    add(start, paths, isHelper ? "*" : undefined);
-    const to = readCalleeName(s, open) ?? "";
-    if (isUnknown) unknown.add(to);
-    if (handedIn !== undefined) handedOn.push({ from: findDeclaration(s, open)?.name ?? "", to });
+  const toPaths = (written: readonly string[]) => written.map((path) => normalizePath(`/${path}`));
+
+  /** What open requests may add to a text, by method: `ofNames` only to one that has a name, which code may go on with. */
+  const open = new Map<string, { method: ClientOperation["method"]; rest: string; ofNames: boolean }>();
+  const addRest = (method: ClientOperation["method"], rest: string, ofNames = false) => {
+    const key = `${method} ${rest}`;
+    if (open.get(key)?.ofNames !== false) open.set(key, { method, rest, ofNames });
+  };
+  const addOpen = (index: number, { rests, isImported, handedIn }: HiddenPath) => {
+    const { method } = readRequest(s, index, findDeclaration(s, index));
+    if (isImported) add(index, [`${ANY_PREFIX}/${CONSTANT_HOLE}${rests[0] ?? ""}`], method);
+    for (const rest of rests) addRest(method, rest);
+    if (handedIn !== undefined) addRest(method, "/{}", true);
+  };
+  const isSetUp = s.tokens.some(
+    ({ kind, text }, index) =>
+      kind === "identifier" && SETS_UP_REQUESTS.test(text) && isPunctuation(s.tokens[index + 1], "("),
+  );
+  if (isSetUp) {
+    addRest("*", "");
+    addRest("*", "/{}", true);
   }
-  for (const name of unknown) for (const { from, to } of handedOn) if (from === name) unknown.add(to);
+  const follow = createCallerReader(s, { guess, read, clients });
+  for (const call of calls) {
+    const { start, end, isHelper } = call;
+    if (isPunctuation(s.tokens[start], "{")) continue;
+    const callee = s.tokens[call.open - 1] as Token;
+    // `api("pets")` asks for the text as it is.
+    const { paths, hides } = guess(start, end, { isHelper: isHelper && !CLIENT_NAME.test(callee.text) });
+    add(start, toPaths(paths), isHelper ? "*" : undefined);
+    // `api(error.config)` sends a request again, and `.then((request) => request(axios))` calls what it gets.
+    const isRepeated =
+      CONFIG_NAME.test(s.tokens[end - 1]?.text ?? "") || isParameterHole(s, call.open, [callee]);
+    if (hides === undefined || isHelper || isRepeated || holdsRead(s, call.open, read)) continue;
+    if (hides.handedIn === undefined || follow(call.open) !== "shown") addOpen(start, hides);
+  }
   const places = new Set(bare);
   s.tokens.forEach((token, index) => {
     if (token.kind !== "identifier") return;
@@ -727,28 +777,127 @@ function addPossibleOperations(
     const isKey = URL_NAME.test(token.text) && isPunctuation(s.tokens[index + 1], ":");
     if (isKey && isPunctuation(s.tokens[(s.block[index] ?? -1) - 1], "(")) places.add(index + 2);
   });
+  // `crud = (kind) => ({ get: (id) => ... })` fills `kind` of `/api/${kind}/${id}` with the text of `crud("pets")`.
+  const getsText = new Set(
+    s.tokens.flatMap((token, index) =>
+      token.kind === "string" ? (readCalleeName(s, s.paren[index] ?? 0) ?? []) : [],
+    ),
+  );
+  for (const index of read) {
+    const { text, holes = [] } = s.tokens[index] as Token;
+    const { member } = (holes.length > 0 && findDeclaration(s, index)) || {};
+    if (!member?.containers.some((name) => getsText.has(name))) continue;
+    const { method } = readRequest(s, index, undefined);
+    for (const rest of readRests(text)) addRest(method, rest);
+  }
   const unread = findUnreadStrings(s, read, calls);
-  const unreadable = new Map<number, boolean>();
+  const unreadable = new Map<number, HiddenPath["handedIn"]>();
   for (const index of [...places, ...unread]) {
     const { start, end } = findExpression(s, index);
-    const { paths, isUnknown, handedIn } = guess(start, end);
-    add(start, paths);
-    const isSlash = !isJoin(s, index - 2);
-    const isShown =
-      handedIn === undefined || !isSlash || getsPaths(s, findDeclaration(s, index)?.name ?? "", unknown);
-    if (unread.has(index) && (isUnknown || !isShown)) unreadable.set(index, handedIn === "path");
+    const { paths, hides } = guess(start, end);
+    add(start, toPaths(paths));
+    if (hides === undefined) continue;
+    const { handedIn } = hides;
+    const callers = handedIn === undefined ? "unknown" : follow(index);
+    if (callers !== "shown") addOpen(start, hides);
+    const isLost = handedIn === undefined || (callers === "unknown" && !isJoin(s, index - 2));
+    if (unread.has(index) && isLost) unreadable.set(index, handedIn);
   }
-  return unreadable;
+  const getHandedIn = () => new Map([...unreadable].map(([index, handedIn]) => [index, handedIn === "path"]));
+  if (open.size === 0) return getHandedIn();
+  const types = findTypeRanges(s);
+  const texts = findPathTexts(
+    s,
+    (index) =>
+      isOwnRequest(s, index, { read, calls }) ||
+      isStoreCall(s, s.paren[index] ?? 0) ||
+      types.some(([from, to]) => index >= from && index <= to),
+  );
+  for (const { index, path } of texts) {
+    const isWhole = isReturned(s, index);
+    const hasName = !isWhole && !["(", ","].some((sign) => isPunctuation(s.tokens[index - 1], sign));
+    // `query: () => "posts"` is a `GET`.
+    for (const { method, rest, ofNames } of open.values())
+      if (hasName || !ofNames)
+        add(index, toPaths([path + rest]), isSetUp && isWhole && method === "*" ? "get" : method);
+  }
+  // Of `${path}/${id}` a text with a `/` may be the path; a word may be anything.
+  if (texts.some(({ path }) => path.includes("/")))
+    for (const [index, handedIn] of unreadable) if (handedIn === "value") unreadable.delete(index);
+  return getHandedIn();
 }
 
-/** Whether the file calls the function, does nothing else with it, and shows what it gets. */
-function getsPaths(s: Scan, name: string, unknown: ReadonlySet<string>): boolean {
-  const uses = s.tokens.flatMap((token, at) =>
-    token.kind === "identifier" && token.text === name && !isDeclarationName(s, at) && !isExported(s, at)
-      ? [["(", "<"].some((sign) => isPunctuation(s.tokens[at + 1], sign))]
-      : [],
+/** Whether the value at `index` is the whole result of a function. */
+const isReturned = (s: Scan, index: number) => ["=>", "return"].includes(s.tokens[index - 1]?.text ?? "");
+
+/** Whether the string at `index` is the URL of a request that shows it: `axios.get("/pets")`, `({ url: "/pets" })`. */
+function isOwnRequest(
+  s: Scan,
+  index: number,
+  { read, calls }: { read: ReadonlySet<number>; calls: readonly UrlCall[] },
+): boolean {
+  const open = s.block[index] ?? -1;
+  const isUrl = isPunctuation(s.tokens[index - 1], ":") && URL_NAME.test(s.tokens[index - 2]?.text ?? "");
+  if (isUrl && isReturned(s, isPunctuation(s.tokens[open - 1], "(") ? open - 1 : open)) return true;
+  if (calls.some(({ start, end, isHelper }) => !isHelper && index >= start && index < end)) return true;
+  return read.has(index) && readRequest(s, index, undefined).method !== "*";
+}
+
+/**
+ * Tells how the callers of the function around a request give it its path: every one in this file (`shown`), somebody
+ * whom the file does not show (`handed`), or by a name that the file does not explain (`unknown`).
+ */
+function createCallerReader(
+  s: Scan,
+  {
+    guess,
+    read,
+    clients,
+  }: { guess: ReturnType<typeof createPathGuesser>; read: ReadonlySet<number>; clients: ReadonlySet<string> },
+) {
+  const uses = new Map<string, number[]>();
+  s.tokens.forEach((token, at) => {
+    if (token.kind !== "identifier" || isDeclarationName(s, at) || isExported(s, at)) return;
+    const known = uses.get(token.text);
+    if (known === undefined) uses.set(token.text, [at]);
+    else known.push(at);
+  });
+  const bound = new Set(
+    s.tokens.flatMap(({ text }, at) => (isPunctuation(s.tokens[at + 1], "=") ? [text] : [])),
   );
-  return uses.length > 0 && !uses.includes(false) && !unknown.has(name);
+  return (index: number): "shown" | "handed" | "unknown" => {
+    const pending = [findDeclaration(s, index)?.name ?? ""];
+    const names = new Set(pending);
+    let result: "shown" | "handed" = "shown";
+    for (const name of pending) {
+      // `get` of `this.http.get` in a method of that name and of `axios.get` is another function.
+      const others = (uses.get(name) ?? []).filter(
+        (at) => findDeclaration(s, at)?.name !== name && !clients.has(s.tokens[at - 2]?.text ?? ""),
+      );
+      const isOther = (at: number) => {
+        const owner = s.tokens[at - 2]?.text ?? "";
+        return isPunctuation(s.tokens[at - 1], ".") && owner !== "this" && !bound.has(owner);
+      };
+      if (toMethod(name) !== undefined && others.some(isOther)) result = "handed";
+      const calls = others.map((at) =>
+        isPunctuation(s.tokens[at + 1], "<") ? findGenericEnd(s.tokens, at + 1) + 1 : at + 1,
+      );
+      if (calls.length === 0 || !calls.every((open) => isPunctuation(s.tokens[open], "("))) {
+        if (name === pending[0]) return "unknown";
+        result = "handed";
+      }
+      for (const open of calls) {
+        const argument = holdsRead(s, open, read) ? undefined : readUrlArgument(s, open);
+        const hides = argument && guess(argument.start, argument.end, { isHelper: true }).hides;
+        if (hides === undefined) continue;
+        if (hides.handedIn === undefined) return "unknown";
+        const caller = findDeclaration(s, open)?.name ?? "";
+        if (!names.has(caller)) pending.push(caller);
+        names.add(caller);
+      }
+    }
+    return result;
+  };
 }
 
 /** Whether the name at `index` only leaves the file: `export { request }`, `export default request`. */
@@ -952,8 +1101,8 @@ function isDeclarationName(s: Scan, index: number): boolean {
     cursor++;
     if (s.tokens[cursor]?.kind === "identifier" && s.tokens[cursor]?.text === "async") cursor++;
     if (s.tokens[cursor]?.kind === "identifier" && s.tokens[cursor]?.text === "function") return true;
-    if (isPunctuation(s.tokens[cursor], "<")) cursor = findGenericEnd(s.tokens, cursor) + 1;
   }
+  if (isPunctuation(s.tokens[cursor], "<")) cursor = findGenericEnd(s.tokens, cursor) + 1;
   if (!isPunctuation(s.tokens[cursor], "(")) return false;
   const close = s.match[cursor] ?? -1;
   if (close < 0) return false;
@@ -1119,13 +1268,6 @@ function findHttpClients(s: Scan): Set<string> {
     if (name !== undefined) clients.add((s.tokens[name] as Token).text);
   });
   return clients;
-}
-
-/** Whether the call at `open` is one of a method of an HTTP client: `api.get<Pet>(`. */
-function isClientRequest(s: Scan, open: number, clients: ReadonlySet<string>): boolean {
-  if (toMethod(readCalleeName(s, open)) === undefined) return false;
-  const callee = countClosedAngles(s.tokens[open - 1]) > 0 ? skipGenericBackwards(s.tokens, open - 1) : open;
-  return isPunctuation(s.tokens[callee - 2], ".") && clients.has(s.tokens[callee - 3]?.text ?? "");
 }
 
 /** The strings that may be the URL of the request whose arguments open at `open`; none when it is no request. */
@@ -1486,29 +1628,36 @@ export function readTypescriptClient(text: string): ClientModel {
   };
 }
 
+/** The first and the last token of every `interface` and `type` declaration. */
+function findTypeRanges(s: Scan): [number, number][] {
+  const ranges: [number, number][] = [];
+  for (let index = 0; index < s.tokens.length; index++) {
+    const { kind, text } = s.tokens[index] as Token;
+    if (kind !== "identifier" || s.tokens[index + 1]?.kind !== "identifier") continue;
+    let end = -1;
+    if (text === "interface") {
+      let open = index + 2;
+      while (open < s.tokens.length && !["{", "}", ";"].includes(s.tokens[open]?.text ?? "")) open++;
+      end = s.match[open] ?? -1;
+    } else if (text === "type") {
+      let equals = index + 2;
+      if (isPunctuation(s.tokens[equals], "<")) equals = findGenericEnd(s.tokens, equals) + 1;
+      if (isPunctuation(s.tokens[equals], "=")) end = findAliasEnd(s, equals + 1) - 1;
+    }
+    if (end <= index) continue;
+    ranges.push([index, end]);
+    index = end;
+  }
+  return ranges;
+}
+
 /** The scan without its `interface` and `type` declarations, whose paths are no requests. */
 function withoutTypes(s: Scan): Scan {
   const kept: Token[] = [];
-  for (let index = 0; index < s.tokens.length; index++) {
-    const token = s.tokens[index] as Token;
-    const isNamed = token.kind === "identifier" && s.tokens[index + 1]?.kind === "identifier";
-    if (isNamed && token.text === "interface") {
-      let open = index + 2;
-      while (open < s.tokens.length && !["{", "}", ";"].includes(s.tokens[open]?.text ?? "")) open++;
-      if ((s.match[open] ?? -1) > open) {
-        index = s.match[open] as number;
-        continue;
-      }
-    }
-    if (isNamed && token.text === "type") {
-      let equals = index + 2;
-      if (isPunctuation(s.tokens[equals], "<")) equals = findGenericEnd(s.tokens, equals) + 1;
-      if (isPunctuation(s.tokens[equals], "=")) {
-        index = findAliasEnd(s, equals + 1) - 1;
-        continue;
-      }
-    }
-    kept.push(token);
+  let from = 0;
+  for (const [start, end] of [...findTypeRanges(s), [s.tokens.length, 0] as const]) {
+    for (let index = from; index < start; index++) kept.push(s.tokens[index] as Token);
+    from = end + 1;
   }
   return scanTokens(kept);
 }
