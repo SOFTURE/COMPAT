@@ -212,6 +212,31 @@ describe("readSourceChanges", () => {
 });
 
 describe("compareRunOrder", () => {
+  it("orders Flyway and Evolve names by version, minor versions after their major one", () => {
+    const files = [
+      "R__views.sql",
+      "V10__f.sql",
+      "V2.10__e.sql",
+      "V2.1__c.sql",
+      "V2_9__d.sql",
+      "V2__b.sql",
+      "later/V1.5__a.sql",
+      "V20260101120000__g.sql",
+    ];
+    const expected = [
+      "later/V1.5__a.sql",
+      "V2__b.sql",
+      "V2.1__c.sql",
+      "V2_9__d.sql",
+      "V2.10__e.sql",
+      "V10__f.sql",
+      "V20260101120000__g.sql",
+      "R__views.sql",
+    ];
+    expect([...files].sort(compareRunOrder)).toEqual(expected);
+    expect([...files].reverse().sort(compareRunOrder)).toEqual(expected);
+  });
+
   it("compares numbers in file names as numbers", () => {
     const files = [
       "V10__b.sql",

@@ -30,8 +30,39 @@ type SourceChanges = {
 
 type ReadSourceOptions = { source: MigrationSource; base: RefTree; revision: RefTree };
 
-/** Orders migration files the way tools run them: by name, with numbers compared as numbers (`V9__a` before `V10__b`). */
+/** A versioned migration of Flyway or Evolve: `V2__a.sql`, `V2.1__b.sql`, `V2_1__b.sql`. */
+const VERSIONED_FILE = /^V(\d+(?:[._]\d+)*)__/;
+/** Flyway and Evolve run a repeatable migration (`R__views.sql`) after every versioned one. */
+const REPEATABLE_FILE = /^R__/;
+
+type RunPosition = { rank: number; version: bigint[] };
+
+function getRunPosition(id: string): RunPosition {
+  const fileName = id.slice(id.lastIndexOf("/") + 1);
+  const version = VERSIONED_FILE.exec(fileName)?.[1];
+  if (version !== undefined) return { rank: 1, version: version.split(/[._]/).map(BigInt) };
+  return { rank: REPEATABLE_FILE.test(fileName) ? 2 : 0, version: [] };
+}
+
+/** Compares versions part by part; a missing part counts as 0, so `2` comes before `2.1`. */
+function compareVersions(a: bigint[], b: bigint[]): number {
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const [left, right] = [a[index] ?? 0n, b[index] ?? 0n];
+    if (left !== right) return left < right ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Orders migration files the way tools run them: by the version of a Flyway or Evolve name, whatever folder it is in,
+ * otherwise by path with numbers compared as numbers (`9_a` before `10_b`).
+ */
 export function compareRunOrder(a: string, b: string): number {
+  const [left, right] = [getRunPosition(a), getRunPosition(b)];
+  return left.rank - right.rank || compareVersions(left.version, right.version) || comparePaths(a, b);
+}
+
+function comparePaths(a: string, b: string): number {
   const aParts = a.split(/(\d+)/);
   const bParts = b.split(/(\d+)/);
   for (let index = 0; index < Math.min(aParts.length, bParts.length); index += 1) {

@@ -738,7 +738,7 @@ finding once, with the source's `path` (`.` for the repository root) as `migrati
 | --- | --- |
 | `name` | unique source name |
 | `dialect` | `postgres` or `sqlserver` |
-| `kind: "folder"` | every file under `path` matching `include` (default `["**/*.sql"]`) is one migration, identified by its path relative to `path`. In a file with sections, what follows a `-- migrate:down` (dbmate) or `-- +goose Down` (goose) line is not read; keep separate down files (`*.down.sql`) out with `include` |
+| `kind: "folder"` | every file under `path` matching `include` (default `["**/*.sql"]`) is one migration, identified by its path relative to `path`. They are read in the order they run: by the version of a Flyway or Evolve name (`V2__a`, `V2.1__b` or `V2_1__b`, `R__c` last), otherwise by path with numbers compared as numbers. In a file with sections, what follows a `-- migrate:down` (dbmate) or `-- +goose Down` (goose) line is not read; keep separate down files (`*.down.sql`) out with `include` |
 | `kind: "ef-script"` | `path` is an EF Core idempotent script (`dotnet ef migrations script --idempotent`); each `MigrationId` (or `migration_id`, with a snake_case naming convention) guard block is one migration. `historyTable` defaults to `__EFMigrationsHistory` |
 | `accept[]` | `{ id, migration, object?, basis?, reason }`; `migration` is the EF migration id or the file path relative to the folder (for `base-migrations-missing`, the source's `path`); `object` is `table` or `table.column` as the report shows it; `basis: "migrations-only"` (only for `insert-explicit-id`, below) |
 | `preconditions` | optional `{ run, timeoutSeconds? }`: a command that answers `insert-explicit-id` with production `max(id)` (below) |

@@ -234,4 +234,24 @@ describe("sql-migrations layer without migrations at the base path", () => {
       ["base-migrations-missing", { reason: "checked for 2.4" }],
     ]);
   });
+
+  it.each(["V3.1__note.sql", "V3_1__note.sql"])(
+    "reads the minor version %s after its major one",
+    async (minor) => {
+      const { findings } = await check(
+        { "api/db/V1__init.sql": INIT, "api/db/V2__view.sql": "CREATE VIEW names AS SELECT 1;" },
+        {
+          "api/db/V3__orders.sql": "CREATE TABLE orders (id int PRIMARY KEY);\nDROP VIEW names;",
+          [`api/db/${minor}`]:
+            "ALTER TABLE orders ADD COLUMN note text NOT NULL;\nCREATE VIEW names AS SELECT 2;",
+        },
+        FOLDER,
+      );
+      expect(findings).toEqual([
+        "create-table safe V3__orders.sql: orders",
+        "object-redefined needs-action V3__orders.sql: names",
+        `add-required-column safe ${minor}: orders.note`,
+      ]);
+    },
+  );
 });
