@@ -1,5 +1,11 @@
-import { findHierarchies } from "./hierarchies.js";
-import { allowsNull, isConstraining, type MergedSchema, mergeSchemas } from "./merge-schemas.js";
+import { findHierarchies, type Member } from "./hierarchies.js";
+import {
+  allowsNull,
+  isConstraining,
+  type MergedSchema,
+  mergeSchemas,
+  pickAnnotations,
+} from "./merge-schemas.js";
 import {
   findTarget,
   getMapping,
@@ -23,8 +29,12 @@ export type TypeUse = {
 /** One of the types of a union; `key` is the value of the discriminator that announces it. */
 export type Branch = {
   use: TypeUse;
+  /** The type as the union lists it, without what stands beside the union. */
+  listed: TypeUse;
   name?: string;
   key?: string;
+  /** The discriminator of a union that gives this type no key: its name is the key, or what the property says itself. */
+  propertyName?: string;
   /** Whether a `oneOf` or `anyOf` lists it; a discriminator mapping alone does not. */
   isListed: boolean;
 };
@@ -95,6 +105,11 @@ export function createSchemaReader(document: SchemaDocument): SchemaReader {
     return { parts: [{ schema: own, isComponent: true }], name };
   };
 
+  const toMemberBranch = (member: Member): Branch => {
+    const use = getOwn(member.name);
+    return { use, listed: use, ...member };
+  };
+
   const toUse = (values: unknown[]): TypeUse => {
     const parts: Part[] = [];
     for (const value of values) {
@@ -115,6 +130,8 @@ export function createSchemaReader(document: SchemaDocument): SchemaReader {
     const mapping = [...getMapping(schema, schemas)];
     const written = schema[keyword] as unknown[];
     const listed = new Set(written.flatMap((branch) => getRefName(branch) ?? []));
+    const { propertyName } = isRecord(schema.discriminator) ? schema.discriminator : {};
+    const announced = typeof propertyName === "string" ? { propertyName } : {};
     const branches: Branch[] = [];
     let isNullable = false;
     for (const branch of written) {
@@ -134,21 +151,22 @@ export function createSchemaReader(document: SchemaDocument): SchemaReader {
           isNullable ||= shape.merged.isNullable;
           continue;
         }
+        const item = { use, listed: use, isListed: true };
         if (keys.length === 0)
-          branches.push({ use, isListed: true, ...(name === undefined ? {} : { name }) });
-        for (const key of keys) branches.push({ use, name, key, isListed: true });
+          branches.push({ ...item, ...(name === undefined ? {} : { name, ...announced }) });
+        for (const key of keys) branches.push({ ...item, name, key });
         continue;
       }
       if (keys.length > 0) {
-        for (const key of keys) branches.push({ use: getOwn(name), name, key, isListed: true });
+        for (const key of keys) branches.push(toMemberBranch({ name, key, isListed: true }));
       } else if (members.some((member) => member.name === name)) {
-        branches.push({ use: getOwn(name), name, isListed: true });
+        branches.push(toMemberBranch({ name, isListed: true }));
       }
       for (const member of members) {
-        if (!listed.has(member.name)) branches.push({ use: getOwn(member.name), ...member });
+        if (!listed.has(member.name)) branches.push(toMemberBranch(member));
       }
     }
-    return { branches, isNullable };
+    return { union: { keyword, branches, propertyName }, isNullable };
   };
 
   const read = (use: TypeUse, active: Set<string> = new Set()): TypeShape | undefined => {
@@ -187,7 +205,7 @@ export function createSchemaReader(document: SchemaDocument): SchemaReader {
         return;
       }
       const discriminator = isRecord(target.discriminator) ? target.discriminator : {};
-      const branches = members.map((member) => ({ use: getOwn(member.name), ...member }));
+      const branches = members.map(toMemberBranch);
       const keyword = target.anyOf === undefined ? "oneOf" : "anyOf";
       const union: Union = { keyword, branches, propertyName: discriminator.propertyName };
       unions.push({ union, isNullable: allowsNull(target), base: refName });
@@ -206,9 +224,7 @@ export function createSchemaReader(document: SchemaDocument): SchemaReader {
       }
       for (const keyword of ["oneOf", "anyOf"] as const) {
         if (!Array.isArray(schema[keyword])) continue;
-        const { branches, isNullable } = readUnion(schema, keyword, active);
-        const { propertyName } = isRecord(schema.discriminator) ? schema.discriminator : {};
-        unions.push({ union: { keyword, branches, propertyName }, isNullable });
+        unions.push(readUnion(schema, keyword, active));
       }
     };
     for (const { schema, isComponent } of use.parts) visit(schema, isComponent);
@@ -223,6 +239,7 @@ export function createSchemaReader(document: SchemaDocument): SchemaReader {
     if (found.union.branches.length === 0) return { merged: { ...merged, isNullable: true }, ...named };
     // What stands beside a union holds for each of its types.
     const beside = flat.filter(isConstraining).map((schema): Part => ({ schema, isComponent: true }));
+    const annotations = pickAnnotations(merged.keywords);
     const add = (item: TypeUse): TypeUse =>
       beside.length === 0
         ? item
@@ -234,7 +251,14 @@ export function createSchemaReader(document: SchemaDocument): SchemaReader {
       const shape = read(only.use, active);
       if (shape === undefined) return undefined;
       // A union of one type is how generators write a nullable reference.
-      return { ...shape, merged: { ...shape.merged, isNullable: isNullable || shape.merged.isNullable } };
+      return {
+        ...shape,
+        merged: {
+          ...shape.merged,
+          keywords: { ...shape.merged.keywords, ...annotations },
+          isNullable: isNullable || shape.merged.isNullable,
+        },
+      };
     }
     return {
       merged: { ...merged, isNullable },

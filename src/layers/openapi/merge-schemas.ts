@@ -18,16 +18,27 @@ const DOCUMENTATION =
   /^(?:title|description|examples?|default|externalDocs|xml|deprecated|\$comment|\$id|\$schema|\$anchor|x-.*)$/;
 const LOWEST = new Set(["maximum", "exclusiveMaximum", "maxLength", "maxItems", "maxProperties"]);
 const HIGHEST = new Set(["minimum", "exclusiveMinimum", "minLength", "minItems", "minProperties"]);
-const FLAGS = new Set(["readOnly", "writeOnly", "uniqueItems"]);
+const DIRECTIONS = ["readOnly", "writeOnly"];
+const FLAGS = new Set([...DIRECTIONS, "uniqueItems"]);
 
 export const isDocumentation = (keyword: string) => DOCUMENTATION.test(keyword);
 
 const toList = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
 
-/** Whether a schema says anything about the value, beyond documentation and that it may be `null`. */
+/** Whether a keyword says something about the place that uses a value (`default`, `readOnly`), not about the value. */
+const isAnnotation = (keyword: string) => DIRECTIONS.includes(keyword) || isDocumentation(keyword);
+
+/** The keywords of a schema that stay with the place when its value is one of several types. */
+export const pickAnnotations = (keywords: Schema): Schema =>
+  Object.fromEntries(Object.entries(keywords).filter(([keyword]) => isAnnotation(keyword)));
+
+/** Whether a schema says anything about the value, beyond annotations and that it may be `null`. */
 export function isConstraining(schema: Schema): boolean {
-  return Object.keys(schema).some((keyword) => keyword !== "nullable" && !isDocumentation(keyword));
+  return Object.keys(schema).some((keyword) => keyword !== "nullable" && !isAnnotation(keyword));
 }
+
+/** Whether a schema says which values are allowed at all; `maxLength` alone says nothing about `null`. */
+const isTyped = ({ type, enum: values }: Schema) => type !== undefined || values !== undefined;
 
 export function allowsNull(schema: Schema): boolean {
   if (schema.nullable === true || toList(schema.type).includes("null")) return true;
@@ -45,10 +56,10 @@ export function mergeSchemas(schemas: Schema[]): MergedSchema | undefined {
     values: [],
   };
   const [outer] = schemas;
-  const constraining = schemas.filter(isConstraining);
+  const typed = schemas.filter(isTyped);
   // A generator writes a nullable reference as `nullable: true` beside the `allOf`; between the others all must allow it.
   merged.isNullable =
-    (outer !== undefined && allowsNull(outer)) || (constraining.length > 0 && constraining.every(allowsNull));
+    (outer !== undefined && allowsNull(outer)) || (typed.length > 0 && typed.every(allowsNull));
   for (const schema of schemas) {
     for (const [keyword, value] of Object.entries(normalizeBounds(schema))) {
       if (!addKeyword(merged, keyword, value)) return undefined;

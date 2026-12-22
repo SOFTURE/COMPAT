@@ -313,7 +313,9 @@ its own where two unions shared one, is no break, its other changes are reported
 `breaking`. A type that is new under such a base type in a response is `needs-action`; in a `oneOf` that the spec writes
 itself it keeps the level oasdiff gives it (`breaking`), and so does a type that takes the place of the whole union. A type
 in a `oneOf` without a key is taken for a renamed one only when its content is the same; one that also changed counts as
-removed and added (`breaking`), because nothing in the spec connects the two.
+removed and added (`breaking`), because nothing in the spec connects the two. When the union has a discriminator without
+a mapping, the name of the type is its key, as OpenAPI defines it, unless the property lists other values itself; another
+name is then `breaking` too.
 
 A client can also use a base type itself, unless it is abstract, and then a required property that moved to or from its
 derived classes is a break. The tool takes the base type for a value of its own when the mapping names it, when the

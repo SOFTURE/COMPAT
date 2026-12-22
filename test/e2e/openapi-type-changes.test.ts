@@ -208,6 +208,128 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on changed types 
     expect(await getBreaks(spec(object({ a: text })), named)).toEqual(["request-property-one-of-removed"]);
   });
 
+  describe("a union whose discriminator has no mapping", () => {
+    /** `Dog` under another name, with a `petType` that may say its own value. */
+    const spec = (side: Side, dog: string, petType: Schema = text) =>
+      toSpec(
+        side,
+        { oneOf: [ref(dog), ref("Cat")], discriminator: { propertyName: "petType" } },
+        {
+          schemas: {
+            [dog]: object({ petType, name: text }, ["petType"]),
+            Cat: object({ petType: text, lives: text }, ["petType"]),
+          },
+        },
+      );
+
+    it("announces a type by its name, so another name is a break", async () => {
+      expect(await getBreaks(spec("request", "Dog"), spec("request", "Hound"))).toEqual([
+        "request-property-one-of-removed",
+      ]);
+      expect(await getBreaks(spec("response", "Dog"), spec("response", "Hound"))).toEqual([
+        "response-property-one-of-added",
+      ]);
+    });
+
+    it.each([
+      ["one value", { type: "string", enum: ["dog"] }],
+      ["values that are no names", { type: "string", enum: ["dog", "cat"] }],
+    ])("announces a type by what its property says itself: %s", async (_, petType) => {
+      const { findings } = await compare(
+        spec("response", "Dog", petType),
+        spec("response", "Hound", petType),
+      );
+      expect(findings.map(({ id }) => id)).toEqual(["api-schema-removed"]);
+    });
+
+    it("takes the name for the key of a mapping that is new or gone", async () => {
+      const mapped = (key: string) => {
+        const { components, ...rest } = spec("response", "Hound");
+        const text = JSON.stringify({ ...rest, components });
+        const mapping = `"propertyName":"petType","mapping":{"${key}":"Hound"}`;
+        return JSON.parse(text.replace('"propertyName":"petType"', mapping));
+      };
+      expect(await getBreaks(spec("response", "Dog"), mapped("Dog"))).toEqual([]);
+      expect(await getBreaks(spec("response", "Dog"), mapped("hound"))).toEqual([
+        "response-property-one-of-added",
+      ]);
+    });
+  });
+
+  describe("what stands beside a union", () => {
+    const contact = (properties: Schema) => ({
+      ...object({ email: text, phone: text, ...properties }),
+      anyOf: [{ required: ["email"] }, { required: ["phone"] }],
+    });
+    const based = (properties: Schema) => ({
+      allOf: [object(properties), { oneOf: [object({ a: text }, ["a"]), object({ b: text }, ["b"])] }],
+    });
+
+    it.each([
+      ["alternatives that only require something", contact],
+      ["unnamed types", based],
+    ])("may change without changing the types: %s", async (_, toValue) => {
+      for (const side of ["request", "response"] as const) {
+        const base = toSpec(side, toValue({ id: text }));
+        const { findings } = await compare(base, toSpec(side, toValue({ id: text, note: text })));
+        expect(findings.map((finding) => finding.class)).toEqual(["safe"]);
+        expect(await getBreaks(base, toSpec(side, toValue({ id: { type: "integer" } })))).toEqual([
+          `${side}-property-type-changed`,
+        ]);
+      }
+    });
+
+    it.each([
+      ["a base type", { allOf: [ref("Payment")] }],
+      ["a union", { oneOf: [ref("Address"), ref("Card")] }],
+      ["a reference", { allOf: [ref("Address")] }],
+    ])("keeps readOnly and writeOnly of a property: %s", async (_, use) => {
+      const spec = (side: Side, properties: Schema, required: string[]) =>
+        toSpec(side, object(properties, required));
+      const value = { ...use, readOnly: true };
+      const added = spec("request", { id: text, value }, ["id", "value"]);
+      expect(await getBreaks(spec("request", { id: text }, ["id"]), added)).toEqual([]);
+      expect(await getBreaks(spec("request", { id: text, value }, ["id"]), added)).toEqual([]);
+      const secret = { id: text, value: { ...use, writeOnly: true } };
+      const wasRequired = spec("response", secret, ["id", "value"]);
+      expect(await getBreaks(wasRequired, spec("response", secret, ["id"]))).toEqual([]);
+      // Without either word the same change is a break.
+      expect(
+        await getBreaks(
+          spec("request", { id: text }, ["id"]),
+          spec("request", { id: text, value: use }, ["id", "value"]),
+        ),
+      ).toEqual(["new-required-request-property"]);
+    });
+
+    it.each([
+      ["a nullable value", { anyOf: [{ type: "integer" }, { type: "null" }] }],
+      ["a union", { anyOf: [{ type: "integer" }, { type: "string" }] }],
+      ["a wrapped reference", { oneOf: [ref("Status")] }],
+    ])("keeps the default of a property: %s", async (_, use) => {
+      const spec = (properties: Schema, required: string[] = []) =>
+        toSpec("request", object(properties, required), { version: "3.1.0" });
+      const value = { ...use, default: 10 };
+      const { findings } = await compare(spec({ value }), spec({ value: { ...use, default: 50 } }));
+      expect(findings.map((finding) => `${finding.id} ${finding.class}`)).toEqual([
+        "request-property-default-value-changed safe",
+      ]);
+      expect(await getBreaks(spec({ id: text }), spec({ id: text, value }, ["value"]))).toEqual([
+        "new-required-request-property-with-default",
+      ]);
+    });
+  });
+
+  it("keeps null of a wrapped type when the wrapper only limits it or its place", async () => {
+    const schemas = { Note: { type: "string", nullable: true } };
+    const spec = (extra: Schema) => toSpec("request", { allOf: [ref("Note")], ...extra }, { schemas });
+    expect(await getBreaks(spec({}), spec({ maxLength: 5 }))).toEqual(["request-property-max-length-set"]);
+    expect(await getBreaks(spec({}), spec({ readOnly: true }))).toEqual([]);
+    expect(await getBreaks(spec({}), spec({ type: "string" }))).toEqual([
+      "request-property-became-not-nullable",
+    ]);
+  });
+
   it("keeps a break beside a schema it cannot read", async () => {
     const unreadable = {
       allOf: [union({ card: "Card", cash: "Cash" }), { oneOf: [ref("Card"), ref("Cash")] }],

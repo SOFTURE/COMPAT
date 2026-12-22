@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { isDocumentation } from "./merge-schemas.js";
+import { isDocumentation, pickAnnotations } from "./merge-schemas.js";
 import type { Branch, SchemaReader, TypeShape, TypeUse } from "./read-schemas.js";
 import { getRefName, SCHEMA_REF, type Schema } from "./schema-document.js";
 
@@ -184,6 +184,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
         shape.union?.branches ?? [
           {
             use: { ...use, isWithoutNull: true },
+            listed: use,
             isListed: true,
             ...(shape.name === undefined ? {} : { name: shape.name }),
           },
@@ -200,6 +201,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
       const type = getType(side, shape);
       const propertyName = shape.union?.propertyName;
       return {
+        ...pickAnnotations(shape.merged.keywords),
         ...(type === undefined || type === MIXED ? {} : { type }),
         ...(shape.merged.isNullable ? { nullable: true } : {}),
         [keyword]: lists[side],
@@ -267,7 +269,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
   function getKind(branch: Branch, from: Branch[], lost: Branch[]): AddedType | undefined {
     const hasSameName = (other: Branch) => branch.name !== undefined && branch.name === other.name;
     const isMoved = lost.some(
-      (other) => other.key !== undefined && (hasSameName(other) || isSameType(other.use, branch.use)),
+      (other) => other.key !== undefined && (hasSameName(other) || isSameBranch(other, branch)),
     );
     if (branch.key !== undefined && isMoved) return "new-key";
     // A type that the base names already got one more key.
@@ -300,7 +302,10 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
     // A base type that is one of its own values, whatever it is called now.
     const isBaseType = ({ name }: Branch, side: 0 | 1) => name !== undefined && name === baseTypes[side];
     match((base, revision) => isKeyless(base, revision) && isBaseType(base, 0) && isBaseType(revision, 1));
-    match((base, revision) => isKeyless(base, revision) && isSameType(base.use, revision.use));
+    match(
+      (base, revision) =>
+        isKeyless(base, revision) && hasSameKey(base, revision) && isSameBranch(base, revision),
+    );
     const [inline, others] = [from, to].map((branches) =>
       branches.filter((item) => item.name === undefined && !matches.has(item) && !matched.has(item)),
     );
@@ -308,6 +313,27 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
     if (inline?.length === 1 && others?.length === 1)
       match((base, revision) => base === inline[0] && revision === others[0]);
     return matches;
+  }
+
+  /** Whether two types of a union say the same, also when only what stands beside the union changed. */
+  const isSameBranch = (base: Branch, revision: Branch) =>
+    isSameType(base.listed, revision.listed) || isSameType(base.use, revision.use);
+
+  /** Whether the discriminator may announce both types by the same value; without one there is nothing to compare. */
+  function hasSameKey(base: Branch, revision: Branch): boolean {
+    const [from, to] = [getKey(0, base), getKey(1, revision)];
+    return from === undefined || to === undefined || from === to;
+  }
+
+  /** The value that announces a type: its key, else the only value of the property itself, else the name of the type. */
+  function getKey(side: 0 | 1, { use, name, key, propertyName }: Branch): string | undefined {
+    if (key !== undefined || propertyName === undefined) return key;
+    const property = read(side, use)?.merged.properties.get(propertyName);
+    const { enum: values, const: value } =
+      (property && read(side, readers[side].toUse(property))?.merged.keywords) ?? {};
+    const listed = Array.isArray(values) ? values.map(String) : value === undefined ? [] : [String(value)];
+    if (listed.length === 0 || (name !== undefined && listed.includes(name))) return name;
+    return listed.length === 1 ? listed[0] : undefined;
   }
 
   /** Whether two types say the same, whatever their names and descriptions are. */
