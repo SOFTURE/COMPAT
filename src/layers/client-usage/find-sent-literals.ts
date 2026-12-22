@@ -47,6 +47,8 @@ type Context = {
   types: Types;
   /** Enums and unions of literals: named types that never hold `null` or `undefined`; as `types`, without doubles. */
   literalTypes: Set<string>;
+  /** Names whose declarations are being read, as `<path>\0<name>`: two that lead to each other prove nothing. */
+  visiting: Set<string>;
 };
 type FunctionNode = { open: number; close: number; bodyEnd: number; name?: string };
 type Binding = { position: number; key?: string };
@@ -55,6 +57,7 @@ type Binding = { position: number; key?: string };
 const MAX_FORWARDING = 1;
 const CONTROL = new Set(["if", "for", "while", "switch", "catch", "with", "return"]);
 const MUTATE = new Set(["mutate", "mutateAsync"]);
+const CHAIN_LINKS = new Set([".", "?."]);
 const DECLARE = new Set(["const", "let", "var"]);
 const CONVERSIONS = new Set(["as", "satisfies"]);
 /** Tokens after which `{` opens a type, not a function body: `(): { a: string } {`. */
@@ -111,7 +114,7 @@ export function findSentLiterals(query: SentQuery): Result<SentSite[], SentStop>
     types.delete(name);
     literalTypes.delete(name);
   }
-  const context: Context = { files, types, literalTypes };
+  const context: Context = { files, types, literalTypes, visiting: new Set() };
   const calls = findCalls(context, query.functionName);
   if (!calls.ok) return calls;
   if (calls.value.length === 0) return err({ reason: `no call of ${query.functionName} in sources` });
@@ -387,6 +390,8 @@ function resolveIdentifier(
 function resolveConst(file: File, name: string): Range[] | undefined {
   const { tokens, match } = file.s;
   const literals: Range[] = [];
+  // Another binding of the name, or a write to the object, makes the literal only one of its values.
+  if (tokens.some((token, index) => isIdentifier(token, name) && isRebound(file, index))) return undefined;
   for (let index = 0; index < tokens.length - 2; index++) {
     if (!DECLARE.has(tokens[index]?.text ?? "") || !isIdentifier(tokens[index + 1], name)) continue;
     if (tokens[index]?.text !== "const") return undefined;
@@ -396,6 +401,30 @@ function resolveConst(file: File, name: string): Range[] | undefined {
     literals.push({ file, start: open, end: (match[open] as number) + 1 });
   }
   return literals.length > 0 ? literals : undefined;
+}
+
+/**
+ * Whether the identifier at `index` is bound without a `const name =`, or names an object that is changed:
+ * `delete body.days`, `body.days = undefined`, `body[key] = value`.
+ */
+function isRebound(file: File, index: number): boolean {
+  const { tokens, match } = file.s;
+  if (CHAIN_LINKS.has(tokens[index - 1]?.text ?? "") && tokens[index - 1]?.kind === "punctuation")
+    return false;
+  if (isUntypedBinding(file, index)) return true;
+  let cursor = index + 1;
+  for (;;) {
+    if (isPunctuation(tokens[cursor], ".") && isIdentifier(tokens[cursor + 1])) cursor += 2;
+    else if (isPunctuation(tokens[cursor], "[") && (match[cursor] ?? -1) > cursor) {
+      cursor = (match[cursor] as number) + 1;
+    } else break;
+  }
+  if (cursor === index + 1) return false;
+  const isWritten =
+    isPunctuation(tokens[cursor], "=") &&
+    !isPunctuation(tokens[cursor + 1], "=") &&
+    !isPunctuation(tokens[cursor + 1], ">");
+  return isWritten || isIdentifier(tokens[index - 1], "delete");
 }
 
 /** The `=` of a declaration whose name ends before `start`, past an optional type annotation; -1 when none. */
@@ -579,7 +608,9 @@ function findMutateCalls(context: Context, hook: string): Range[] | undefined {
       } else if (isPunctuation(target, "}")) {
         const open = match[index - 2] ?? -1;
         if (open < 0 || !DECLARE.has(tokens[open - 1]?.text ?? "")) return undefined;
-        names = readMutateNames(file, open);
+        const mutations = readMutateNames(file, open);
+        if (mutations === undefined) return undefined;
+        names = mutations;
       } else return undefined;
       for (const name of names) {
         // The destructuring itself names the function once without calling it.
@@ -593,11 +624,15 @@ function findMutateCalls(context: Context, hook: string): Range[] | undefined {
   return calls.length > 0 ? calls : undefined;
 }
 
-/** Token indexes of the local names of `mutate` / `mutateAsync` in `{ mutate, mutateAsync: save }`. */
-function readMutateNames(file: File, open: number): number[] {
+/**
+ * Token indexes of the local names of `mutate` / `mutateAsync` in `{ mutate, mutateAsync: save }`; `undefined`
+ * when a rest element takes the members nobody named.
+ */
+function readMutateNames(file: File, open: number): number[] | undefined {
   const { tokens } = file.s;
   const names: number[] = [];
   for (const item of readArguments({ file, start: open, end: open + 1 })) {
+    if (isPunctuation(tokens[item.start], ".")) return undefined;
     if (!MUTATE.has(tokens[item.start]?.text ?? "")) continue;
     const isRenamed = isPunctuation(tokens[item.start + 1], ":") && isIdentifier(tokens[item.start + 2]);
     names.push(isRenamed ? item.start + 2 : item.start);
@@ -605,12 +640,23 @@ function readMutateNames(file: File, open: number): number[] {
   return names;
 }
 
-/** Adds the `(` of every `variable.mutate(` in the file; false when `variable.mutate` is used uncalled. */
+/**
+ * Adds the `(` of every `variable.mutate(` in the file; false when `variable.mutate` is used uncalled, or the
+ * variable other than through a member (`const { mutate } = create`, `useSave(create)`).
+ */
 function findMemberCalls(file: File, variable: string, calls: Range[]): boolean {
   const { tokens, match } = file.s;
   if (file.hidden.has(variable)) return false;
-  for (let index = 0; index < tokens.length - 3; index++) {
-    if (!isIdentifier(tokens[index], variable) || !isPunctuation(tokens[index + 1], ".")) continue;
+  for (let index = 0; index < tokens.length; index++) {
+    if (!isIdentifier(tokens[index], variable)) continue;
+    const before = tokens[index - 1];
+    const isOwnName =
+      before?.kind === "punctuation"
+        ? CHAIN_LINKS.has(before.text) ||
+          ("{,".includes(before.text) && isPunctuation(tokens[index + 1], ":"))
+        : DECLARE.has(before?.text ?? "");
+    if (isOwnName) continue;
+    if (!isPunctuation(tokens[index + 1], ".")) return false;
     if (!MUTATE.has(tokens[index + 2]?.text ?? "")) continue;
     if (!isPunctuation(tokens[index + 3], "(")) return false;
     const close = match[index + 3] ?? -1;
@@ -741,7 +787,11 @@ function isDeclaredNonNullish(context: Context, range: Range): boolean {
   }
   const [root, ...members] = chain;
   if (root === undefined) return false;
+  const visited = `${range.file.path}\0${root}`;
+  if (context.visiting.has(visited)) return false;
+  context.visiting.add(visited);
   const declarations = readDeclarations(context, range.file, root);
+  context.visiting.delete(visited);
   if (declarations.length === 0 || declarations.some((declaration) => !declaration.isNonNullish))
     return false;
   if (members.length === 0) return true;
@@ -761,12 +811,14 @@ type Declaration = { isNonNullish: boolean; typeName?: string };
 
 /**
  * Whether the identifier at `index` is bound where the reader reads no type: in a destructuring pattern of a
- * declaration or of a function's parameters (`const { name } = values`, `({ name }: Props) =>`), as a `catch`
- * parameter or by an import. A group in a parameter list counts whatever it is, so a doubt reads as a binding.
+ * declaration or of a function's parameters (`const { name } = values`, `({ name }: Props) =>`), as the parameter
+ * of an arrow without parentheses (`name => ...`), as a `catch` parameter or by an import. A group in a parameter list counts whatever it is, so a doubt reads as a binding.
  */
 function isUntypedBinding(file: File, index: number): boolean {
   const { tokens, match } = file.s;
   if (isImported(file, index)) return true;
+  // `body => ...`: a parameter without parentheses.
+  if (isPunctuation(tokens[index + 1], "=>")) return true;
   if (isIdentifier(tokens[index - 2], "catch") && isPunctuation(tokens[index - 1], "(")) return true;
   let inner = index;
   for (let open = index - 1; open >= 0; open--) {

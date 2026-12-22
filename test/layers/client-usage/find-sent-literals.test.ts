@@ -493,4 +493,80 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
       );
     }
   });
+
+  it.each([
+    ["an indexed access", `type F = { days: AddMedication["daysOfWeek"] };`],
+    ["a conditional type", "type F = { days: AddMedication extends object ? number[] : undefined };"],
+    [
+      "a conditional type ending in an array",
+      "type F = { days: Maybe extends object ? undefined : number[] };",
+    ],
+    ["typeof", "type F = { days: typeof initialDays };"],
+    [
+      "an indexed access with a known name",
+      `type Dto = { days?: number[] };\ntype F = { days: Dto["days"] };`,
+    ],
+    [
+      "a union that starts with an object",
+      "type Days = { list: number[] } | null;\ntype F = { days: Days };",
+    ],
+    ["a multi-line union", "type Days =\n  { list: number[] }\n  | null;\ntype F = { days: Days };"],
+  ])("does not prove a member typed by %s", (_, types) => {
+    const text = `${types}\nconst save = (values: F) => client.postMedication({ daysOfWeek: values.days });`;
+    expect(find(source(text)).ok).toBe(false);
+  });
+
+  it.each([
+    ["an array of a group", "(string | number)[]"],
+    ["nested type arguments", "Array<Record<string, Array<number>>>"],
+    ["a tuple", "[number, string]"],
+    ["a readonly array", "readonly number[]"],
+    ["an intersection of known types", "{ a: 1 } & { b: 2 }"],
+    ["literals", '"daily" | "weekly"'],
+  ])("proves a member typed by %s", (_, type) => {
+    const text = `type F = { days: ${type} };\nconst save = (values: F) => client.postMedication({ daysOfWeek: values.days });`;
+    expect(find(source(text)).ok).toBe(true);
+  });
+
+  it("does not read a schema whose name has a second, unreadable definition", () => {
+    const form = (path: string, tail: string) =>
+      source(`const schema = z.object({ days: z.array(z.string()) })${tail};`, path);
+    const use = source(
+      "type F = z.infer<typeof schema>;\nconst save = (values: F) => client.postMedication({ daysOfWeek: values.days });",
+    );
+    expect(find(form("app/a.tsx", ""), use).ok).toBe(true);
+    expect(find(form("app/a.tsx", ""), form("app/b.tsx", ".partial()"), use).ok).toBe(false);
+  });
+
+  it.each([
+    ["the parameter of an arrow without parentheses", "const send = body => client.postMedication(body);"],
+    ["a member deleted from it", "delete body.daysOfWeek;\nclient.postMedication(body);"],
+    ["a member written to it", "body.daysOfWeek = undefined;\nclient.postMedication(body);"],
+    ["a computed member written to it", "body[key] = undefined;\nclient.postMedication(body);"],
+  ])("does not take a const literal for a body with %s", (_, use) => {
+    expect(find(source(`const body = { daysOfWeek: [] };\n${use}`)).ok).toBe(false);
+    expect(find(source("const body = { daysOfWeek: [] };\nclient.postMedication(body);")).ok).toBe(true);
+  });
+
+  it.each([
+    ["destructured later", "const { mutate } = create;\nmutate({});"],
+    ["passed on", "useSubmit(create);"],
+    ["the mutate function itself", "create({});", "useCreate().mutate"],
+    ["collected by a rest element", "rest.mutate({});", "useCreate()", "{ isPending, ...rest }"],
+  ])("stops when a hook's result is %s", (_, use, value = "useCreate()", name = "create") => {
+    const hook = source(
+      "const useCreate = () => useMutation({ mutationFn: (body: AddMedication) => client.postMedication(body) });",
+      "app/hook.ts",
+    );
+    const proven = source("const create = useCreate();\ncreate.mutate({ daysOfWeek: [] });", "app/a.ts");
+    expect(find(hook, proven).ok).toBe(true);
+    expect(find(hook, proven, source(`const ${name} = ${value};\n${use}`, "app/b.ts")).ok).toBe(false);
+  });
+
+  it("does not follow two variables that lead to each other forever", () => {
+    const text = `
+function a() { const values = pet; return client.postMedication({ daysOfWeek: values }); }
+function b() { const pet = values; return pet; }`;
+    expect(find(source(text)).ok).toBe(false);
+  });
 });

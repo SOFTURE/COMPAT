@@ -20,8 +20,8 @@ export type TypeMember = {
   typeName?: string;
   /**
    * The type names the member's own value may come from: `Foo` and `Bar` of `Foo | Bar<Baz>`. A name may be an
-   * alias that holds `null` or `undefined`. None for an array, an object type or a literal, which is never
-   * `null` itself.
+   * alias that holds `null` or `undefined`, or `?` for a type the reader does not read. None for an array, an
+   * object type or a literal, which is never `null` itself.
    */
   valueTypes: string[];
   line: number;
@@ -366,41 +366,80 @@ type TypeShape = {
 
 const ARRAY_TYPES = new Set(["Array", "ReadonlyArray"]);
 
-/** The top-level `|` alternatives of a type; brackets and type arguments keep their own. */
-function splitAlternatives(tokens: Token[]): Token[][] {
-  const alternatives: Token[][] = [[]];
+/** Stands for a type the reader does not read: no type has this name, so it proves nothing. */
+const UNREAD_TYPE = "?";
+
+/** The parts of a type at a top-level `|` or `&`; brackets and type arguments keep their own. */
+function splitType(tokens: Token[], separator: "|" | "&"): Token[][] {
+  const parts: Token[][] = [[]];
   let depth = 0;
   for (const token of tokens) {
     if (token.kind === "punctuation") {
       if ("([{<".includes(token.text)) depth++;
-      else if (")]}>".includes(token.text) && depth > 0) depth--;
-      else if (token.text === "|" && depth === 0) {
-        alternatives.push([]);
+      else if (")]}".includes(token.text) || /^>+$/.test(token.text)) {
+        depth = Math.max(0, depth - token.text.length);
+      } else if (token.text === separator && depth === 0) {
+        parts.push([]);
         continue;
       }
     }
-    alternatives.at(-1)?.push(token);
+    parts.at(-1)?.push(token);
   }
-  return alternatives.filter((alternative) => alternative.length > 0);
+  return parts.filter((part) => part.length > 0);
 }
 
-/** The names one alternative's value may come from; none for `Foo[]`, `Array<Foo>`, `{ ... }` and literals. */
+/** Whether the bracket (or `<`) that opens the tokens is closed by their last token. */
+function isOneGroup(tokens: Token[]): boolean {
+  let depth = 0;
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind !== "punctuation") continue;
+    if ("([{<".includes(token.text)) depth++;
+    else if (")]}".includes(token.text) || /^>+$/.test(token.text)) depth -= token.text.length;
+    if (depth <= 0) return depth === 0 && index === tokens.length - 1;
+  }
+  return false;
+}
+
+/**
+ * The names one alternative's value may come from; none for `Foo[]`, `Array<Foo>`, `{ ... }`, a tuple and a
+ * literal. Only these forms and a plain name with type arguments are read. An indexed access (`Dto["days"]`), a
+ * conditional or mapped type, `typeof`, `keyof`, a function type and anything else is `UNREAD_TYPE`.
+ */
 function readValueTypes(alternative: Token[]): string[] {
-  const [first] = alternative;
-  const last = alternative.at(-1);
-  const isArray =
-    (isPunctuation(last, "]") && isPunctuation(alternative.at(-2), "[")) ||
-    (first?.kind === "identifier" && ARRAY_TYPES.has(first.text) && isPunctuation(alternative[1], "<"));
-  const isObject = isPunctuation(first, "{") && isPunctuation(last, "}");
-  if (isArray || isObject) return [];
-  return alternative.filter((token) => token.kind === "identifier").map((token) => token.text);
+  const parts = splitType(alternative, "&");
+  if (parts.length > 1) return parts.flatMap(readValueTypes);
+  const tokens = alternative[0]?.text === "readonly" ? alternative.slice(1) : alternative;
+  const [first] = tokens;
+  if (first === undefined) return [UNREAD_TYPE];
+  if (tokens.length === 1 && (first.kind === "string" || first.kind === "number")) return [];
+  if (isPunctuation(tokens.at(-1), "]") && isPunctuation(tokens.at(-2), "[")) {
+    const element = tokens.slice(0, -2);
+    // `keyof T[]` or `A extends B ? C : D[]` only end like an array.
+    const isElement = isOneGroup(element) || !readValueTypes(element).includes(UNREAD_TYPE);
+    return isElement ? [] : [UNREAD_TYPE];
+  }
+  if ((isPunctuation(first, "{") || isPunctuation(first, "[")) && isOneGroup(tokens)) return [];
+  const names: string[] = [];
+  let index = 0;
+  while (tokens[index]?.kind === "identifier") {
+    names.push((tokens[index] as Token).text);
+    index++;
+    if (!isPunctuation(tokens[index], ".")) break;
+    index++;
+  }
+  const rest = tokens.slice(index);
+  const isName = names.length > 0 && !isPunctuation(tokens[index - 1], ".");
+  if (!isName || (rest.length > 0 && !(isPunctuation(rest[0], "<") && isOneGroup(rest)))) {
+    return [UNREAD_TYPE];
+  }
+  return names.length === 1 && ARRAY_TYPES.has(first.text) ? [] : names;
 }
 
 /** Reads `Foo`, `Foo[]`, `Array<Foo>`, `Foo | null | undefined`; anything else has no type name. */
 export function readTypeShape(tokens: Token[]): TypeShape {
   const isNullable = tokens.some((token) => token.kind === "identifier" && token.text === "null");
   const isUndefinable = tokens.some((token) => token.kind === "identifier" && token.text === "undefined");
-  const named = splitAlternatives(tokens).filter(
+  const named = splitType(tokens, "|").filter(
     (alternative) =>
       !(alternative.length === 1 && ["null", "undefined"].includes(alternative[0]?.text ?? "")),
   );
@@ -718,10 +757,15 @@ function readIntersection(s: Scan, start: number): IntersectionPart[] | undefine
     if (!isPunctuation(s.tokens[cursor], "&")) break;
     cursor++;
   }
-  const next = s.tokens[cursor];
-  const isEnd =
-    next === undefined || isPunctuation(next, ";") || next.line > (s.tokens[cursor - 1] as Token).line;
-  return parts.length > 1 && isEnd ? parts : undefined;
+  return parts.length > 1 && isAliasEnd(s, cursor) ? parts : undefined;
+}
+
+/** Whether a type alias ends before `index`: a `;`, or a new line that does not go on with `|` or `&`. */
+function isAliasEnd(s: Scan, index: number): boolean {
+  const next = s.tokens[index];
+  if (next === undefined || isPunctuation(next, ";") || isPunctuation(next, "}")) return true;
+  if (isPunctuation(next, "|") || isPunctuation(next, "&")) return false;
+  return next.line > (s.tokens[index - 1] as Token).line;
 }
 
 /** Merges the parts of every intersection into one member map; a part naming an unknown type adds nothing. */
@@ -764,7 +808,11 @@ export function readTypes(s: Scan): Map<string, Map<string, TypeMember>> {
       if (!isPunctuation(s.tokens[cursor], "=")) continue;
       const parts = readIntersection(s, cursor + 1);
       if (parts !== undefined && !types.has(name.text)) intersections.set(name.text, parts);
-      else if (isPunctuation(s.tokens[cursor + 1], "{")) open = cursor + 1;
+      else if (isPunctuation(s.tokens[cursor + 1], "{")) {
+        // `{ ... } | null` and `{ ... }[]` are not the object type they start with.
+        const close = s.match[cursor + 1] ?? -1;
+        if (close >= 0 && isAliasEnd(s, close + 1)) open = cursor + 1;
+      }
     } else if (keyword.text === "interface" || keyword.text === "class") {
       for (let cursor = index + 2; cursor < s.tokens.length; cursor++) {
         const token = s.tokens[cursor] as Token;
