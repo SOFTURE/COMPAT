@@ -1322,7 +1322,8 @@ output in the layer's `outputs`, and the Markdown report shows those lines as a 
 | --- | --- |
 | `base-test-failed` | `breaking`: the base test failed (or errored, or timed out) against the stack; the message holds the first lines of its failure |
 
-The layer fails, keeping its findings, when `start` fails or the app is not ready in time, when `verify` cannot
+The layer fails, keeping its findings, when `start` fails or the app is not ready in time, when a
+`background` app has exited by the end of the tests (something else on its port answered them), when `verify` cannot
 run or the stack reports another identity, when the test command
 times out, cannot start, writes no result file or results without any test case that ran, or exits non-zero
 although no test case failed, when a result file is not valid

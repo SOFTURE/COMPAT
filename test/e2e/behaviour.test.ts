@@ -1,4 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -246,6 +248,32 @@ describe("behaviour layer", () => {
         "baseline: test command at base (2.2.4) exited 3 although no test case in results/*.xml failed, so the run is incomplete",
       );
     });
+  });
+
+  it("fails when the background app exited while another process answers on its address", async () => {
+    const other = createServer((_, response) => response.end("ok"));
+    await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+    const { port } = other.address() as AddressInfo;
+    const pidFile = join(scratch, "app.pid");
+    try {
+      const { exitCode, layer } = await check({
+        start: {
+          ...START,
+          run: `echo address in use; echo $$ > '${pidFile}'; exit 1`,
+          ready: `http://127.0.0.1:${port}/`,
+        },
+        // The tests pass against the other process, after the app is gone.
+        test: {
+          ...TEST,
+          run: `until [ -s '${pidFile}' ] && ! kill -0 $(cat '${pidFile}') 2>/dev/null; do sleep 0.05; done; ${junit(PASSED)}`,
+        },
+      });
+      expect(exitCode).toBe(1);
+      expect(layer.status).toBe("failed");
+      expect(layer.error).toContain("the app exited 1");
+    } finally {
+      await new Promise((resolve) => other.close(resolve));
+    }
   });
 
   describe("skipped test cases", () => {

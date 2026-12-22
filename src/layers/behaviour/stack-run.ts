@@ -99,6 +99,8 @@ export async function runStackCycle(options: StackRunOptions): Promise<StackRunO
     const verified = started.ok ? await verifyStack(options, context) : started;
     if (verified.ok) notes.push(verified.value);
     tests = verified.ok ? await runTests(options, context) : verified;
+    const goneApp = tests.ok ? await describeGoneApp(options, context) : null;
+    if (goneApp !== null) tests = err(goneApp);
     if (!tests.ok || tests.value.failed.length > 0) collected = await collect(options, context);
   } finally {
     stopError = await stopOnce();
@@ -247,7 +249,10 @@ async function startStack(
     deadline: Date.now() + start.timeoutSeconds * 1000,
     getStopReason: () => describeExit(app, "the app"),
   });
-  if (outcome.status === "ready") return ok(undefined);
+  if (outcome.status === "ready") {
+    const gone = await describeGoneApp(options, context);
+    return gone === null ? ok(undefined) : err(gone);
+  }
   const reason =
     outcome.status === "stopped"
       ? `${outcome.reason} before ${start.ready} answered`
@@ -256,6 +261,27 @@ async function startStack(
   const logName = getLogName(options, "start", side);
   const log = await writeLog(options, logName, `$ ${context.withPort(start.run)}\n\n${app.getOutput()}`);
   return err(describeOutput(`${label}: ${reason} (last: ${outcome.lastObservation})`, app.getOutput(), log));
+}
+
+/**
+ * The failure of a background app that has exited, or `null` while it runs. What answered the tests was then
+ * another process (an old instance on the same port), or nothing did: either way the results say nothing.
+ */
+async function describeGoneApp(
+  options: StackRunOptions,
+  context: CommandContext,
+): Promise<StackFailure | null> {
+  const app = context.app.process;
+  const exit = app === undefined ? null : describeExit(app, "the app");
+  if (app === undefined || exit === null) return null;
+  const side = options.sides.start;
+  const { tree } = options.trees[side];
+  const log = await writeLog(options, getLogName(options, "start", side), app.getOutput());
+  return describeOutput(
+    `start command at ${tree.side} (${tree.ref}): ${exit} while the stack was in use, so the tests did not run against it`,
+    app.getOutput(),
+    log,
+  );
 }
 
 /** The wall time of `start` (a background app: until it was ready); near-identical short ones hint at a cache. */
