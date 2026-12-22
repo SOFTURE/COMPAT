@@ -52,6 +52,7 @@ export type TypeShape = {
 };
 
 export type SchemaReader = {
+  isVersion30: boolean;
   toUse(schemas: unknown[]): TypeUse;
   /** Whether the document names the types that inherit from a component. */
   isBaseType(name: string): boolean;
@@ -268,5 +269,5 @@ export function createSchemaReader(document: SchemaDocument): SchemaReader {
     };
   };
 
-  return { toUse, isBaseType: (name) => hierarchies.has(name), read, getKey };
+  return { isVersion30, toUse, isBaseType: (name) => hierarchies.has(name), read, getKey };
 }

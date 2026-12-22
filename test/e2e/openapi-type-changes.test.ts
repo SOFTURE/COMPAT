@@ -66,6 +66,12 @@ function toSpec(
   };
 }
 
+/** The spec as a YAML document; the value of a top-level key is JSON, which YAML reads too. */
+const toYaml = (spec: Schema): string =>
+  Object.entries(spec)
+    .map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`)
+    .join("");
+
 describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on changed types with real oasdiff", () => {
   const compare = (base: Schema | string, revision: Schema | string) =>
     compareOpenapiSpecs(base, revision, oasdiff ?? "oasdiff");
@@ -328,6 +334,56 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on changed types 
     expect(await getBreaks(spec({}), spec({ type: "string" }))).toEqual([
       "request-property-became-not-nullable",
     ]);
+  });
+
+  describe("an exclusive bound", () => {
+    const LIMITS = [
+      ["exclusiveMinimum", "minimum", "min", "3.0.3"],
+      ["exclusiveMaximum", "maximum", "max", "3.0.3"],
+      ["exclusiveMinimum", "minimum", "min", "3.1.0"],
+      ["exclusiveMaximum", "maximum", "max", "3.1.0"],
+    ] as const;
+    const amount = (bounds: Schema) => ({ type: "number", ...bounds });
+
+    it.each(LIMITS.slice(0, 2))("that includes its limit now takes more: %s", async (flag, bound, name) => {
+      const [open, closed] = [amount({ [bound]: 10, [flag]: true }), amount({ [bound]: 10 })];
+      const spec = (side: Side, value: Schema) => toSpec(side, value);
+      expect(await getBreaks(spec("request", open), spec("request", closed))).toEqual([]);
+      expect(await getBreaks(spec("request", closed), spec("request", open))).toEqual([
+        `request-property-exclusive-${name}-set`,
+      ]);
+      expect(await getBreaks(spec("response", closed), spec("response", open))).toEqual([]);
+      expect(await getBreaks(spec("response", open), spec("response", closed))).toEqual([
+        `response-property-exclusive-${name}-unset`,
+      ]);
+    });
+
+    it.each(LIMITS)("is the same in both notations: %s", async (flag, bound, name, version) => {
+      const flags = toSpec("request", amount({ [bound]: 10, [flag]: true }));
+      const numbers = toSpec("request", amount({ [flag]: 10 }), { version: "3.1.0" });
+      const [base, revision] = version === "3.0.3" ? [flags, numbers] : [numbers, flags];
+      expect((await compare(base, revision)).findings).toEqual([]);
+      const none = toSpec("request", amount({}), { version });
+      expect(await getBreaks(none, revision)).toContain(`request-property-exclusive-${name}-set`);
+    });
+
+    it("keeps the check ids of oasdiff in two specs of version 3.1", async () => {
+      const spec = (limit: number) =>
+        toSpec("request", amount({ exclusiveMinimum: limit }), { version: "3.1.0" });
+      expect(await getBreaks(spec(0), spec(5))).toEqual(["request-property-exclusive-min-increased"]);
+    });
+
+    it("counts only where it is closer than the other bound", async () => {
+      const spec = (bounds: Schema) => toSpec("request", { allOf: [amount(bounds), { minimum: 1 }] });
+      const open = spec({ minimum: 0, exclusiveMinimum: true });
+      expect((await compare(open, spec({ minimum: 0 }))).findings).toEqual([]);
+    });
+
+    it("of a YAML spec is read like one of a JSON spec", async () => {
+      const spec = (bounds: Schema) => toYaml(toSpec("request", amount(bounds)));
+      const open = spec({ minimum: 0, exclusiveMinimum: true });
+      expect(await getBreaks(open, spec({ minimum: 0 }))).toEqual([]);
+    });
   });
 
   it("keeps a break beside a schema it cannot read", async () => {

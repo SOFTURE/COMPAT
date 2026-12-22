@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { isDocumentation, pickAnnotations } from "./merge-schemas.js";
+import { isDocumentation, pickAnnotations, toVersion30Bounds } from "./merge-schemas.js";
 import type { Branch, SchemaReader, TypeShape, TypeUse } from "./read-schemas.js";
 import { getRefName, SCHEMA_REF, type Schema } from "./schema-document.js";
 
@@ -50,6 +50,11 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
   const unread = new Set<string>();
   const known = new Map<string, Both<unknown>>();
   let lastId = 0;
+
+  /** Two specs of version 3.1 already have the notation of the merged schemas, and keep oasdiff's check ids for it. */
+  const writeBounds = readers.some(({ isVersion30 }) => isVersion30)
+    ? toVersion30Bounds
+    : (keywords: Schema) => keywords;
 
   const read = (side: 0 | 1, use: TypeUse | undefined) =>
     use === undefined ? undefined : readers[side].read(use);
@@ -164,7 +169,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
       if (shape === undefined) return undefined;
       const { keywords, isNullable, required } = shape.merged;
       return {
-        ...keywords,
+        ...writeBounds(keywords),
         ...(isNullable ? { nullable: true } : {}),
         ...(required.size > 0 ? { required: [...required] } : {}),
         ...(properties[side as 0 | 1].length > 0

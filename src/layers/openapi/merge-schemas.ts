@@ -87,6 +87,25 @@ function normalizeBounds(schema: Schema): Schema {
   return result;
 }
 
+/**
+ * The bounds of a merged schema as OpenAPI 3.0 writes them, `exclusiveMinimum: true` beside `minimum: 1`, the reverse of
+ * `normalizeBounds`: oasdiff then tells a bound that moved from one that only includes its limit now.
+ */
+export function toVersion30Bounds(keywords: Schema): Schema {
+  const result = { ...keywords };
+  for (const [flag, bound, isCloser] of [
+    ["exclusiveMinimum", "minimum", (limit: number, other: number) => limit >= other],
+    ["exclusiveMaximum", "maximum", (limit: number, other: number) => limit <= other],
+  ] as const) {
+    const { [flag]: limit, [bound]: other } = keywords;
+    if (typeof limit !== "number") continue;
+    delete result[flag];
+    if (typeof other !== "number" || isCloser(limit, other))
+      Object.assign(result, { [bound]: limit, [flag]: true });
+  }
+  return result;
+}
+
 function addKeyword(merged: MergedSchema, keyword: string, value: unknown): boolean {
   const { keywords, properties, required, items, values } = merged;
   switch (keyword) {

@@ -7,6 +7,7 @@ import { isLoweredBreaking } from "./classify.js";
 import { convertToJson, type OasdiffChange, runOasdiffChangelog } from "./oasdiff.js";
 import type { AddedType, Both } from "./pair-types.js";
 import { parseSchemaDocument, type SchemaDocument } from "./schema-document.js";
+import { findSpecDeclaration } from "./spec-document.js";
 
 type Changelog = Parameters<typeof runOasdiffChangelog>[0];
 
@@ -141,14 +142,19 @@ async function readDocument(
   { oasdiff, env }: Changelog,
   file: string,
 ): Promise<Result<{ document: SchemaDocument; isConverted: boolean }>> {
-  const document = parseSchemaDocument(await readFile(file, "utf8"));
+  const text = await readFile(file, "utf8");
+  const document = parseSchemaDocument(text);
   if (document !== undefined) return ok({ document, isConverted: false });
   const converted = await convertToJson({ oasdiff, file, env });
   if (!converted.ok) return converted;
   const parsed = parseSchemaDocument(converted.value);
   return parsed === undefined
     ? err("oasdiff upgrade printed no JSON document")
-    : ok({ document: parsed, isConverted: true });
+    : ok({
+        // The conversion declares the newest version; what the spec means still depends on its own.
+        document: { ...parsed, openapi: findSpecDeclaration(text)?.version ?? parsed.openapi },
+        isConverted: true,
+      });
 }
 
 /**
