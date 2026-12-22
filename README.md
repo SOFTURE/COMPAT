@@ -1137,8 +1137,8 @@ paths may be relative or start with `$(MSBuildThisFileDirectory)` or `$(MSBuildP
 another property or a wildcard in its path, outside the repository, or missing without a `Condition` is not followed
 and is named in the finding of a version that stays unresolved. Properties are expanded where they are defined and
 properties inside a `<Target>` are ignored, as in MSBuild. Of `Condition`, only `'$(Name)' == ''` and `!= ''` are
-decided; a property that other conditions give different values (per target framework, per configuration) stays
-unresolved and its finding lists the values. Versions that keep an undefined property are listed in the layer notes.
+decided; a property that other conditions or a `<Choose>` give different values (per target framework, per configuration) stays
+unresolved: a change of one of its values is a `dependency-changed` that lists the values of both refs. Versions that keep an undefined property are listed in the layer notes.
 
 `sources` defaults to both kinds; files under `node_modules`, `bin` and `obj` are skipped. Packages are compared by
 name over all files of a ref (NuGet names case-insensitively). With a lockfile, a direct dependency compares by the

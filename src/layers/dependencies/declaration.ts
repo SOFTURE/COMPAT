@@ -19,6 +19,8 @@ export type Declaration = {
   path: string;
   line: number;
   unresolved?: string;
+  /** The values that conditions give the properties of an unresolved version: `$(EfVersion)=8.0.0 | 9.0.0`. */
+  values?: string;
   resolution?: Resolution;
   /** The manifest a lockfile resolved the version for, when the lockfile installs several. */
   manifest?: string;

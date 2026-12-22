@@ -44,6 +44,10 @@ const uniqueVersions = (declarations: Declaration[]) =>
 
 const listVersions = (declarations: Declaration[]) => uniqueVersions(declarations).join(", ");
 
+/** The values of the properties that conditions leave open in the declared versions, as one comparable text. */
+const listValues = (declarations: Declaration[]) =>
+  [...new Set(declarations.flatMap(({ values }) => values ?? []))].sort().join("; ");
+
 function getExtremes(versions: Version[]): { lowest: Version; highest: Version } {
   const sorted = [...versions].sort(compareVersions);
   return { lowest: sorted[0] as Version, highest: sorted.at(-1) as Version };
@@ -68,7 +72,7 @@ function isOnlyFileRemoval(
   const kept = before.filter(({ path }) => revisionFiles.has(path));
   if (kept.length === before.length) return false;
   const describe = (declarations: Declaration[]) =>
-    JSON.stringify(declarations.map(({ path, version }) => [path, version]).sort());
+    JSON.stringify(declarations.map(({ path, version, values }) => [path, version, values]).sort());
   return describe(kept) === describe(after);
 }
 
@@ -137,7 +141,9 @@ function compareDeclarations(
 function compareVersionSets(before: Declaration[], after: Declaration[]): Verdict | null {
   const beforeVersions = uniqueVersions(before);
   const afterVersions = uniqueVersions(after);
-  if (JSON.stringify(beforeVersions) === JSON.stringify(afterVersions)) return null;
+  const [valuesBefore, valuesAfter] = [listValues(before), listValues(after)];
+  const isSameText = JSON.stringify(beforeVersions) === JSON.stringify(afterVersions);
+  if (isSameText && valuesBefore === valuesAfter) return null;
   const transition = `${listVersions(before)} → ${listVersions(after)}`;
   const parsedBefore = beforeVersions.map(parseVersion);
   const parsedAfter = afterVersions.map(parseVersion);
@@ -147,7 +153,7 @@ function compareVersionSets(before: Declaration[], after: Declaration[]): Verdic
     return {
       id: "dependency-changed",
       class: "needs-action",
-      message: `${transition}: ${reason}; compare by hand`,
+      message: `${transition}: ${reason}${isSameText ? `; at the base ${valuesBefore || "no value"}` : ""}; compare by hand`,
     };
   }
   const base = getExtremes(parsedBefore as Version[]);

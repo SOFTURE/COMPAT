@@ -46,6 +46,16 @@ function expandProperties(value: string, evaluated: EvaluatedProperties): string
   });
 }
 
+/** The values of the ambiguous properties a version holds, to compare two refs that both write `$(EfVersion)`. */
+function listValues(version: string, { ambiguous }: EvaluatedProperties): string | undefined {
+  const names = [...new Set([...version.matchAll(PROPERTY_REFERENCE)].map((match) => match[1] as string))];
+  const listed = names.flatMap((name) => {
+    const values = ambiguous.get(name.toLowerCase());
+    return values === undefined ? [] : [`$(${name})=${[...values].sort().join(" | ")}`];
+  });
+  return listed.length === 0 ? undefined : listed.sort().join("; ");
+}
+
 /** Why a version still holds `$(...)` after expansion. */
 function describeUnresolved(version: string, path: string, evaluated: EvaluatedProperties): string {
   const names = [...new Set([...version.matchAll(PROPERTY_REFERENCE)].map((match) => match[1] as string))];
@@ -99,7 +109,11 @@ export function readNuget(text: string, path: string, evaluated?: EvaluatedPrope
       path,
       line: getLine(item.index),
     };
-    if (expanded.includes("$(")) declaration.unresolved = describeUnresolved(expanded, path, properties);
+    if (expanded.includes("$(")) {
+      declaration.unresolved = describeUnresolved(expanded, path, properties);
+      const values = listValues(expanded, properties);
+      if (values !== undefined) declaration.values = values;
+    }
     declarations.push(declaration);
   }
   return declarations;
