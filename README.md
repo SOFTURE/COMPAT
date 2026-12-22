@@ -392,7 +392,9 @@ would report a breaking change as no change: export OpenAPI 3 or convert it firs
 Spec sources:
 
 - `{ "kind": "file", "path": "api/openapi.yaml" }`: a committed spec. A spec present only in the revision is
-  `api-added` (`safe`); one present only at the base is `api-removed` (`breaking`).
+  `api-added` (`safe`); one present only at the base is `api-removed` (`breaking`). A spec that the release moved is
+  `api-added` too, so nothing is compared; a note names the specs that are gone. Compare it through a `command` source
+  that copies the spec from either path to one `output`.
 - `{ "kind": "command", "run": "...", "output": "openapi.json", "timeoutSeconds": 600 }`: **the command runs twice,
   once inside each materialised ref**: a temporary checkout of the base commit and one of the revision commit (never
   your working tree). It runs through the shell with that checkout as the working directory and must write `output`,
@@ -561,7 +563,8 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   (`useQuery(petQueries.list)`, no other request of the object read by its name) count as called.
   An object that only collects functions under their own names (`petApi = { listPets, createPet }`, the same behind `export
   default` or as the result of a function) calls none of them. Where the sources or the client do more with it than read a member by its
-  name (`run(petApi)`, `{ ...petApi }`, `petApi[name]`), all of them count as called.
+  name (`run(petApi)`, `{ ...petApi }`, `petApi[name]`), or with the module that exports it (`import * as api`,
+  `require("./client").default`), all of them count as called.
   That does not go for functions written in the object (`{ listPets: () => ... }`): once the sources read one of them by its name, the
   others count as called only by theirs, also where the sources hand the object on (`Object.values(petApi)`).
   Where some source reads a member that may be a client function by a key (`api[name]()`, or `api[name]` and a module or
@@ -787,7 +790,7 @@ capture nothing at a ref; the `composed` source fails when it builds no code at 
 
 Classifies the migrations that exist in the revision but not in the base: the ones the deploy will run. A migration
 that the base already had and the revision edits is `migration-modified` (`folder` sources only: EF Core rewrites old
-blocks of its script), one the revision deletes is `migration-removed` (both `needs-action`: production already ran the
+blocks of its script; other line endings or a byte order mark are no edit), one the revision deletes is `migration-removed` (both `needs-action`: production already ran the
 old version). An edited repeatable migration of Flyway or Evolve (`R__views.sql`) runs again on the deploy, so what its
 statements do gives findings too, unless the base's version of the file gives the same one.
 
@@ -1465,6 +1468,13 @@ the publisher consumes it, the finding is `needs-action` and names both with the
 consumer (or declare its topology) first, because a publish to an exchange with no bound queue is dropped. A message
 published through a variable (`Publish(message)`) is not seen, and two projects that deploy together still count as
 apart; accept the finding then.
+
+When the revision moved the folder of a source, so that its `files` match nothing at the base, each of its files is
+compared with the one of the same name, with a type in common, that is gone from the revision, and the other `.cs` files of a folder that is gone
+with it count as the source's too; notes name the pairs and the files without one. When nothing pairs, everything in the
+source counts as new and a note says so: list the old globs beside the new ones, and both refs are read. The same note
+tells of a queue or consumer source, and of a source of [`config`](#config), [`dependencies`](#dependencies),
+[`outbound`](#outbound) or [`error-codes`](#error-codes), whose files the revision may have moved.
 
 The layer fails, keeping its findings, when a source or queue source matches no file at either ref or loses all its
 files in the revision, when a source declares no public type or a queue source finds no queue, and when a

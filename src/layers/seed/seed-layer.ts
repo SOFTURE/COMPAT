@@ -2,6 +2,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import type { Finding, LayerResult } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { defineLayer, type LayerContext } from "../layer.js";
+import { findMovedFiles, listGoneFiles } from "../moved-files.js";
 import { applySeedAccept, classifySeedSource, SEED_LAYER, type SeedFile } from "./classify.js";
 import { type SeedConfig, type SeedSource, seedConfigSchema } from "./config.js";
 import { readSeedStatements, type SeedStatement } from "./seed-statements.js";
@@ -50,44 +51,6 @@ async function readStatements(
   return ok(content.value === null ? null : readSeedStatements(content.value, source.dialect));
 }
 
-/**
- * The base file that the revision moved to `path`: one of the same name outside the globs that the revision no longer
- * has. Of several, the one whose folders match best; `null` when none or no single one does.
- */
-function findMovedFile(path: string, gone: string[]): string | null {
-  const parts = path.split("/").reverse();
-  const candidates = gone
-    .map((candidate) => {
-      const end = candidate
-        .split("/")
-        .reverse()
-        .findIndex((part, index) => part !== parts[index]);
-      return { candidate, score: end === -1 ? parts.length : end };
-    })
-    .filter(({ score }) => score > 0)
-    .sort((a, b) => b.score - a.score);
-  const [best, second] = candidates;
-  return best === undefined || best.score === second?.score ? null : best.candidate;
-}
-
-/** For a source without a file at the base: by path at the revision, the old path of every file that was moved. */
-async function findMovedFiles(
-  { base, revision }: LayerContext<SeedConfig>,
-  added: string[],
-): Promise<Result<Map<string, string>>> {
-  const [atBase, atRevision] = await Promise.all([base.listFiles("**"), revision.listFiles("**")]);
-  if (!atBase.ok) return atBase;
-  if (!atRevision.ok) return atRevision;
-  const kept = new Set(atRevision.value);
-  const gone = atBase.value.filter((path) => !kept.has(path));
-  const moved = new Map<string, string>();
-  for (const path of added) {
-    const from = findMovedFile(path, gone);
-    if (from !== null) moved.set(path, from);
-  }
-  return ok(moved);
-}
-
 async function checkSource(
   context: LayerContext<SeedConfig>,
   source: SeedSource,
@@ -103,16 +66,15 @@ async function checkSource(
     return err(`no seed file matches ${source.files.join(", ")} at revision ${revision.ref}`);
   }
   const isBaseMissing = baseFiles.value.length === 0;
-  const moved = isBaseMissing
-    ? await findMovedFiles(context, revisionFiles.value)
-    : ok(new Map<string, string>());
-  if (!moved.ok) return moved;
+  const gone = isBaseMissing ? await listGoneFiles(context) : ok([]);
+  if (!gone.ok) return gone;
+  const moved = findMovedFiles(revisionFiles.value, gone.value);
   const files: SeedFile[] = [];
   let statementCount = 0;
   let rowCount = 0;
   const paths = [...new Set([...revisionFiles.value, ...baseFiles.value])].sort();
   for (const path of paths) {
-    const basePath = moved.value.get(path) ?? path;
+    const basePath = moved.get(path) ?? path;
     const [before, after] = await Promise.all([
       readStatements(base, basePath, source),
       readStatements(revision, path, source),
@@ -140,7 +102,7 @@ async function checkSource(
           `source "${source.name}": the base holds no file of this source, so a file that was not moved counts as new`,
         ]
       : []),
-    ...[...moved.value].map(
+    ...[...moved].map(
       ([path, from]) => `source "${source.name}": ${path} is compared with ${from} of the base`,
     ),
     ...usage.map(({ entry, count }) => {

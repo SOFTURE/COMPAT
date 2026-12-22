@@ -234,6 +234,10 @@ describe("openapi layer", () => {
     expect(result.findings).toEqual([
       expect.objectContaining({ id: "api-added", class: "safe", subject: "api/shop.yaml", scope: "shop" }),
     ]);
+    // The revision lost a spec of another name; only the owner knows whether it is this one.
+    expect(result.notes).toContain(
+      'API "shop": the base holds no file of it, so everything in it counts as new; the revision no longer has api/admin.yaml: if its files moved, compare it through a `command` source that copies the spec from either path to one `output`',
+    );
   });
 
   it("reports an API removed in the revision as breaking", async () => {

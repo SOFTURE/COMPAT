@@ -2,6 +2,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import type { LayerResult } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { defineLayer } from "../layer.js";
+import { describeUnmatchedBase } from "../moved-files.js";
 import {
   type AcceptUsage,
   addDeclarations,
@@ -53,7 +54,11 @@ export const dependenciesLayer = defineLayer({
         `${source.kind}: ${atBase.value.declarations.length} declaration(s) in ${atBase.value.files.length} file(s) at the base, ` +
           `${atRevision.value.declarations.length} in ${atRevision.value.files.length} file(s) in the revision`,
       );
+      const label = `${source.kind} source`;
+      const unmatched = await describeUnmatchedBase(context, { label, globs: source.files });
+      if (!unmatched.ok) return failed(`${label}: ${unmatched.error}`, notes);
       notes.push(
+        ...unmatched.value,
         ...describeUnresolved(atBase.value.declarations, "the base"),
         ...describeUnresolved(atRevision.value.declarations, "the revision"),
       );

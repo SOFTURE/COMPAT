@@ -3,6 +3,7 @@ import type { LayerResult } from "../../model/finding.js";
 import { formatResolvers, resolveRefList } from "../../resolve/ref-list.js";
 import { err, ok, type Result } from "../../result.js";
 import { defineLayer, type LayerContext } from "../layer.js";
+import { describeUnmatchedBase } from "../moved-files.js";
 import { blankSourceComments } from "../source-comments.js";
 import {
   applyErrorCodeAccept,
@@ -59,6 +60,10 @@ export const errorCodesLayer = defineLayer({
         `code source "${source.name}": ${outcome.value.base.size} code(s) at base, ${outcome.value.revision.size} at revision` +
           (source.report ? "" : " (a part, not reported)"),
       );
+      const label = `code source "${source.name}"`;
+      const unmatched = await describeUnmatchedBase(context, { label, globs: source.files });
+      if (!unmatched.ok) errors.push(`${label}: ${unmatched.error}`);
+      else notes.push(...unmatched.value);
     }
     for (const source of context.config.codes) {
       if (source.kind !== "composed") continue;

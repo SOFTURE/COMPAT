@@ -246,6 +246,33 @@ describe("sql-migrations layer without migrations at the base path", () => {
     expect(findings).toEqual(["drop-default needs-action 0002.sql: dbo.Orders.Status"]);
   });
 
+  it.each(["V1__init.sql", "R__views.sql"])(
+    "takes %s for unchanged when only its line endings or byte order mark differ",
+    async (name) => {
+      const windows = `\uFEFF${INIT}\nSELECT 1;\n`.replaceAll("\n", "\r\n");
+      const { findings } = await check(
+        { [`api/db/${name}`]: `${INIT}\nSELECT 1;\n` },
+        { [`api/db/${name}`]: windows },
+        FOLDER,
+      );
+      expect(findings).toEqual([]);
+    },
+  );
+
+  it("takes a migration for deployed whose line endings changed with the move of its folder", async () => {
+    const { findings } = await check(
+      { "db/0001.sql": `${INIT}\n`, "db/0002.sql": `${DROP}\n` },
+      {
+        "db/0001.sql": null,
+        "db/0002.sql": null,
+        "api/db/0001.sql": `${INIT}\r\n`,
+        "api/db/0002.sql": `${DROP}\r\n`,
+      },
+      FOLDER,
+    );
+    expect(findings).toEqual([]);
+  });
+
   describe("with an edited repeatable migration", () => {
     const V1 = "CREATE TABLE users (id int PRIMARY KEY, legacy text);";
     const VIEWS =

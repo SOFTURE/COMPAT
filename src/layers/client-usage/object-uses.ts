@@ -11,13 +11,36 @@ export type ObjectName = {
   file?: string;
 };
 
+/** A call that loads a module (`import("./client")`, `require("./client")`), at its token in a scan of the file. */
+type ModuleLoad = { s: Scan; index: number };
+
 type ScannedFile = {
   path: string;
   /** The scans of its code, those of template holes and attributes included. */
   scans: Scan[];
   /** Words the scans do not hold. */
   unread: ReadonlySet<string>;
+  /** Calls that give the file the whole module of the object. */
+  loads?: readonly ModuleLoad[];
 };
+
+const wordPlaces = new WeakMap<Scan, Map<string, number[]>>();
+
+/** Where each word stands in a scan; read once, because a client may have hundreds of objects to look for. */
+function getWordPlaces(s: Scan): Map<string, number[]> {
+  let places = wordPlaces.get(s);
+  if (places === undefined) {
+    places = new Map();
+    for (const [index, token] of s.tokens.entries()) {
+      if (token.kind !== "identifier") continue;
+      const known = places.get(token.text);
+      if (known === undefined) places.set(token.text, [index]);
+      else known.push(index);
+    }
+    wordPlaces.set(s, places);
+  }
+  return places;
+}
 
 /** What one use does with the object: hand it on, or give it further names. */
 type Use = "handed-on" | ObjectName[];
@@ -32,6 +55,20 @@ const DECLARES = new Set(["const", "let", "var"]);
 const MODIFIERS = /^(?:public|private|protected|readonly|static|declare|override|async|get|set)$/;
 /** Members of a function or a promise that hand on what it gives. */
 const PASSES_ON = new Set(["then", "call", "apply", "bind"]);
+
+/** The calls of a scan that load a module by a written specifier. */
+export function findModuleLoads(s: Scan): (ModuleLoad & { specifier: string })[] {
+  const { tokens } = s;
+  return ["import", "require"].flatMap((word) =>
+    (getWordPlaces(s).get(word) ?? []).flatMap((index) => {
+      const specifier = tokens[index + 2];
+      const isLoad = isPunctuation(tokens[index + 1], "(") && !isLink(tokens[index - 1]);
+      return isLoad && specifier?.kind === "string" && !specifier.isInterpolated
+        ? [{ s, index, specifier: specifier.text }]
+        : [];
+    }),
+  );
+}
 
 /** The innermost bracket open at `index`, or -1. */
 function findOpener({ tokens, match }: Scan, index: number): number {
@@ -129,6 +166,8 @@ function readUse(s: Scan, index: number, { path, isClient }: { path: string[]; i
   const { tokens, match } = s;
   const { text } = tokens[index] as Token;
   const [before, after] = [tokens[index - 1], tokens[index + 1]];
+  // `import * as api`
+  if (isWord(before, "as") && isPunctuation(tokens[index - 2], "*")) return [];
   const clause = findModuleClause(s, index);
   if (clause !== undefined) {
     if (isWord(before, "as")) return [];
@@ -147,6 +186,9 @@ function readUse(s: Scan, index: number, { path, isClient }: { path: string[]; i
     return pattern === undefined ? [] : readPattern(s, pattern, [text, ...path]);
   }
   if (isOneOf(before, ["{", ","]) && isOneOf(after, ["}", ",", "="]) && findPattern(s, index) !== undefined)
+    return [];
+  // The name that a pattern gives: `const { petApi: pets } = ...`.
+  if (isPunctuation(before, ":") && isOneOf(after, ["}", ",", "="]) && findPattern(s, index) !== undefined)
     return [];
   if (isGiven(s, index + 1)) return [];
   if (isStart && isPunctuation(after, "(")) {
@@ -210,12 +252,13 @@ function readUse(s: Scan, index: number, { path, isClient }: { path: string[]; i
 /**
  * Follows the names of an object through the files, with every name that code gives it on the way. The object
  * `isHandedOn` when some code does anything else with it than read a member by its name: an argument, a spread, a
- * member read by a key, or a use the reader does not know. Code that gets it may call every member.
+ * member read by a key, or a use the reader does not know. Code that gets it may call every member. `modulePath` is the
+ * way to the object from the module that `loads` give.
  */
 export function findObjectUses(
   files: readonly ScannedFile[],
   start: readonly ObjectName[],
-  { isClient }: { isClient: boolean },
+  { isClient, modulePath = [] }: { isClient: boolean; modulePath?: string[] },
 ): { names: ObjectName[]; isHandedOn: boolean } {
   const names: ObjectName[] = [];
   const seen = new Set<string>();
@@ -225,14 +268,20 @@ export function findObjectUses(
     seen.add(key);
   };
   start.forEach(add);
+  for (const { path: file, loads = [] } of files) {
+    for (const { s, index } of loads) {
+      const use = readUse(s, index, { path: modulePath, isClient });
+      if (use === "handed-on") return { names, isHandedOn: true };
+      for (const item of use) add("file" in item ? { ...item, file } : item);
+    }
+  }
   // The list goes on with what is added to it.
   for (const { name, path, file } of names) {
     for (const { path: at, scans, unread } of files) {
       if (file !== undefined && file !== at) continue;
       if (unread.has(name)) return { names, isHandedOn: true };
       for (const s of scans) {
-        for (let index = 0; index < s.tokens.length; index++) {
-          if (!isWord(s.tokens[index], name)) continue;
+        for (const index of getWordPlaces(s).get(name) ?? []) {
           const use = readUse(s, index, { path, isClient });
           if (use === "handed-on") return { names, isHandedOn: true };
           for (const item of use) add("file" in item ? { ...item, file: at } : item);

@@ -4,6 +4,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import type { Finding, LayerResult } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { defineLayer, type LayerContext } from "../layer.js";
+import { describeUnmatchedBase } from "../moved-files.js";
 import { applyAccept, classifyChanges, OPENAPI_LAYER } from "./classify.js";
 import { compareSpecs } from "./compare-specs.js";
 import { type ApiConfig, type OpenapiConfig, openapiConfigSchema } from "./config.js";
@@ -215,7 +216,16 @@ async function checkApi(options: CheckApiOptions): Promise<Result<ApiOutcome>> {
         },
       ],
     };
-    return applyAcceptToOutcome(api, [{ finding, operation: undefined }]);
+    const outcome = applyAcceptToOutcome(api, [{ finding, operation: undefined }]);
+    if (!outcome.ok || !isAdded || api.source.kind !== "file") return outcome;
+    const unmatched = await describeUnmatchedBase(context, {
+      label: `API "${api.name}"`,
+      globs: api.source.path,
+      remedy: "compare it through a `command` source that copies the spec from either path to one `output`",
+    });
+    if (!unmatched.ok) return unmatched;
+    outcome.value.notes.push(...unmatched.value);
+    return outcome;
   }
 
   const changelog = {

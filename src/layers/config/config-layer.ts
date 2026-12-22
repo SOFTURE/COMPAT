@@ -2,6 +2,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import type { Finding, LayerResult } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { defineLayer } from "../layer.js";
+import { describeUnmatchedBase } from "../moved-files.js";
 import { applyChainAccept, checkChains, type SourceIndexes } from "./chains.js";
 import {
   addDeclarations,
@@ -67,6 +68,10 @@ export const configLayer = defineLayer({
         if (atBaseFiles.has(path)) pairedFiles.add(getFileId(source.name, path));
       }
       notes.push(describeSource(source, atBase, atRevision));
+      const label = `source "${source.name}"`;
+      const unmatched = await describeUnmatchedBase(context, { label, globs: source.files });
+      if (!unmatched.ok) errors.push(`${label}: ${unmatched.error}`);
+      else notes.push(...unmatched.value);
       notes.push(...(atRevision.notes ?? []).map((note) => `source "${source.name}": ${note}`));
     }
     const classified = classifyKeys({

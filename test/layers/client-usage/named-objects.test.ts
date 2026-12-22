@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { clientUsageLayer } from "../../../src/layers/client-usage/client-usage-layer.js";
+import type { ClientPackages } from "../../../src/layers/client-usage/module-names.js";
+import { findObjectUses } from "../../../src/layers/client-usage/object-uses.js";
 import {
   readIdentifiers,
   readMemberUses,
   readTypescriptClient,
+  scanSource,
 } from "../../../src/layers/client-usage/read-typescript-client.js";
 import { refineFindings } from "../../../src/layers/client-usage/refine.js";
 import { main } from "../../../src/main.js";
@@ -15,7 +18,11 @@ const CLIENT_PATH = "src/api/client.ts";
 const removed = createFinding("breaking", { layer: "openapi", scope: "shop", subject: "POST /api/pets" });
 
 /** The class that the removed operation keeps for a client and the files that use it. */
-const refine = (client: string, files: Record<string, string>): string | undefined => {
+const refine = (
+  client: string,
+  files: Record<string, string>,
+  packages?: ClientPackages,
+): string | undefined => {
   const texts = Object.values(files);
   const usage = {
     client: "web",
@@ -27,6 +34,7 @@ const refine = (client: string, files: Record<string, string>): string | undefin
     sourceIdentifiers: new Set(texts.flatMap((text) => [...readIdentifiers(text)])),
     memberUses: new Set(texts.flatMap((text) => [...readMemberUses(text)])),
     sources: Object.entries(files).map(([path, text]) => ({ path, text })),
+    packages,
   };
   return refineFindings([removed], [usage]).revisions[0]?.finding.class;
 };
@@ -80,6 +88,22 @@ describe("client functions that an object holds under their own name", () => {
       "const api = new Api();\napi.pets.listPets();",
     ],
     ["a nested object", NESTED, `${IMPORT_NESTED}api.pets.listPets();`],
+    [
+      "a default export of a whole module",
+      DEFAULT,
+      'import * as api from "./api/client";\napi.default.listPets();',
+    ],
+    [
+      "a default export by require",
+      DEFAULT,
+      'const { default: pets } = require("./api/client");\npets.listPets();',
+    ],
+    [
+      "a member of a whole module",
+      OBJECT,
+      'import * as api from "./api/client";\nconst own = api.petApi;\nown.listPets();',
+    ],
+    ["another module that is loaded", DEFAULT, 'run(require("./api/server").default);\npets.listPets();'],
     [
       "a nested object taken out",
       NESTED,
@@ -138,6 +162,34 @@ describe("client functions that an object holds under their own name", () => {
     expect(refine(DEFAULT, { ...passed, "src/app.ts": "run(pets);" })).toBe("breaking");
   });
 
+  it("knows the default export of a package of the repository that holds the client", () => {
+    const read = (folder: string) =>
+      refine(
+        DEFAULT,
+        { "app/a.ts": 'import pets from "@acme/pets";\nrun(pets);' },
+        { installed: new Set(), local: new Map([["@acme/pets", folder]]) },
+      );
+    expect(read("src/api")).toBe("breaking");
+    expect(read("src/other")).toBe("safe");
+  });
+
+  it("reads the words of a file once for all objects of a client", () => {
+    const { s } = scanSource("petApi.listPets();\nrun(other);");
+    let reads = 0;
+    const tokens = new Proxy(s.tokens, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const files = [{ path: "a.ts", scans: [{ ...s, tokens }], unread: new Set<string>() }];
+    const find = (name: string) => findObjectUses(files, [{ name, path: [] }], { isClient: false });
+    expect(find("other").isHandedOn).toBe(true);
+    reads = 0;
+    expect(find("userApi").isHandedOn).toBe(false);
+    expect(reads).toBe(0);
+  });
+
   it.each([
     ["an argument", OBJECT, `${IMPORT}Object.values(petApi).forEach((send) => send());`],
     ["an argument beside a call by name", OBJECT, `${IMPORT}petApi.listPets();\ncreateProxy(petApi);`],
@@ -159,6 +211,22 @@ describe("client functions that an object holds under their own name", () => {
     ["a dynamic import", OBJECT, 'const { petApi: pets } = await import("./api/client");\nrun(pets);'],
     ["a default export", DEFAULT, `${IMPORT_DEFAULT}run(pets);`],
     ["a default export by an alias", DEFAULT, 'import pets from "@/api/client";\nrun(pets);'],
+    ["a default export by require", DEFAULT, 'run(require("./api/client").default);'],
+    ["a default export in a variable", DEFAULT, 'const pets = require("./api/client").default;\nrun(pets);'],
+    [
+      "a default export of a whole module",
+      DEFAULT,
+      'import * as api from "./api/client";\nrun(api.default);',
+    ],
+    ["a default export awaited", DEFAULT, 'run((await import("./api/client")).default);'],
+    [
+      "a default export in a pattern",
+      DEFAULT,
+      'const { default: pets } = await import("./api/client");\nrun(pets);',
+    ],
+    ["a default export in a promise", DEFAULT, 'import("./api/client").then((api) => run(api.default));'],
+    ["the whole module", OBJECT, 'import * as api from "./api/client";\nrun(api);'],
+    ["the whole module by require", OBJECT, 'const api = require("./api/client");\nrun(api);'],
     ["a nested object", NESTED, `${IMPORT_NESTED}run(api.pets);`],
     ["the object around it", NESTED, `${IMPORT_NESTED}run(api);`],
     ["a nested object taken out", NESTED, `${IMPORT_NESTED}const { pets: own } = api;\nrun(own);`],

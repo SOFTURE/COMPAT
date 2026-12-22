@@ -2,6 +2,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import type { Side } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { splitStatements } from "../../sql/statements.js";
+import { listGoneFiles } from "../moved-files.js";
 import { getCreatedTables, type Migration } from "./classify.js";
 import type { MigrationSource } from "./config.js";
 import { blankDownSections } from "./down-sections.js";
@@ -127,15 +128,6 @@ function listIncluded(source: FolderSource, prefix: string, tree: RefTree): Prom
   return tree.listFiles(source.include.map((glob) => `${prefix}${glob}`));
 }
 
-/** Paths of the base that the revision does not have. */
-async function listGone({ base, revision }: ReadSourceOptions): Promise<Result<string[]>> {
-  const [atBase, atRevision] = await Promise.all([base.listFiles("**"), revision.listFiles("**")]);
-  if (!atBase.ok) return atBase;
-  if (!atRevision.ok) return atRevision;
-  const kept = new Set(atRevision.value);
-  return ok(atBase.value.filter((path) => !kept.has(path)));
-}
-
 /**
  * What names a migration wherever its folder is: the file name of Flyway and Evolve, otherwise the end of the id from
  * the last part with a digit (`20240101_init/migration.sql`), because `migration.sql` alone names nothing.
@@ -148,6 +140,10 @@ function getMigrationName(id: string): string {
   return start === -1 ? id : parts.slice(start).join("/");
 }
 
+/** Whether two versions of a file say the same: the byte order mark is read away, and line endings do not count. */
+const isSameText = (before: string, after: string) =>
+  before.replaceAll("\r\n", "\n") === after.replaceAll("\r\n", "\n");
+
 /** Whether a file of the base and one of the revision are both readable and hold the same text. */
 async function hasSameText(
   { base, revision }: ReadSourceOptions,
@@ -157,7 +153,7 @@ async function hasSameText(
   const [before, after] = await Promise.all([readText(base, basePath), readText(revision, revisionPath)]);
   if (!before.ok) return before;
   if (!after.ok) return after;
-  return ok(before.value !== null && before.value === after.value);
+  return ok(before.value !== null && after.value !== null && isSameText(before.value, after.value));
 }
 
 type FindMovedPrefixOptions = {
@@ -276,7 +272,7 @@ async function findBaseFiles(
     const ids = added.filter((id) => !paired.value.has(id));
     if (ids.length === 0) break;
     if (gone === undefined) {
-      const listed = await listGone(options);
+      const listed = await listGoneFiles(options);
       if (!listed.ok) return listed;
       gone = listed.value;
     }
@@ -375,7 +371,7 @@ async function readFolder(source: FolderSource, options: ReadSourceOptions): Pro
     compared.add(id);
     const revisionText = await readText(revision, path);
     if (!revisionText.ok) return revisionText;
-    if (revisionText.value === text) continue;
+    if (isSameText(revisionText.value ?? "", text)) continue;
     const isRerun = isRepeatable(id);
     changed.push({ kind: isRerun ? "rerun" : "modified", migration: id, path, side: "revision" });
     if (isRerun) reruns.set(id, { ...toMigration(id, path, revisionText.value ?? ""), previous });

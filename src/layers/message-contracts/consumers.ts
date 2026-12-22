@@ -2,6 +2,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import type { Side } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { stripComments } from "../config/comments.js";
+import { describeUnmatchedBase } from "../moved-files.js";
 import { createLineLocator } from "../text.js";
 import type { Site } from "./build-contract-index.js";
 import type { ContractChange } from "./compare-contracts.js";
@@ -185,6 +186,9 @@ export async function compareConsumers(options: {
     outcome.notes.push(
       `${name} (${queue}): ${atBase.messages} consumed message(s) at the base, ${atRevision.messages} in the revision`,
     );
+    const unmatched = await describeUnmatchedBase(sides, { label: name, globs: source.files });
+    if (!unmatched.ok) outcome.errors.push(`${name}: ${unmatched.error}`);
+    else outcome.notes.push(...unmatched.value);
   }
   // Without every source, a consumer another source reads could look moved or removed; report nothing then.
   if (outcome.errors.length > 0) return outcome;
