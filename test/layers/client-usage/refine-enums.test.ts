@@ -33,7 +33,9 @@ function usage(api: string, ref: string, sites?: { path: string; line: number }[
       unreadUrls: [],
       types: new Map(),
       literalTypes: new Set(),
+      typeValues: new Map(),
       referencedFunctions: new Set(),
+      wrappers: new Map(),
     },
   };
   if (sites !== undefined) {

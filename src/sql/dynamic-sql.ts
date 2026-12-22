@@ -1,3 +1,4 @@
+import type { SqlName } from "./identifiers.js";
 import { findClosingParen, type SqlDialect } from "./statements.js";
 
 /** Finds SQL that a statement builds and runs as text. Shared by the `sql-migrations` and `seed` layers. */
@@ -54,7 +55,7 @@ export function skipQuoted(text: string, index: number, dialect: SqlDialect): nu
 }
 
 /** The tag of a Postgres dollar quote that opens at `index` (`$$`, `$body$`), or `null`. */
-export function findDollarTag(text: string, index: number): string | null {
+function findDollarTag(text: string, index: number): string | null {
   if (/[\w$]/.test(text[index - 1] ?? " ")) return null;
   DOLLAR_QUOTE.lastIndex = index;
   return DOLLAR_QUOTE.exec(text)?.[0] ?? null;
@@ -81,11 +82,36 @@ function readLiteral(sql: string, start: number, dialect: SqlDialect): Literal |
   return { text: sql.slice(index + tag.length, close), offset: index + tag.length, end: close + tag.length };
 }
 
-/** The text of the first string literal in `text`, or `null`. */
-function findFirstLiteral(text: string, dialect: SqlDialect): string | null {
-  const quote = text.indexOf("'");
-  if (quote === -1) return null;
-  return text.slice(quote + 1, skipQuoted(text, quote, dialect) - 1);
+/**
+ * The text of every string literal of an expression, `'...'` or a Postgres dollar quote, in order. `hasTail`:
+ * whether something else follows the last one.
+ */
+function readLiterals(expression: string, dialect: SqlDialect): { literals: string[]; hasTail: boolean } {
+  const literals: string[] = [];
+  let index = 0;
+  let hasTail = false;
+  while (index < expression.length) {
+    const tag = dialect === "postgres" && expression[index] === "$" ? findDollarTag(expression, index) : null;
+    const close = tag === null ? -1 : expression.indexOf(tag, index + tag.length);
+    if (tag !== null && close !== -1) {
+      literals.push(expression.slice(index + tag.length, close));
+      hasTail = false;
+      index = close + tag.length;
+      continue;
+    }
+    const end = skipQuoted(expression, index, dialect);
+    if (end === -1) {
+      if (/[\w@]/.test(expression[index] as string)) hasTail = true;
+      index += 1;
+      continue;
+    }
+    if (expression[index] === "'") {
+      literals.push(expression.slice(index + 1, end - 1).replaceAll("''", "'"));
+      hasTail = false;
+    }
+    index = end;
+  }
+  return { literals, hasTail };
 }
 
 /** Reads `expression` (the text after the dynamic-SQL keyword) as one literal followed by `isTail`, or as an expression. */
@@ -100,7 +126,7 @@ function readDynamicBody(
   return {
     kind: "expression",
     text: sql.slice(start),
-    firstLiteral: findFirstLiteral(sql.slice(start), dialect),
+    firstLiteral: readLiterals(sql.slice(start), dialect).literals[0] ?? null,
   };
 }
 
@@ -129,6 +155,17 @@ export function findDynamicSql(sql: string, dialect: SqlDialect, isNested: boole
 
 /** Stands for the parts of a dynamic statement that only the database knows. */
 const UNKNOWN_PART = "dynamic_part";
+
+/** Whether only the database knows the text: a name that dynamic SQL builds, wholly or in part. */
+export function hasUnknownPart(text: string): boolean {
+  return text.includes(UNKNOWN_PART);
+}
+
+/** Whether two statements with this name may mean different objects. A schema in a variable stays the same one. */
+export function isUnknownName(name: SqlName): boolean {
+  return hasUnknownPart(name.parts.at(-1) ?? "");
+}
+
 const FORMAT_CALL = /^\s*(?:pg_catalog\s*\.\s*)?format\s*\(/i;
 /** A placeholder of Postgres `format(...)`: `%I`, `%s`, `%1$L`. */
 const FORMAT_PLACEHOLDER = /%(?:\d+\$)?-?\d*[ILs]/g;
@@ -139,22 +176,7 @@ const FORMAT_PLACEHOLDER = /%(?:\d+\$)?-?\d*[ILs]/g;
  * or the template of a `format(...)` call. `null` when the expression has no literal.
  */
 export function sketchDynamicSql(expression: string, dialect: SqlDialect): string | null {
-  const literals: string[] = [];
-  let index = 0;
-  let hasTail = false;
-  while (index < expression.length) {
-    const end = skipQuoted(expression, index, dialect);
-    if (end === -1) {
-      if (/[\w@]/.test(expression[index] as string)) hasTail = true;
-      index += 1;
-      continue;
-    }
-    if (expression[index] === "'") {
-      literals.push(expression.slice(index + 1, end - 1).replaceAll("''", "'"));
-      hasTail = false;
-    }
-    index = end;
-  }
+  const { literals, hasTail } = readLiterals(expression, dialect);
   const [first] = literals;
   if (first === undefined) return null;
   if (dialect === "postgres" && FORMAT_CALL.test(expression)) {

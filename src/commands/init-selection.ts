@@ -2,6 +2,8 @@ import { posix } from "node:path";
 import type { RefTree } from "../git/ref-tree.js";
 import { compileRegexSource } from "../layers/config/config.js";
 import { scanRegex } from "../layers/config/scan-regex.js";
+import { compareText } from "../layers/text.js";
+import { rankProductionName } from "../resolve/deployments.js";
 import { ok, type Result } from "../result.js";
 
 /** Test-only packages: their upgrades change no production behaviour, so `init` writes them as `ignore`. */
@@ -197,8 +199,10 @@ function pickEnvironment(workflowTexts: string[]): string | null {
   const names = new Set<string>();
   for (const text of workflowTexts)
     for (const match of text.matchAll(ENVIRONMENT)) names.add(match[1] as string);
-  const sorted = [...names].sort();
-  return sorted.find((name) => /prod/i.test(name)) ?? sorted[0] ?? null;
+  const sorted = [...names].sort(
+    (a, b) => rankProductionName(b) - rankProductionName(a) || compareText(a, b),
+  );
+  return sorted[0] ?? null;
 }
 
 /**

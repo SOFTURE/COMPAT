@@ -56,6 +56,18 @@ beforeAll(() => {
       },
       tag: "1.2.0",
     },
+    {
+      // Against 1.1.0 the projects that still held the older versions, and their lockfiles, are deleted.
+      files: {
+        "mobile/package.json": manifest("mobile", "^1.6.0"),
+        "src/Worker/Worker.csproj": project("9.0.2"),
+        "web/package.json": null,
+        "web/package-lock.json": null,
+        "src/Api/Api.csproj": null,
+        "src/Api/packages.lock.json": null,
+      },
+      tag: "1.3.0",
+    },
   ]);
   writeRepoFile(repo, "compat.json", json({ layers: { dependencies: {} } }));
 });
@@ -89,5 +101,9 @@ describe("dependencies layer with a lockfile in one project only", () => {
       "axios dependency-upgraded needs-action: 0.27.2, ^0.27.0 → 0.27.2, ^0.27.0, ^1.6.0: major upgrade; resolved from lockfile",
       "Npgsql dependency-upgraded needs-action: 8.0.3 → 8.0.3, 9.0.2: major upgrade; resolved from lockfile",
     ]);
+  });
+
+  it("reports no upgrade when only a project and its lockfile are deleted", async () => {
+    expect(await check("1.1.0", "1.3.0")).toEqual([]);
   });
 });

@@ -81,6 +81,75 @@ describe("readSourceChanges", () => {
     expect([...changes.value.baseTables]).toEqual(["public.pets"]);
   });
 
+  it("reads the base's migrations in run order", async () => {
+    const files = {
+      "db/V9__a.sql": "CREATE TABLE a (id int);",
+      "db/V10__a.sql": "DROP TABLE a;\nCREATE TABLE b (id int);",
+    };
+    const other = createRepo([{ files, tag: "v1" }]);
+    try {
+      const options = { repoDir: other.dir, ref: "v1", tempRoot };
+      const sides = await Promise.all([
+        openRefTree({ ...options, side: "base" }),
+        openRefTree({ ...options, side: "revision" }),
+      ]);
+      if (!sides[0].ok || !sides[1].ok) throw new Error("cannot open refs");
+      const changes = await readSourceChanges({
+        source: source({ kind: "folder", path: "db" }),
+        base: sides[0].value,
+        revision: sides[1].value,
+      });
+      if (!changes.ok) throw new Error(changes.error);
+      expect([...changes.value.baseTables]).toEqual(["public.b"]);
+    } finally {
+      other.cleanup();
+    }
+  });
+
+  it("does not read the down section of a dbmate or goose migration", async () => {
+    const up = "ALTER TABLE users ADD COLUMN nick text;";
+    const down = "ALTER TABLE users DROP COLUMN nick;";
+    const other = createRepo([
+      {
+        files: {
+          "db/1.sql": "-- migrate:up\nCREATE TABLE users (id int);\n-- migrate:down\nDROP TABLE users;\n",
+        },
+        tag: "v1",
+      },
+      {
+        files: {
+          "db/2.sql": `-- migrate:up transaction:false\r\n${up}\r\n\r\n-- migrate:down transaction:false\r\n${down}\r\n`,
+          "db/3.sql": `-- +goose Down\n${down}\n-- +goose Up\n${up}\n`,
+        },
+        tag: "v2",
+      },
+    ]);
+    try {
+      const sides = await Promise.all([
+        openRefTree({ repoDir: other.dir, ref: "v1", side: "base", tempRoot }),
+        openRefTree({ repoDir: other.dir, ref: "v2", side: "revision", tempRoot }),
+      ]);
+      if (!sides[0].ok || !sides[1].ok) throw new Error("cannot open refs");
+      const changes = await readSourceChanges({
+        source: source({ kind: "folder", path: "db" }),
+        base: sides[0].value,
+        revision: sides[1].value,
+      });
+      if (!changes.ok) throw new Error(changes.error);
+      const read = changes.value.newMigrations.map(({ id, statements }) => [
+        id,
+        statements.map(({ sql, line }) => `${line}: ${sql}`),
+      ]);
+      expect(read).toEqual([
+        ["2.sql", [`2: ${up.slice(0, -1)}`]],
+        ["3.sql", [`4: ${up.slice(0, -1)}`]],
+      ]);
+      expect([...changes.value.baseTables]).toEqual(["public.users"]);
+    } finally {
+      other.cleanup();
+    }
+  });
+
   it("fails when no file matches at the revision", async () => {
     const changes = await readSourceChanges({
       source: source({ kind: "folder", path: "migrations" }),
@@ -143,6 +212,31 @@ describe("readSourceChanges", () => {
 });
 
 describe("compareRunOrder", () => {
+  it("orders Flyway and Evolve names by version, minor versions after their major one", () => {
+    const files = [
+      "R__views.sql",
+      "V10__f.sql",
+      "V2.10__e.sql",
+      "V2.1__c.sql",
+      "V2_9__d.sql",
+      "V2__b.sql",
+      "later/V1.5__a.sql",
+      "V20260101120000__g.sql",
+    ];
+    const expected = [
+      "later/V1.5__a.sql",
+      "V2__b.sql",
+      "V2.1__c.sql",
+      "V2_9__d.sql",
+      "V2.10__e.sql",
+      "V10__f.sql",
+      "V20260101120000__g.sql",
+      "R__views.sql",
+    ];
+    expect([...files].sort(compareRunOrder)).toEqual(expected);
+    expect([...files].reverse().sort(compareRunOrder)).toEqual(expected);
+  });
+
   it("compares numbers in file names as numbers", () => {
     const files = [
       "V10__b.sql",

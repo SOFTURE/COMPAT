@@ -83,6 +83,7 @@ async function checkSource(
   }
   const classified = classifySeedSource({
     sourceName: source.name,
+    dialect: source.dialect,
     files,
     baseTree: base,
     revisionTree: revision,

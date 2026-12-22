@@ -34,6 +34,7 @@ export const dependenciesLayer = defineLayer({
     const base: PackageIndex = new Map();
     const revision: PackageIndex = new Map();
     const notes: string[] = [];
+    const revisionFiles = new Set<string>();
     let fileCount = 0;
     const watchMatchers = (context.config.watch ?? []).map((entry) => createNameMatcher(entry.name));
     const isWatched = (name: string) => watchMatchers.some((matches) => matches(name));
@@ -44,6 +45,7 @@ export const dependenciesLayer = defineLayer({
       if (!atRevision.ok) return failed(`${source.kind} source: ${atRevision.error}`, notes);
       addDeclarations(base, atBase.value.declarations);
       addDeclarations(revision, atRevision.value.declarations);
+      for (const path of [...atRevision.value.files, ...atRevision.value.lockfiles]) revisionFiles.add(path);
       fileCount += atBase.value.files.length + atRevision.value.files.length;
       notes.push(
         `${source.kind}: ${atBase.value.declarations.length} declaration(s) in ${atBase.value.files.length} file(s) at the base, ` +
@@ -71,6 +73,7 @@ export const dependenciesLayer = defineLayer({
       revisionTree: context.revision,
       watch: context.config.watch ?? [],
       ignore: context.config.ignore ?? [],
+      revisionFiles,
     });
     if (classified.ignoredCount > 0) {
       notes.push(`${classified.ignoredCount} changed or declared package(s) skipped by "ignore"`);

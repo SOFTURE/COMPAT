@@ -1,6 +1,6 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { escapeRegExp } from "../text.js";
-import { isCommentStart, isPlainString } from "./read-typescript-client.js";
+import { isCommentStart, isPlainString, scanTokens } from "./read-typescript-client.js";
 
 /** An enum that reaches clients as a plain string, and the property names (lower case) that carry it. */
 export type BranchTarget = {
@@ -13,6 +13,7 @@ export type BranchTarget = {
   values?: string[];
 };
 
+const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 const EQUALITY_START = new Set(["=", "!"]);
 const CHAIN_LINK = new Set([".", "?."]);
 const RAW_BRANCH = /\bswitch\b|\bcase\b|[=!]==?|\bRecord\s*</;
@@ -25,6 +26,9 @@ const BINDS_BEFORE = new Set(["+", "-", "*", "/", "%", "<", ">", "!", "~", "in",
 const BEFORE_ARRAY = new Set([
   ..."return typeof case do else in of new delete void throw yield await const let var default".split(" "),
 ]);
+
+/** A member as a naming policy may write it on the wire: `TermsChange`, `terms_change` and `TERMS-CHANGE` are one. */
+const toComparable = (value: string) => value.replace(/[_-]/g, "").toLowerCase();
 
 /** Matches any of the words as a whole identifier, `$` included. */
 function createWordPattern(words: string[], flags: string): RegExp {
@@ -46,36 +50,83 @@ function findClose(tokens: Token[], open: number, opening: string, closing: stri
   return tokens.length - 1;
 }
 
-/** The index of the token opening the bracket closed at `close`, or -1 when unbalanced. */
-function findOpen(tokens: Token[], close: number, opening: string, closing: string): number {
-  let depth = 0;
-  for (let index = close; index >= 0; index--) {
-    if (isText(tokens[index], closing)) depth++;
-    else if (isText(tokens[index], opening) && --depth === 0) return index;
+/** Words that join two operands or modify one; any other two operands next to each other are two expressions. */
+const OPERAND_WORDS = new Set("typeof await new void as satisfies keyof readonly in instanceof".split(" "));
+/** Punctuation inside one operand of an equality; everything else ends it. */
+const OPERAND_PUNCTUATION = new Set([".", "?.", "!", "+", "-", "*", "/", "%"]);
+
+const OPENING = new Set(["(", "[", "{"]);
+const CLOSING = new Set([")", "]", "}"]);
+
+const isPunctuationOf = (token: Token | undefined, set: Set<string>) =>
+  token?.kind === "punctuation" && set.has(token.text);
+
+/** Whether the token ends a value, so that another value after it starts a new expression. */
+const isValueEnd = (token: Token | undefined) =>
+  token !== undefined &&
+  (token.kind === "punctuation" ? CLOSING.has(token.text) : !OPERAND_WORDS.has(token.text));
+
+/** Tokens `[start, end)`. */
+type Range = { start: number; end: number };
+
+/** The operand of an equality that ends before `end`: brackets as a whole, up to a weaker operator or a statement. */
+function readOperandBefore(tokens: Token[], match: Int32Array, end: number): Range {
+  let start = end;
+  while (start > 0) {
+    const token = tokens[start - 1] as Token;
+    const next = tokens[start];
+    const isNextValue = start < end && next?.kind !== "punctuation" && !OPERAND_WORDS.has(next?.text ?? "");
+    if (token.kind === "punctuation") {
+      if (CLOSING.has(token.text)) {
+        const open = match[start - 1] ?? -1;
+        // `if (a) b === c` and `} b === c`: the bracket closed something before the operand.
+        if (open < 0 || isNextValue || (token.text === "}" && start < end)) break;
+        start = open;
+        continue;
+      }
+      if (!OPERAND_PUNCTUATION.has(token.text)) break;
+    } else if (!OPERAND_WORDS.has(token.text) && isNextValue) break;
+    start--;
   }
-  return -1;
+  return { start, end };
 }
 
-/** `!`, `as` and `satisfies` after a value: TypeScript casts that leave the value as it is. */
-function isCast(token: Token | undefined): boolean {
-  return isText(token, "!") || (token?.kind === "identifier" && ["as", "satisfies"].includes(token.text));
+/** The operand of an equality that starts at `start`, as `readOperandBefore`. */
+function readOperandAfter(tokens: Token[], match: Int32Array, start: number): Range {
+  let end = start;
+  while (end < tokens.length) {
+    const token = tokens[end] as Token;
+    const isAfterValue = end > start && isValueEnd(tokens[end - 1]);
+    if (token.kind === "punctuation") {
+      if (OPENING.has(token.text)) {
+        const close = match[end] ?? -1;
+        if (close < 0 || (token.text === "{" && isAfterValue)) break;
+        end = close + 1;
+        continue;
+      }
+      if (!OPERAND_PUNCTUATION.has(token.text)) break;
+    } else if (!OPERAND_WORDS.has(token.text) && isAfterValue) break;
+    end++;
+  }
+  return { start, end };
 }
 
 /**
  * Lines of a TypeScript client source that branch on an exposed enum: a `switch` over the property
- * or the enum, an equality with an operand chain ending in the property or naming the enum,
- * `case Enum.X`, `Record<Enum, ...>`, `[key in Enum]` or an index access `[x.property]`. A cast
- * (`x.property as Kind`, `x.property!`), parentheses, a call around the chain (`String(x.property)`) and a
- * call without arguments on it (`x.property.toLowerCase()`) leave the operand what it is. With the enum's
+ * or the enum, an equality with an operand that reads the property or names the enum,
+ * `case Enum.X`, `Record<Enum, ...>`, `[key in Enum]` or an index access `[x.property]`. Whatever stands around the
+ * property in the operand or the index (a cast, parentheses, a call, a fallback) leaves it a branch, unless a member
+ * is read from it at the end (`x.property.length`, `load(x.property).id`). With the enum's
  * `values` known, an equality whose other operand is a string or number literal naming no member, and a `switch` over
  * the property whose `case` labels are all such literals, are no branches; identifiers, template literals
  * with holes and anything else the scanner cannot read still count.
  *
  * A raw-text safety net adds every line (comments excluded) that holds a branch-looking construct
  * and the property or enum word where the tokenizer saw no such identifier, so a scanner miss
- * reads as a branch, never as "does not branch".
+ * reads as a branch, never as "does not branch". In a file that is no script (`.vue`, `.html`), the value of an
+ * attribute is code too.
  */
-export function findEnumBranches(text: string, target: BranchTarget): number[] {
+export function findEnumBranches(text: string, target: BranchTarget, path = "source.ts"): number[] {
   const comments: [number, number][] = [];
   const tokens = tokenize(text, "typescript", (start, end) => {
     if (isCommentStart(text, start)) comments.push([start, end]);
@@ -85,7 +136,7 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
     token?.kind === "identifier" && properties.has(token.text.toLowerCase());
   const isEnum = (token: Token | undefined) => token?.kind === "identifier" && token.text === target.enumName;
   const isWatched = (token: Token | undefined) => isProperty(token) || isEnum(token);
-  const values = target.values && new Set(target.values.map((value) => value.toLowerCase()));
+  const values = target.values && new Set(target.values.map(toComparable));
   const binds = (token: Token | undefined, binding: Set<string>) =>
     token !== undefined && token.kind !== "string" && binding.has(token.text);
   /** A string literal, holes excluded, or a number that names no member of the enum. */
@@ -93,7 +144,7 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
     values !== undefined &&
     (token?.kind === "string" || token?.kind === "number") &&
     token.isInterpolated !== true &&
-    !values.has(token.text.toLowerCase());
+    !values.has(toComparable(token.text));
   /** The right operand of an equality starting at `start` is a foreign string literal and nothing more. */
   const isForeignAfter = (start: number) =>
     isForeign(tokens[start]) && !binds(tokens[start + 1], BINDS_AFTER);
@@ -112,62 +163,60 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
     );
   };
   const lines = new Set<number>();
+  const { match } = scanTokens(tokens);
 
-  /** Tokens of the `a?.b.c` chain that ends at `end` (inclusive), walking backwards. */
-  const chainBefore = (end: number): Token[] => {
-    const chain: Token[] = [];
-    let index = end;
-    while (tokens[index]?.kind === "identifier") {
-      chain.push(tokens[index] as Token);
-      if (!CHAIN_LINK.has(tokens[index - 1]?.text ?? "") || tokens[index - 1]?.kind !== "punctuation") break;
-      index -= 2;
+  /** `order["status"]`: the property read by its name. */
+  const isElementAccess = (index: number) =>
+    tokens[index]?.kind === "string" &&
+    properties.has((tokens[index] as Token).text.toLowerCase()) &&
+    isText(tokens[index - 1], "[") &&
+    isText(tokens[index + 1], "]") &&
+    isIndexed(tokens[index - 2]);
+
+  /**
+   * Whether the value of the range may still be the property read at `index`. It is something else when a member is
+   * read from it, or from a bracket around it, on the way out (`x.type.length`, `load(x.type).id`). A method call
+   * (`x.type.toLowerCase()`) and a call, a cast or a fallback around it may all give the property back.
+   */
+  const reachesResult = (index: number, range: Range): boolean => {
+    let cursor = index + 1;
+    for (;;) {
+      while (isText(tokens[cursor], "!")) cursor++;
+      if (isPunctuationOf(tokens[cursor], CHAIN_LINK) && tokens[cursor + 1]?.kind === "identifier") {
+        if (!isText(tokens[cursor + 2], "(")) return false;
+        cursor = (match[cursor + 2] ?? -1) + 1;
+        if (cursor === 0) return true;
+        continue;
+      }
+      // To the bracket around the property, inside the range.
+      while (cursor < range.end && !isPunctuationOf(tokens[cursor], CLOSING)) {
+        const close = isPunctuationOf(tokens[cursor], OPENING) ? (match[cursor] ?? -1) : -1;
+        cursor = close > cursor ? close + 1 : cursor + 1;
+      }
+      if (cursor >= range.end) return true;
+      cursor++;
     }
-    return chain.reverse();
   };
-  /** Tokens of the chain that starts at `start`, walking forwards. */
-  const chainAfter = (start: number): Token[] => {
-    const chain: Token[] = [];
-    let index = start;
-    while (tokens[index]?.kind === "identifier") {
-      chain.push(tokens[index] as Token);
-      if (!CHAIN_LINK.has(tokens[index + 1]?.text ?? "") || tokens[index + 1]?.kind !== "punctuation") break;
-      index += 2;
+
+  /** Whether the range reads the property, or for `withEnum` names the enum, and its value may still be that. */
+  const mayBeProperty = (range: Range, withEnum: boolean): boolean => {
+    for (let index = range.start; index < range.end; index++) {
+      const token = tokens[index] as Token;
+      if (withEnum && isEnum(token)) {
+        let member = index;
+        while (isPunctuationOf(tokens[member + 1], CHAIN_LINK)) member += 2;
+        if (reachesResult(member, range)) return true;
+      }
+      const isElement = index - 1 > range.start && isElementAccess(index);
+      if (!isElement && !isProperty(token)) continue;
+      // `{ type: "a" }` names a key and `type(...)` calls a function; neither reads the property.
+      const next = tokens[index + 1];
+      if (!isElement && (isText(next, "(") || (isText(next, ":") && isKey(index)))) continue;
+      if (reachesResult(index, range)) return true;
     }
-    return chain;
+    return false;
   };
-  const isBranchOperand = (chain: Token[]) => isProperty(chain.at(-1)) || chain.some(isEnum);
-  /** The chain a bracket pair wraps, alone or followed by a cast: `(x.type)`, `[x.type as Kind]`, `f(x.type!)`. */
-  const chainInside = (open: number, close: number): Token[] => {
-    const chain = chainAfter(open + 1);
-    const next = open + chain.length * 2;
-    return chain.length > 0 && (next === close || isCast(tokens[next])) ? chain : [];
-  };
-  /** The chain of the operand that ends at `end` (inclusive), through parentheses, a call and a cast. */
-  const operandBefore = (end: number): Token[] => {
-    const token = tokens[end];
-    if (isText(token, ")")) {
-      const open = findOpen(tokens, end, "(", ")");
-      if (open < 0) return [];
-      // `x.type.toLowerCase()`: the call is made on the chain before the method name.
-      const isMethodCall =
-        tokens[open - 1]?.kind === "identifier" && CHAIN_LINK.has(tokens[open - 2]?.text ?? "");
-      if (open + 1 === end) return isMethodCall ? chainBefore(open - 3) : [];
-      return chainInside(open, end);
-    }
-    const isCastType =
-      token?.kind === "identifier" && isCast(tokens[end - 1]) && !isText(tokens[end - 1], "!");
-    return chainBefore(isCastType ? end - 2 : end);
-  };
-  /** The chain of the operand that starts at `start`, through parentheses and a call. */
-  const operandAfter = (start: number): Token[] => {
-    if (isText(tokens[start], "(")) return chainInside(start, findClose(tokens, start, "(", ")"));
-    const chain = chainAfter(start);
-    const next = start + chain.length * 2 - 1;
-    if (chain.length === 0 || !isText(tokens[next], "(")) return chain;
-    const close = findClose(tokens, next, "(", ")");
-    // `x.type.toLowerCase()` is a call on the chain before the method name, `String(x.type)` one around it.
-    return close === next + 1 ? chain.slice(0, -1) : chainInside(next, close);
-  };
+  const isKey = (index: number) => isText(tokens[index - 1], "{") || isText(tokens[index - 1], ",");
 
   /** Whether a `[` after the token reads an element of it; elsewhere it opens an array (`useEffect(f, [x.type])`). */
   const isIndexed = (token: Token | undefined) =>
@@ -201,8 +250,9 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
       );
       if (isKeyedByEnum) lines.add(token.line);
     } else if (isText(token, "[") && isIndexed(tokens[index - 1])) {
-      const inside = chainInside(index, findClose(tokens, index, "[", "]"));
-      if (isProperty(inside.at(-1))) lines.add(token.line);
+      const close = match[index] ?? -1;
+      const inside = { start: index + 1, end: close < 0 ? tokens.length : close };
+      if (mayBeProperty(inside, false)) lines.add(token.line);
     } else if (
       token.kind === "punctuation" &&
       EQUALITY_START.has(token.text) &&
@@ -210,8 +260,10 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
       !(token.text === "=" && ["=", "!", "<", ">"].includes(tokens[index - 1]?.text ?? ""))
     ) {
       const end = isText(tokens[index + 2], "=") ? index + 2 : index + 1;
-      const isLeftBranch = isBranchOperand(operandBefore(index - 1)) && !isForeignAfter(end + 1);
-      const isRightBranch = isBranchOperand(operandAfter(end + 1)) && !isForeignBefore(index - 1);
+      const left = readOperandBefore(tokens, match, index);
+      const right = readOperandAfter(tokens, match, end + 1);
+      const isLeftBranch = mayBeProperty(left, true) && !isForeignAfter(end + 1);
+      const isRightBranch = mayBeProperty(right, true) && !isForeignBefore(index - 1);
       if (isLeftBranch || isRightBranch) {
         lines.add(token.line);
       }
@@ -219,8 +271,22 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
     }
   }
 
+  if (!SCRIPT_FILE.test(path)) for (const line of findTemplateBranches(tokens, target)) lines.add(line);
   for (const line of findUnparsedLines(text, { tokens, comments, target })) lines.add(line);
   return [...lines].sort((a, b) => a - b);
+}
+
+/**
+ * Lines of a template with an attribute that branches: `v-if="order.status === 'Shipped'"`,
+ * `:class="colors[order.status]"`, `[ngSwitch]="order.status"`. A value with brackets the raw-text net reads.
+ */
+function findTemplateBranches(tokens: Token[], target: BranchTarget): number[] {
+  const word = createWordPattern([...target.properties, target.enumName], "i");
+  return tokens.flatMap((token, index) => {
+    if (token.kind !== "string" || !word.test(token.text)) return [];
+    const isSwitch = tokens.slice(Math.max(0, index - 3), index).some(({ text }) => text === "ngSwitch");
+    return isSwitch || findEnumBranches(token.text, target).length > 0 ? [token.line] : [];
+  });
 }
 
 type RawScan = { tokens: Token[]; comments: [number, number][]; target: BranchTarget };

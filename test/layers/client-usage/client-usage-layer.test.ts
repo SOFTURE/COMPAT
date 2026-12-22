@@ -17,6 +17,9 @@ const MEDICATION_CLIENT = [
   "",
 ].join("\n");
 
+const SYNC = (specifier: string) =>
+  `import { User } from "${specifier}";\nexport const sync = (user: User) =>\n  addMedication({ daysOfWeek: user.days }, user.petId);\n`;
+
 let repo: TestRepo;
 
 beforeAll(() => {
@@ -60,6 +63,23 @@ beforeAll(() => {
           "export const save = (petId: string, days: DayOfWeek[]) =>\n  addMedication({ daysOfWeek: days }, petId);\n",
       },
       tag: "app-7",
+    },
+    {
+      files: {
+        "app/client.ts": `${MEDICATION_CLIENT}export interface User { days: DayOfWeek[] }\n`,
+        "app/screens/medications.ts": SYNC("firebase/auth"),
+        "package.json":
+          '{ "name": "@acme/app", "dependencies": { "firebase": "^11.0.0", "@acme/api": "*" } }',
+        "packages/api/package.json": '{ "name": "@acme/api" }',
+      },
+      tag: "app-8",
+    },
+    {
+      files: {
+        "app/screens/medications.ts": SYNC("@acme/api"),
+        "packages/api/client.ts": `${MEDICATION_CLIENT}export interface User { days: DayOfWeek[] }\n`,
+      },
+      tag: "app-9",
     },
   ]);
 });
@@ -430,6 +450,20 @@ describe("client-usage layer with call sites (issue #75)", () => {
       path: "app/screens/medications.ts",
       line: 2,
     });
+  });
+
+  it("tells a type of an installed package from one of a package of the repository", async () => {
+    const refine = async (ref: string, path: string) => {
+      const generatedClient = { kind: "typescript", path };
+      const client = { refs: [ref], sources: ["app/screens/**/*.ts"], generatedClient };
+      return (await run(client, [notNullable])).revisions?.[0]?.finding;
+    };
+    const installed = await refine("app-8", "app/client.ts");
+    expect(installed?.class).toBe("breaking");
+    expect(installed?.message).toContain("cannot prove user.days non-null at app/screens/medications.ts:3");
+    expect((await refine("app-9", "packages/api/client.ts"))?.class).toBe("safe");
+    // The package holds a `User` nobody read, not the one of the client.
+    expect((await refine("app-9", "app/client.ts"))?.class).toBe("breaking");
   });
 
   it("leaves out the generated client a sources glob matches and says so (issue #82)", async () => {

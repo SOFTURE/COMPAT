@@ -238,6 +238,19 @@ describe("readSeedStatements: guards and blocks", () => {
     expect(upsert.action).toBe("ON CONFLICT (ID) DO UPDATE SET A = EXCLUDED.A");
   });
 
+  it("starts a DO body at its BEGIN, not at the word in a comment", () => {
+    const sql =
+      "DO $$\nDECLARE n int; -- where to begin, don't change\nBEGIN\n  INSERT INTO t (id) VALUES (1) ON CONFLICT DO NOTHING;\nEND $$;";
+    expect(readRows(sql).line).toBe(4);
+  });
+
+  it("does not read UPDATE STATISTICS as a write", () => {
+    expect(readSeedStatements("UPDATE STATISTICS dbo.Users;", "sqlserver")).toEqual([]);
+    expect(readSeedStatements("UPDATE statistics SET a = 1;", "postgres")).toMatchObject([
+      { kind: "update" },
+    ]);
+  });
+
   it("reads past a nested block with its own EXCEPTION in a DO body", () => {
     const statements = readSeedStatements(
       [
@@ -297,6 +310,34 @@ describe("readSeedStatements: guards and blocks", () => {
     );
     expect(rows.rows).toHaveLength(50_000);
     expect(rows.rows[49_999]).toEqual({ key: "49999", values: "49999, 'name 49999', NOW()", line: 50_001 });
+  });
+
+  it("reads a MERGE with 200,000 rows", () => {
+    const tuples = Array.from({ length: 200_000 }, (_, index) => `(${index}, N'name ${index}')`);
+    const sql = `MERGE INTO t AS g USING (VALUES ${tuples.join(",\n")}) AS s (Id, Name) ON g.Id = s.Id WHEN NOT MATCHED THEN INSERT (Id, Name) VALUES (s.Id, s.Name);`;
+    const [rows] = readSeedStatements(sql, "sqlserver");
+    expect(rows?.kind === "rows" && rows.rows).toHaveLength(200_000);
+    // A source that is not a plain VALUES list is compared as text.
+    const [query] = readSeedStatements(
+      sql.replace("(VALUES", "(SELECT * FROM (VALUES").replace(") AS s", ") AS v (Id, Name)) AS s"),
+      "sqlserver",
+    );
+    expect(query?.kind).toBe("merge-query");
+  });
+
+  it("names the table behind the alias of a T-SQL UPDATE or DELETE", () => {
+    const sql = "UPDATE o SET a = 1 FROM dbo.Orders o;\nDELETE o FROM dbo.Orders AS o WHERE a = 1;";
+    const statements = readSeedStatements(sql, "sqlserver");
+    expect(statements).toMatchObject([
+      { kind: "update", table: { display: "dbo.Orders" } },
+      { kind: "delete", table: { display: "dbo.Orders" } },
+    ]);
+  });
+
+  it("reports a DO block whose body is a string as an unknown write", () => {
+    expect(readSeedStatements("DO 'BEGIN DELETE FROM t; END';", "postgres")).toMatchObject([
+      { kind: "unknown-write", line: 1 },
+    ]);
   });
 
   it("reads 20,000 T-SQL inserts without semicolons", () => {
@@ -506,6 +547,7 @@ describe("readSeedStatements: dynamic SQL and bulk loads", () => {
         "  EXECUTE 'DELETE FROM t WHERE id = ' || 1;",
         "  EXECUTE E'DELETE FROM t';",
         "  EXECUTE format('CREATE INDEX IF NOT EXISTS ix ON %I (a)', 't');",
+        "  EXECUTE format($f$CREATE INDEX IF NOT EXISTS ix ON %I (a)$f$, 't');",
         "END $$;",
       ].join("\n"),
       "postgres",
@@ -559,5 +601,12 @@ describe("normalizeSql", () => {
     expect(normalizeSql("values ($$Pay  within 14 days$$, $t$a $$ b$t$, a$b)", "postgres")).toBe(
       "VALUES ($$Pay  within 14 days$$,$t$a $$ b$t$,A$B)",
     );
+  });
+
+  it("reads DbUp's $schema$ qualifier as a name, not as a dollar quote", () => {
+    expect(normalizeSql("select  a from $schema$.t", "postgres")).toBe("SELECT A FROM $SCHEMA$.T");
+    const sql =
+      "DO $x$ BEGIN IF NOT EXISTS (SELECT 1 FROM $schema$.t) THEN INSERT INTO $schema$.t (a) VALUES (1); END IF; END $x$;";
+    expect(readRows(sql)).toMatchObject({ mode: "ignore", rows: [{ values: "1" }] });
   });
 });

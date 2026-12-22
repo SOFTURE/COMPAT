@@ -99,6 +99,8 @@ export async function runStackCycle(options: StackRunOptions): Promise<StackRunO
     const verified = started.ok ? await verifyStack(options, context) : started;
     if (verified.ok) notes.push(verified.value);
     tests = verified.ok ? await runTests(options, context) : verified;
+    const goneApp = tests.ok ? await describeGoneApp(options, context) : null;
+    if (goneApp !== null) tests = err(goneApp);
     if (!tests.ok || tests.value.failed.length > 0) collected = await collect(options, context);
   } finally {
     stopError = await stopOnce();
@@ -120,7 +122,15 @@ type CommandContext = {
   app: { process?: BackgroundProcess };
 };
 
-type ShellCommand = { name: string; run: string; side: Side; timeoutSeconds: number; logName: string };
+type ShellCommand = {
+  name: string;
+  run: string;
+  side: Side;
+  timeoutSeconds: number;
+  logName: string;
+  isCleanup?: boolean;
+  keepsBackground?: boolean;
+};
 
 /** A command's full output: stdout, then stderr, each under its own heading. */
 function formatLog(command: string, stdout: string, stderr: string): string {
@@ -170,6 +180,8 @@ async function runShell(
     cwd: root,
     env: { ...context.env, COMPAT_SIDE: tree.side, COMPAT_REF: tree.ref, COMPAT_COMMIT: tree.commit },
     timeoutMs: command.timeoutSeconds * 1000,
+    isCleanup: command.isCleanup,
+    keepsBackground: command.keepsBackground,
   });
   if (!result.ok) {
     if (result.error.kind === "spawn-failed")
@@ -218,6 +230,8 @@ async function startStack(
       side,
       timeoutSeconds: start.timeoutSeconds,
       logName: getLogName(options, "start", side),
+      // `stop` ends what the script left running; without one nothing else would.
+      keepsBackground: options.config.stop !== undefined,
     });
     return started.ok ? ok(undefined) : started;
   }
@@ -235,7 +249,10 @@ async function startStack(
     deadline: Date.now() + start.timeoutSeconds * 1000,
     getStopReason: () => describeExit(app, "the app"),
   });
-  if (outcome.status === "ready") return ok(undefined);
+  if (outcome.status === "ready") {
+    const gone = await describeGoneApp(options, context);
+    return gone === null ? ok(undefined) : err(gone);
+  }
   const reason =
     outcome.status === "stopped"
       ? `${outcome.reason} before ${start.ready} answered`
@@ -244,6 +261,27 @@ async function startStack(
   const logName = getLogName(options, "start", side);
   const log = await writeLog(options, logName, `$ ${context.withPort(start.run)}\n\n${app.getOutput()}`);
   return err(describeOutput(`${label}: ${reason} (last: ${outcome.lastObservation})`, app.getOutput(), log));
+}
+
+/**
+ * The failure of a background app that has exited, or `null` while it runs. What answered the tests was then
+ * another process (an old instance on the same port), or nothing did: either way the results say nothing.
+ */
+async function describeGoneApp(
+  options: StackRunOptions,
+  context: CommandContext,
+): Promise<StackFailure | null> {
+  const app = context.app.process;
+  const exit = app === undefined ? null : describeExit(app, "the app");
+  if (app === undefined || exit === null) return null;
+  const side = options.sides.start;
+  const { tree } = options.trees[side];
+  const log = await writeLog(options, getLogName(options, "start", side), app.getOutput());
+  return describeOutput(
+    `start command at ${tree.side} (${tree.ref}): ${exit} while the stack was in use, so the tests did not run against it`,
+    app.getOutput(),
+    log,
+  );
 }
 
 /** The wall time of `start` (a background app: until it was ready); near-identical short ones hint at a cache. */
@@ -384,7 +422,8 @@ async function runTests(
     } else {
       for (const name of [...failing.keys()]) {
         const rerun = byName.get(name);
-        if (rerun === undefined) continue; // Not run again: the first failure stands.
+        // Not run again, or skipped (an earlier step failed this time): the first failure stands.
+        if (rerun === undefined || rerun.outcome === "skipped") continue;
         if (rerun.outcome === "failed") failing.set(name, rerun);
         else {
           failing.delete(name);
@@ -436,6 +475,7 @@ async function stopStack(
     side,
     timeoutSeconds: stop.timeoutSeconds,
     logName: getLogName(options, "stop", side),
+    isCleanup: true,
   });
   return stopped.ok ? undefined : stopped.error;
 }

@@ -185,6 +185,52 @@ describe("renderMarkdown", () => {
     );
   });
 
+  it("keeps an evidence path on one line", () => {
+    const finding = createFinding("safe", {
+      evidence: [{ side: "revision", ref: "v2", commit: "b".repeat(40), path: "a\n\n<!-- .sql", line: 1 }],
+    });
+    const markdown = renderMarkdown(
+      buildReport([{ layer: "x", status: "ran", findings: [finding], notes: [] }]),
+    );
+    expect(markdown).toContain("`a <!-- .sql:1` @ v2");
+  });
+
+  it("ends a line at a lone carriage return, as Markdown does", () => {
+    expect(escapeMarkdown("a\rb\r\nc\nd")).toBe("a b c d");
+    const markdown = renderMarkdown(
+      buildReport([
+        {
+          layer: "behaviour",
+          status: "failed",
+          error: "start failed",
+          findings: [],
+          notes: [],
+          outputs: [{ command: "start", tail: "10%\r20%\r\nfailed" }],
+        },
+      ]),
+    );
+    expect(markdown).toContain("  ```text\n  10%\n  20%\n  failed\n  ```");
+  });
+
+  it("starts no workflow command with a line a command printed", () => {
+    const failed = (tail: string) =>
+      renderMarkdown(
+        buildReport([
+          {
+            layer: "behaviour",
+            status: "failed",
+            error: "e",
+            findings: [],
+            notes: [],
+            outputs: [{ command: "c", tail }],
+          },
+        ]),
+      );
+    expect(failed("::error::x\n \t::set-env name=A::b\na::b\n: c")).toContain(
+      "  :\u200b:error::x\n   \t:\u200b:set-env name=A::b\n  a::b\n  : c\n",
+    );
+  });
+
   it("warns under the header when base and revision are the same commit", () => {
     const report = buildReport([{ layer: "openapi", status: "ran", findings: [], notes: [] }]);
     report.revision = { ref: "HEAD", commit: "a".repeat(40), source: "config" };

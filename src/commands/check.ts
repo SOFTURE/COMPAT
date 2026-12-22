@@ -18,7 +18,7 @@ import type { LayerResult, Side } from "../model/finding.js";
 import { evaluateGate, type FailOn } from "../model/gate.js";
 import { runInterruptCleanups } from "../process/interrupt.js";
 import { createRedactor, redactDeep } from "../process/redact.js";
-import { killAllProcessGroups } from "../process/run-process.js";
+import { killAllProcessGroups, killWorkingProcessGroups } from "../process/run-process.js";
 import { renderJson } from "../report/json.js";
 import { describeSameCommit, renderMarkdown } from "../report/markdown.js";
 import type { RefInfo, RefSource } from "../report/report.js";
@@ -243,8 +243,16 @@ export async function runCheck(options: CheckOptions, io: CheckIo): Promise<numb
     return gate.exitCode;
   } finally {
     stopOnSignal();
-    await rm(tempRoot, { recursive: true, force: true });
+    // The gate is already decided: files a container left behind as another user must not change the exit code.
+    await rm(tempRoot, { recursive: true, force: true }).catch((error: unknown) =>
+      warnTempDirKept(tempRoot, error, io),
+    );
   }
+}
+
+function warnTempDirKept(tempRoot: string, error: unknown, io: CheckIo): void {
+  const reason = (error as NodeJS.ErrnoException).code ?? String(error);
+  io.stderr(`softure-compat: warning: cannot remove the temp directory ${tempRoot} (${reason})\n`);
 }
 
 /** `20261008-141503-3f9a`: sorts by start time, and two runs in one second still get their own directory. */
@@ -328,7 +336,11 @@ function installTerminationHandlers(tempRoot: string, io: CheckIo): () => void {
   const handlers = Object.entries(SIGNAL_EXIT_CODES).map(([signal, exitCode]) => {
     const exit = () => {
       killAllProcessGroups();
-      rmSync(tempRoot, { recursive: true, force: true });
+      try {
+        rmSync(tempRoot, { recursive: true, force: true });
+      } catch (error) {
+        warnTempDirKept(tempRoot, error, io);
+      }
       io.stderr(`softure-compat: interrupted by ${signal}\n`);
       process.exit(exitCode);
     };
@@ -338,7 +350,7 @@ function installTerminationHandlers(tempRoot: string, io: CheckIo): () => void {
         return;
       }
       isCleaningUp = true;
-      killAllProcessGroups();
+      killWorkingProcessGroups();
       // `exit` runs whatever the cleanups did; they are best effort and never reject.
       void runInterruptCleanups(INTERRUPT_CLEANUP_TIMEOUT_MS).then(exit);
     };

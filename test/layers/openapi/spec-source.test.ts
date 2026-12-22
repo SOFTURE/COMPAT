@@ -35,6 +35,11 @@ beforeAll(async () => {
       response.end('{"openapi":"3.0.3"}');
       return;
     }
+    if (request.url === "/cut.json") {
+      response.writeHead(200, { "content-length": "100" });
+      response.write('{"openapi":', () => response.destroy());
+      return;
+    }
     response.writeHead(404);
     response.end();
   });
@@ -85,12 +90,20 @@ describe("resolveSpec", () => {
   it("runs a command source in the tree with the side, ref and commit in its environment", async () => {
     const result = await resolveWith({
       kind: "command",
-      run: 'mkdir -p out && printf "%s %s %s" "$COMPAT_SIDE" "$COMPAT_REF" "$COMPAT_COMMIT" > out/spec.json',
+      run: 'mkdir -p out && printf "openapi: 3.0.3 # %s %s %s" "$COMPAT_SIDE" "$COMPAT_REF" "$COMPAT_COMMIT" > out/spec.json',
       output: "out/spec.json",
     });
     if (!result.ok || result.value.status !== "found") throw new Error(JSON.stringify(result));
-    expect(await readFile(result.value.file, "utf8")).toBe(`revision v2 ${tree.commit}`);
+    expect(await readFile(result.value.file, "utf8")).toBe(`openapi: 3.0.3 # revision v2 ${tree.commit}`);
     expect(result.value.displayPath).toBe("out/spec.json");
+  });
+
+  it("returns what a failed command printed on stdout too", async () => {
+    const run = "echo 'Api.cs(3): error CS1002'; echo 'Build FAILED' >&2; exit 1";
+    expect(await resolveWith({ kind: "command", run, output: "out.json" })).toEqual({
+      ok: false,
+      error: "export command at revision (v2) exited 1: Api.cs(3): error CS1002\nBuild FAILED",
+    });
   });
 
   it("returns the stderr tail when a command source fails", async () => {
@@ -124,6 +137,18 @@ describe("resolveSpec", () => {
       timeoutSeconds: 1,
     });
     expect(result).toEqual({ ok: false, error: "export command at revision (v2) timed out after 1 s" });
+  });
+
+  it("names the URL whose answer breaks off", async () => {
+    const url = `${serverUrl}/cut.json`;
+    const result = await resolveSpec({
+      source: { kind: "url", base: url, revision: url },
+      tree,
+      tempDir: tempRoot,
+      apiName: "cut",
+      env: process.env,
+    });
+    expect(result).toEqual({ ok: false, error: `cannot fetch ${url}: request failed` });
   });
 
   it("downloads a URL source for the tree's side", async () => {

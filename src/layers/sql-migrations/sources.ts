@@ -4,10 +4,12 @@ import { err, ok, type Result } from "../../result.js";
 import { splitStatements } from "../../sql/statements.js";
 import { getCreatedTables, type Migration } from "./classify.js";
 import type { MigrationSource } from "./config.js";
+import { blankDownSections } from "./down-sections.js";
 import { parseEfScript } from "./ef-script.js";
 
 export type ChangedMigration = {
-  kind: "modified" | "removed";
+  /** `rerun`: an edited repeatable migration, which the deploy runs again. */
+  kind: "modified" | "rerun" | "removed";
   migration: string;
   path: string;
   /** The side where the migration still exists, for evidence. */
@@ -15,7 +17,7 @@ export type ChangedMigration = {
 };
 
 type SourceChanges = {
-  /** Migrations of the revision that the base does not have, in the order they run. */
+  /** Migrations of the revision that the base does not have, and edited repeatable ones, in the order they run. */
   newMigrations: Migration[];
   /** Migrations the base already had that the revision edited or removed. */
   changed: ChangedMigration[];
@@ -23,12 +25,52 @@ type SourceChanges = {
   baseTables: Set<string>;
   /** Every migration the base has, statements outside EF guards included: what production already ran. */
   baseMigrations: Migration[];
+  /** Folder sources only: the folder that held the source's migrations at the base, when the revision moved them. */
+  movedFrom?: string;
 };
 
 type ReadSourceOptions = { source: MigrationSource; base: RefTree; revision: RefTree };
 
-/** Orders migration files the way tools run them: by name, with numbers compared as numbers (`V9__a` before `V10__b`). */
+/** A versioned migration of Flyway or Evolve: `V2__a.sql`, `V2.1__b.sql`, `V2_1__b.sql`. */
+const VERSIONED_FILE = /^V(\d+(?:[._]\d+)*)__/;
+/** Flyway and Evolve run a repeatable migration (`R__views.sql`) after every versioned one. */
+const REPEATABLE_FILE = /^R__/;
+
+type RunPosition = { rank: number; version: bigint[] };
+
+function getFileName(id: string): string {
+  return id.slice(id.lastIndexOf("/") + 1);
+}
+
+function isRepeatable(id: string): boolean {
+  return REPEATABLE_FILE.test(getFileName(id));
+}
+
+function getRunPosition(id: string): RunPosition {
+  const version = VERSIONED_FILE.exec(getFileName(id))?.[1];
+  if (version !== undefined) return { rank: 1, version: version.split(/[._]/).map(BigInt) };
+  return { rank: isRepeatable(id) ? 2 : 0, version: [] };
+}
+
+/** Compares versions part by part; a missing part counts as 0, so `2` comes before `2.1`. */
+function compareVersions(a: bigint[], b: bigint[]): number {
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const [left, right] = [a[index] ?? 0n, b[index] ?? 0n];
+    if (left !== right) return left < right ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Orders migration files the way tools run them: by the version of a Flyway or Evolve name, whatever folder it is in,
+ * otherwise by path with numbers compared as numbers (`9_a` before `10_b`).
+ */
 export function compareRunOrder(a: string, b: string): number {
+  const [left, right] = [getRunPosition(a), getRunPosition(b)];
+  return left.rank - right.rank || compareVersions(left.version, right.version) || comparePaths(a, b);
+}
+
+function comparePaths(a: string, b: string): number {
   const aParts = a.split(/(\d+)/);
   const bParts = b.split(/(\d+)/);
   for (let index = 0; index < Math.min(aParts.length, bParts.length); index += 1) {
@@ -62,53 +104,115 @@ async function readText(tree: RefTree, path: string): Promise<Result<string | nu
   return content;
 }
 
-async function readFolder(
-  source: FolderSource,
+/** The files under `prefix` that the source includes. */
+function listIncluded(source: FolderSource, prefix: string, tree: RefTree): Promise<Result<string[]>> {
+  return tree.listFiles(source.include.map((glob) => `${prefix}${glob}`));
+}
+
+/**
+ * The prefix of the folder that the revision moved to `prefix`, or `null`: a base folder whose files the revision
+ * no longer has there (else it is a copy), with a migration of the same id and content.
+ */
+async function findMovedPrefix(
+  prefix: string,
+  ids: string[],
   { base, revision }: ReadSourceOptions,
-): Promise<Result<SourceChanges>> {
+): Promise<Result<string | null>> {
+  const [atBase, atRevision] = await Promise.all([base.listFiles("**"), revision.listFiles("**")]);
+  if (!atBase.ok) return atBase;
+  if (!atRevision.ok) return atRevision;
+  const kept = new Set(atRevision.value);
+  const gone = atBase.value.filter((path) => !kept.has(path));
+  const idsByPrefix = new Map<string, string[]>();
+  for (const id of ids) {
+    for (const path of gone) {
+      if (path !== id && !path.endsWith(`/${id}`)) continue;
+      const candidate = path.slice(0, path.length - id.length);
+      idsByPrefix.set(candidate, [...(idsByPrefix.get(candidate) ?? []), id]);
+    }
+  }
+  const candidates = [...idsByPrefix].sort(([, a], [, b]) => b.length - a.length);
+  for (const [candidate, shared] of candidates) {
+    for (const id of shared) {
+      const [before, after] = await Promise.all([
+        readText(base, `${candidate}${id}`),
+        readText(revision, `${prefix}${id}`),
+      ]);
+      if (!before.ok) return before;
+      if (!after.ok) return after;
+      if (before.value === after.value) return ok(candidate);
+    }
+  }
+  return ok(null);
+}
+
+async function readFolder(source: FolderSource, options: ReadSourceOptions): Promise<Result<SourceChanges>> {
+  const { base, revision } = options;
   const prefix = source.path === "" ? "" : `${source.path}/`;
-  const globs = source.include.map((glob) => `${prefix}${glob}`);
-  const [baseFiles, revisionFiles] = await Promise.all([base.listFiles(globs), revision.listFiles(globs)]);
-  if (!baseFiles.ok) return baseFiles;
+  const [atPath, revisionFiles] = await Promise.all([
+    listIncluded(source, prefix, base),
+    listIncluded(source, prefix, revision),
+  ]);
+  if (!atPath.ok) return atPath;
   if (!revisionFiles.ok) return revisionFiles;
   if (revisionFiles.value.length === 0) {
+    const globs = source.include.map((glob) => `${prefix}${glob}`);
     return err(`no migration file matches ${globs.join(", ")} at revision ${revision.ref}`);
   }
-  const toId = (path: string) => path.slice(prefix.length);
-  const revisionSet = new Set(revisionFiles.value);
+  const revisionIds = revisionFiles.value.map((path) => path.slice(prefix.length)).sort(compareRunOrder);
+  const moved = atPath.value.length > 0 ? ok(null) : await findMovedPrefix(prefix, revisionIds, options);
+  if (!moved.ok) return moved;
+  const basePrefix = moved.value ?? prefix;
+  const baseFiles = moved.value === null ? atPath : await listIncluded(source, basePrefix, base);
+  if (!baseFiles.ok) return baseFiles;
+  const baseIds = baseFiles.value.map((path) => path.slice(basePrefix.length)).sort(compareRunOrder);
+
+  const toMigration = (id: string, path: string, text: string): Migration => ({
+    id,
+    path,
+    statements: splitStatements(blankDownSections(text), source.dialect),
+  });
+  const revisionIdSet = new Set(revisionIds);
   const baseMigrations: Migration[] = [];
   const changed: ChangedMigration[] = [];
-  for (const path of baseFiles.value) {
-    const baseText = await readText(base, path);
+  /** By id, the edited repeatable migrations as they are at the revision. */
+  const reruns = new Map<string, Migration>();
+  for (const id of baseIds) {
+    const basePath = `${basePrefix}${id}`;
+    const path = `${prefix}${id}`;
+    const baseText = await readText(base, basePath);
     if (!baseText.ok) return baseText;
     const text = baseText.value ?? "";
-    baseMigrations.push({ id: toId(path), path, statements: splitStatements(text, source.dialect) });
-    if (!revisionSet.has(path)) {
-      changed.push({ kind: "removed", migration: toId(path), path, side: "base" });
+    const previous = toMigration(id, basePath, text);
+    baseMigrations.push(previous);
+    if (!revisionIdSet.has(id)) {
+      changed.push({ kind: "removed", migration: id, path: basePath, side: "base" });
       continue;
     }
     const revisionText = await readText(revision, path);
     if (!revisionText.ok) return revisionText;
-    if (revisionText.value !== text)
-      changed.push({ kind: "modified", migration: toId(path), path, side: "revision" });
+    if (revisionText.value === text) continue;
+    const isRerun = isRepeatable(id);
+    changed.push({ kind: isRerun ? "rerun" : "modified", migration: id, path, side: "revision" });
+    if (isRerun) reruns.set(id, { ...toMigration(id, path, revisionText.value ?? ""), previous });
   }
-  const baseSet = new Set(baseFiles.value);
+  const baseIdSet = new Set(baseIds);
   const newMigrations: Migration[] = [];
-  const newFiles = revisionFiles.value.filter((file) => !baseSet.has(file)).sort(compareRunOrder);
-  for (const path of newFiles) {
+  for (const id of revisionIds) {
+    const rerun = reruns.get(id);
+    if (rerun !== undefined) newMigrations.push(rerun);
+    if (baseIdSet.has(id)) continue;
+    const path = `${prefix}${id}`;
     const text = await readText(revision, path);
     if (!text.ok) return text;
-    newMigrations.push({
-      id: toId(path),
-      path,
-      statements: splitStatements(text.value ?? "", source.dialect),
-    });
+    newMigrations.push(toMigration(id, path, text.value ?? ""));
   }
   return ok({
     newMigrations,
     changed,
     baseTables: getCreatedTables(baseMigrations, source.dialect),
     baseMigrations,
+    ...(moved.value === null ? {} : { movedFrom: basePrefix.replace(/\/$/, "") || "." }),
   });
 }
 

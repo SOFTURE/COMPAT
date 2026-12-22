@@ -24,6 +24,15 @@ describe("parseName", () => {
     });
   });
 
+  it("fills in the schema that a T-SQL db..table name leaves out", () => {
+    expect(parseName("[Db]..Breeds", "sqlserver")).toEqual({
+      parts: ["Db", "dbo", "Breeds"],
+      display: "Db.dbo.Breeds",
+      key: "dbo.breeds",
+    });
+    expect(new RegExp(`^${NAME_PATTERN}$`).test("[Db]..Breeds")).toBe(true);
+  });
+
   it("unescapes doubled closing characters", () => {
     expect(parseName("[a]]b]", "sqlserver").display).toBe("a]b");
     expect(parseName('"a""b"', "postgres").display).toBe('a"b');
@@ -31,6 +40,14 @@ describe("parseName", () => {
 });
 
 describe("NAME_PATTERN", () => {
+  it.each(["${schema}.users", "${flyway:schema}.${prefix}users", "$schema$.users", "$(Schema).users"])(
+    "matches the migration tool placeholders of %s",
+    (name) => {
+      expect(new RegExp(`^${NAME_PATTERN}$`).test(name)).toBe(true);
+      expect(parseName(name, "sqlserver").display).toBe(name);
+    },
+  );
+
   it("matches qualified quoted names with spaces around dots", () => {
     expect(new RegExp(`^${NAME_PATTERN}$`).test('"system" . "FeatureFlags"')).toBe(true);
     expect(new RegExp(`^${NAME_PATTERN}$`).test("[dbo].[My Table]")).toBe(true);

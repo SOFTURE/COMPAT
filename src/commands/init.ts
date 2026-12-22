@@ -6,6 +6,7 @@ import { openRefTree, type RefTree, resolveRepoRoot } from "../git/ref-tree.js";
 import { DEFAULT_COMPOSE_FILES, DEFAULT_DOTENV_FILES } from "../layers/config/config.js";
 import { DEFAULT_NPM_FILES, DEFAULT_NUGET_FILES } from "../layers/dependencies/config.js";
 import { BROKER_GENERIC, BROKER_NEW, readTypeArguments } from "../layers/message-contracts/broker-usage.js";
+import { checkSpecDocument } from "../layers/openapi/spec-document.js";
 import { LAYERS } from "../layers/registry.js";
 import { guessCheckDefaults } from "../resolve/guess-check-defaults.js";
 import { err, ok, type Result } from "../result.js";
@@ -104,15 +105,29 @@ function disabled(name: string, example: Record<string, unknown>, why: string): 
 async function detectOpenapi(tree: RefTree): Promise<Result<StarterLayer>> {
   const specs = await listSourceFiles(tree, OPENAPI_GLOBS);
   if (!specs.ok) return specs;
-  if (specs.value.length === 0) return detectServedOpenapi(tree);
+  const texts = await readAll(tree, specs.value);
+  if (!texts.ok) return texts;
+  // `openapitools.json` and Swagger 2.0 documents match the name, but the layer cannot compare them.
+  const documents = specs.value.filter((path) => checkSpecDocument(texts.value.get(path) ?? "").ok);
+  const others = specs.value.filter((path) => !documents.includes(path));
+  const leftOut = others.length > 0 ? `; not an OpenAPI 3 document: ${others.join(", ")}` : "";
+  if (documents.length === 0) {
+    const served = await detectServedOpenapi(tree);
+    return served.ok ? ok({ ...served.value, summary: `${served.value.summary}${leftOut}` }) : served;
+  }
   const used = new Set<string>();
-  const apis = specs.value.map((path) => {
+  const apis = documents.map((path) => {
     const fileName = stripExtension(path);
     const isGenericName = /^(openapi|swagger)$/i.test(fileName);
     const wanted = isGenericName && dirname(path) !== "." ? basename(dirname(path)) : fileName;
     return { name: takeUniqueName(wanted, used), source: { kind: "file", path } };
   });
-  return ok({ name: "openapi", config: { apis }, summary: specs.value.join(", "), enabled: true });
+  return ok({
+    name: "openapi",
+    config: { apis },
+    summary: `${documents.join(", ")}${leftOut}`,
+    enabled: true,
+  });
 }
 
 const folderOf = (path: string) => posix.dirname(path);

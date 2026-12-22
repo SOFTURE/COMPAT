@@ -2,8 +2,8 @@ import { COMMIT_PLACEHOLDER, REF_PLACEHOLDER } from "./config.js";
 
 /** A full git object id: SHA-1 (40) or SHA-256 (64) hex digits. */
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
-/** A hex word long enough to be an abbreviated commit id (git's own minimum is 7). */
-const HEX_WORD = /(?<![0-9a-z])[0-9a-f]{7,64}(?![0-9a-z])/gi;
+/** A hex word long enough to be an abbreviated commit id (git's own minimum is 7); `git describe` writes it as `-g<id>`. */
+const HEX_WORD = /(?:(?<=-g)|(?<![0-9a-z]))[0-9a-f]{7,64}(?![0-9a-z])/gi;
 const MAX_SHOWN_CHARS = 200;
 
 /** Replaces `{commit}` and `{ref}` in an `expect` template with the stack side's values. */

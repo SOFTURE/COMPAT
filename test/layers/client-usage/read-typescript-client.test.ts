@@ -269,6 +269,85 @@ export const ping = () => axios.request({ url: "/api/ping", method: "GET" });
     expect(model.operations.map(({ path }) => path)).toEqual(["/api/ping"]);
   });
 
+  it.each([
+    ["an OData key", "axios.get(`/odata/Products(${key})`, options)", "/odata/products({})"],
+    ["an OData text key", "axios.get(`/odata/Products('${key}')/Tags`)", "/odata/products('{}')/tags"],
+    ["a list, a wildcard and signs", 'axios.get("/api/a,b;c/*/d+e!")', "/api/a,b;c/*/d+e!"],
+    ["letters of any language", 'axios.get("/api/caf\u00e9")', "/api/caf\u00e9"],
+    ["a blank", 'axios.get("/api/my pets")', "/api/my pets"],
+    ["a host", 'axios.get("https://api.test:8080/api/pets")', "/api/pets"],
+    ["a host and a port in holes", "axios.get(`${host}:${port}/api/pets`)", "/api/pets"],
+    ["a scheme and a host in holes", "axios.get(`${scheme}://${host}/api/pets`)", "/api/pets"],
+  ])("reads a path with %s", (_, call, path) => {
+    const model = readTypescriptClient(`export const load = (key: string) => ${call};`);
+    expect(model.operations).toEqual([{ method: "get", path, line: 1, functionName: "load" }]);
+    expect(model.unreadUrls).toEqual([]);
+  });
+
+  it("reads a host with a long number without backtracking", () => {
+    // An ambiguous pattern takes longer than the test timeout for this.
+    const model = readTypescriptClient(
+      `export const load = () => axios.get(\`\${host}${"0".repeat(200)}\`);`,
+    );
+    expect(model.operations).toEqual([]);
+  });
+
+  it.each([
+    ["a hole", 'axios.get(`${old ? "/api/v1/pets" : route}`)', ["/api/v1/pets"]],
+    [
+      "a hole behind the path",
+      'axios.get(`/api/pets${id ? `/${id}` : ""}`)',
+      ["/api/pets{}", "/api/pets/{}"],
+    ],
+    ["an operand", 'axios.get("/api/pets" + (id ? `/${id}` : ""))', ["/api/pets{}", "/api/pets/{}"]],
+    ["a hole behind a host", 'axios.get(`${base}${old ? "/api/a" : "/api/b"}`)', ["/api/a", "/api/b"]],
+  ])("reads a path that stands in %s", (_, call, paths) => {
+    const model = readTypescriptClient(`export const load = (id?: string) => ${call};`);
+    expect(model.operations.map(({ method, path }) => [method, path])).toEqual(
+      paths.map((path) => ["get", path]),
+    );
+  });
+
+  it.each([
+    'export const BASE_PATH = "https://api.test/v1".replace(/x/, "");',
+    'class Client { constructor(baseUrl?: string) { this.baseUrl = baseUrl ?? "https://api.test/v1"; } }',
+    'const client = createClient({ baseUrl: "https://api.test/v1" });',
+  ])("does not read the base URL of the client as an operation: %s", (client) => {
+    expect(readTypescriptClient(client)).toMatchObject({ operations: [], unreadUrls: [] });
+  });
+
+  it("reads openapi-typescript paths of OData entities", () => {
+    const model = readTypescriptClient(`
+export interface paths {
+  "/odata/Products({key})": { get: operations["GetProduct"]; delete: operations["DeleteProduct"] };
+}`);
+    expect(model.operations.map(({ method, path }) => [method, path])).toEqual([
+      ["get", "/odata/products({})"],
+      ["delete", "/odata/products({})"],
+    ]);
+  });
+
+  it.each([
+    ["a relative path", 'axios.get<Pet>("api/pets/" + id)', "api/pets/"],
+    ["a path glued to a base", "http.delete(`${base}api/pets`)", "${}api/pets"],
+    ["a relative path behind a base", 'fetchJson(base + "api/pets")', "api/pets"],
+    ["a path after the method", 'this.http.request("get", "api/pets")', "api/pets"],
+  ])("reports %s of a request it cannot read", (_, call, text) => {
+    const model = readTypescriptClient(`export const load = (id: string) => ${call};`);
+    expect(model.unreadUrls).toEqual([{ text, line: 1 }]);
+  });
+
+  it.each([
+    [
+      "a media type",
+      'fetch(url, { headers: { Accept: "text/plain" } }).then((r) => r.headers.get("text/plain"))',
+    ],
+    ["the path of a mock handler", 'http.get("*/api/pets", async () => new HttpResponse(null))'],
+    ["a text", 'badRequest("name and/or tag is missing")'],
+  ])("reports no unread URL for %s", (_, call) => {
+    expect(readTypescriptClient(`export const load = () => ${call};`).unreadUrls).toEqual([]);
+  });
+
   it("reports no unread URL for the clients it reads", () => {
     for (const client of [NSWAG, SWAGGIE, ORVAL, AXIOS, OPENAPI_TYPESCRIPT]) {
       expect(readTypescriptClient(client).unreadUrls).toEqual([]);
@@ -337,6 +416,16 @@ export type Either = MedicationBase | Audit;
   it("marks a path without a readable method as called with every method", () => {
     const model = readTypescriptClient(`export const ROUTE = "/api/pets/{id}";`);
     expect(model.operations).toEqual([{ method: "*", path: "/api/pets/{}", line: 1 }]);
+  });
+
+  it("trusts no function and no type of a client whose brackets do not balance", () => {
+    const client = `
+export interface Pet { name: string }
+export const addPet = (body: Pet) => axios.post("/api/pets", { data: body });`;
+    expect(readTypescriptClient(client).operations[0]).toMatchObject({ functionName: "addPet" });
+    const model = readTypescriptClient(`${client}\n}`);
+    expect(model.operations).toEqual([{ method: "post", path: "/api/pets", line: 3 }]);
+    expect(model.types.size).toBe(0);
   });
 
   it("reads nothing from a file without path literals", () => {
@@ -493,6 +582,116 @@ export { ping, PetsClient };
   });
 });
 
+describe("readTypescriptClient functions that return a path", () => {
+  const ORVAL_FETCH = `
+export const getListPetsUrl = (params?: ListPetsParams,) => {
+  const normalizedParams = new URLSearchParams();
+  Object.entries(params || {}).forEach(([key, value]) => { normalizedParams.append(key, value.toString()) });
+  const stringifiedParams = normalizedParams.toString();
+  return stringifiedParams.length > 0 ? \`/api/pets?\${stringifiedParams}\` : \`/api/pets\`
+}
+export const listPets = async (params?: ListPetsParams, options?: RequestInit): Promise<ListPetsResponse> => {
+  return customFetch<ListPetsResponse>(getListPetsUrl(params), { ...options, method: 'GET' });
+}
+export const getListPetsQueryKey = (params?: ListPetsParams,) => {
+  return [\`/api/pets\`, ...(params ? [params]: [])] as const;
+}
+export const useListPets = (params?: ListPetsParams) =>
+  useQuery({ queryKey: getListPetsQueryKey(params), queryFn: () => listPets(params) });
+export const getCreatePetUrl = () => {
+  return \`/api/pets\`
+}
+export const createPet = async (createPetBody: CreatePetBody, options?: RequestInit): Promise<CreatePetResponse> => {
+  const res = await fetch(getCreatePetUrl(), {
+    ...options, method: 'POST', body: JSON.stringify(
+      createPetBody,)
+  });
+  return { data: await res.json() } as CreatePetResponse;
+}
+`;
+  const read = (client: string) =>
+    readTypescriptClient(client).operations.map(
+      ({ method, path, functionName, isPathOnly }) =>
+        `${method} ${path} ${functionName}${isPathOnly ? " (path only)" : ""}`,
+    );
+
+  it("gives an orval fetch client the method, function and body of the request", () => {
+    const model = readTypescriptClient(ORVAL_FETCH);
+    expect(model.operations.filter(({ isPathOnly }) => !isPathOnly)).toEqual([
+      { method: "get", path: "/api/pets", line: 9, functionName: "listPets" },
+      {
+        method: "post",
+        path: "/api/pets",
+        line: 20,
+        functionName: "createPet",
+        body: { typeName: "CreatePetBody", isOptional: false, index: 0 },
+      },
+    ]);
+    expect([...new Set(read(ORVAL_FETCH))].filter((operation) => operation.endsWith("(path only)"))).toEqual([
+      "* /api/pets getListPetsUrl (path only)",
+      "* /api/pets getCreatePetUrl (path only)",
+    ]);
+    expect([...model.referencedFunctions]).toEqual(["listPets"]);
+  });
+
+  const URL = "const getPetUrl = (id: string) => `/api/pets/${id}`;\n";
+  it.each([
+    [
+      "through another function that returns a path",
+      `${URL}const getPhotoUrl = (id: string) => getPetUrl(id) + "/photo";
+export const loadPhoto = (id: string) => axios.get(getPhotoUrl(id));`,
+      [
+        "* /api/pets/{} getPetUrl (path only)",
+        "* /api/pets/{}/photo getPhotoUrl (path only)",
+        "* /photo getPhotoUrl (path only)",
+        "get /photo loadPhoto",
+        "get /api/pets/{}/photo loadPhoto",
+      ],
+    ],
+    [
+      "from a hole, with a path behind it",
+      `${URL}export const tag = (id: string) => fetch(\`\${base}\${getPetUrl(id)}/tags\`, { method: "PUT" });`,
+      ["* /api/pets/{} getPetUrl (path only)", "put /tags tag", "put /api/pets/{}/tags tag"],
+    ],
+    [
+      "after a comparison",
+      `const getUrl = (all: string) => all === "x" ? "/api/all" : "/api/own";
+export const load = (all: string) => axios.get(getUrl(all));`,
+      [
+        "* /api/all getUrl (path only)",
+        "* /api/own getUrl (path only)",
+        "get /api/all load",
+        "get /api/own load",
+      ],
+    ],
+    [
+      "with no method",
+      `${URL}export const load = (id: string) => send(getPetUrl(id));`,
+      ["* /api/pets/{} getPetUrl (path only)", "* /api/pets/{} load"],
+    ],
+  ])("follows a returned path %s", (_, client, operations) => {
+    expect(read(client).sort()).toEqual([...operations].sort());
+  });
+
+  it.each([
+    ["is passed on", `${URL}export const load = createLoader(getPetUrl);`, "* /api/pets/{} getPetUrl"],
+    ["is exported under another name", `${URL}export { getPetUrl as url };`, "* /api/pets/{} getPetUrl"],
+    ["is never called by the client", `export ${URL}`, "* /api/pets/{} getPetUrl"],
+    ["calls itself", 'const f = (): string => f() || "/api/pets";', "* /api/pets f"],
+    ["is no function of a request", 'const f = () => { const p = "/api/pets"; return p; };', "* /api/pets f"],
+  ])("counts a function that returns a path and %s as a request of any method", (_, client, operation) => {
+    expect(read(client)).toContain(operation);
+  });
+
+  it("counts the path of a cache key when no request of its name is known", () => {
+    const key = "export const getPetsKey = () => [`/api/pets`] as const;\n";
+    const create = 'export const createPet = (body: Pet) => axios.post("/api/pets", body);\n';
+    expect(read(`${key}${create}`)).toEqual(["* /api/pets getPetsKey", "post /api/pets createPet"]);
+    const list = 'export const getPets = () => axios.get("/api/pets");\n';
+    expect(read(`${key}${list}`)).toEqual(["get /api/pets getPets"]);
+  });
+});
+
 describe("readTypescriptClient function names", () => {
   const read = (text: string) => readTypescriptClient(text).operations[0];
 
@@ -535,6 +734,38 @@ describe("readIdentifiers", () => {
     ["a URL", `<Text>see https://a.test <B onPress={() => api.resendCode(phone)} /></Text>`],
   ])("collects an identifier after %s in JSX", (_, line) => {
     expect(readIdentifiers(`return (\n  ${line}\n);`).has("resendCode")).toBe(true);
+  });
+
+  it.each([
+    ["a double slash of JSX text", `<p>a // b</p><B onPress={() => api.resendCode(phone)} />`],
+    [
+      "a media type after an apostrophe",
+      `<p>Don't</p><input accept='image/*' onChange={() => api.resendCode(file)} />`,
+    ],
+  ])("collects an identifier after %s", (_, line) => {
+    expect(readIdentifiers(`return (\n  ${line}\n);`).has("resendCode")).toBe(true);
+  });
+
+  it.each([
+    ["a trailing comment", "const page: Promise<Pet> = load(); // resendCode was here"],
+    ["a comment after a tag", 'const b = <B a="1" />; // <A>resendCode</A>'],
+    ["a JSX comment", "<A>\n  {/* <B onPress={api.resendCode} /> */}\n</A>"],
+    ["a comment with JSX", "// <A>x // y</A> resendCode"],
+  ])("leaves out a name in %s", (_, text) => {
+    expect(readIdentifiers(text).has("resendCode")).toBe(false);
+  });
+
+  it.each([
+    ["a member read by a string", 'api["resendCode"](phone);'],
+    ["a member of a call read by a string", 'useApi()["resendCode"](phone);'],
+    ["a string of a file that calls a computed member", 'const name = "resendCode"; api[name](phone);'],
+  ])("collects %s", (_, text) => {
+    expect(readIdentifiers(text).has("resendCode")).toBe(true);
+  });
+
+  it("does not take a string of an array for a member", () => {
+    const text = 'const keys = ["resendCode"]; const first = keys[0]; load(["resendCode"]);';
+    expect(readIdentifiers(text).has("resendCode")).toBe(false);
   });
 
   it("collects identifiers inside template holes, nested ones included", () => {

@@ -110,16 +110,37 @@ function shortenMessage(message: string): string {
   return joined.length > MESSAGE_MAX_CHARS ? `${joined.slice(0, MESSAGE_MAX_CHARS - 3)}...` : joined;
 }
 
+const UNREADABLE_CODES: ReadonlySet<string> = new Set(["EACCES", "EPERM"]);
+
+/** The folders a glob names before its first wildcard: `results/unit` of `results/unit/*.xml`. */
+function getFixedPrefix(glob: string): string {
+  const folders = glob.split("/").slice(0, -1);
+  const wildcard = folders.findIndex((folder) => /[*?{]/.test(folder));
+  return folders.slice(0, wildcard === -1 ? folders.length : wildcard).join("/");
+}
+
+/** Whether `folder` lies on the way to `prefix` or below it, so results may be in it. An empty prefix says nothing. */
+function isWithin(prefix: string, folder: string): boolean {
+  if (folder === "") return true;
+  return prefix !== "" && (`${prefix}/`.startsWith(`${folder}/`) || `${folder}/`.startsWith(`${prefix}/`));
+}
+
 /** Files under `root` whose `/`-separated relative path matches any glob, sorted. */
 export async function findResultFiles(root: string, globs: string[]): Promise<Result<string[]>> {
   const patterns = globs.map(globToRegExp);
+  const fixedPrefixes = globs.map(getFixedPrefix);
   const found: string[] = [];
   const visit = async (relative: string): Promise<Result<void>> => {
     let entries: Dirent[];
     try {
       entries = await readdir(relative === "" ? root : join(root, relative), { withFileTypes: true });
     } catch (error) {
-      return err(`cannot list ${relative || "."} (${(error as NodeJS.ErrnoException).code ?? "UNKNOWN"})`);
+      const code = (error as NodeJS.ErrnoException).code ?? "UNKNOWN";
+      // A container may own a folder in the tree (a bind-mounted database); one no glob names is none of ours.
+      if (UNREADABLE_CODES.has(code) && !fixedPrefixes.some((prefix) => isWithin(prefix, relative))) {
+        return ok(undefined);
+      }
+      return err(`cannot list ${relative || "."} (${code})`);
     }
     for (const entry of entries) {
       const path = relative === "" ? entry.name : `${relative}/${entry.name}`;

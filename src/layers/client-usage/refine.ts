@@ -4,8 +4,14 @@ import type { FindingRevision } from "../layer.js";
 import { OPENAPI_LAYER } from "../openapi/classify.js";
 import { CLIENT_USAGE_LAYER } from "./config.js";
 import { findSentLiterals, type SentSite, type SentStop, type SourceFile } from "./find-sent-literals.js";
+import type { ClientPackages } from "./module-names.js";
 import { isSamePath, parseOperation } from "./paths.js";
-import type { ClientModel, ClientOperation, TypeMember } from "./read-typescript-client.js";
+import {
+  ANY_CALLER,
+  type ClientModel,
+  type ClientOperation,
+  type TypeMember,
+} from "./read-typescript-client.js";
 
 /** oasdiff checks a client that always sends the property makes harmless, by what "always sends" must mean. */
 const PROPERTY_RULES: Record<string, "required" | "not-nullable"> = {
@@ -29,6 +35,8 @@ export type ClientRefUsage = {
   sourceIdentifiers?: Set<string>;
   /** The client's own sources; `undefined` when none are configured. */
   sources?: SourceFile[];
+  /** The packages this ref installs and declares; `undefined` when its manifests do not tell. */
+  packages?: ClientPackages | undefined;
   /** Branch sites in the client's own sources per enum branch target key; `undefined` without sources. */
   branches?: Map<string, { path: string; line: number }[]>;
   /** Set for a client deployed with the server: this ref only runs in tabs opened before the deploy. */
@@ -42,9 +50,11 @@ export type Call = { usage: ClientRefUsage; operations: ClientOperation[] };
 /**
  * Whether the ref's own code calls the operation; without sources every client operation counts. A function
  * the generated client names itself (a hook or a wrapper around the call) counts too: the ref's code calls the
- * wrapper, never the function, so its absence from the sources proves nothing.
+ * wrapper, never the function, so its absence from the sources proves nothing. A function that only returns the path
+ * counts where the ref's code names it, which may then send any request to it.
  */
 export function isCalled(usage: ClientRefUsage, operation: ClientOperation): boolean {
+  if (operation.isPathOnly) return usage.sourceIdentifiers?.has(operation.functionName ?? "") === true;
   if (usage.sourceIdentifiers === undefined || operation.functionName === undefined) return true;
   return (
     usage.sourceIdentifiers.has(operation.functionName) ||
@@ -56,7 +66,7 @@ export function findCalls(usage: ClientRefUsage, method: string, path: string): 
   return usage.model.operations.filter(
     (operation) =>
       (operation.method === "*" || operation.method === method) &&
-      isSamePath(operation.path, path) &&
+      isSamePath(operation.pathPattern ?? operation.path, path) &&
       isCalled(usage, operation),
   );
 }
@@ -111,6 +121,8 @@ export function findAlwaysSent(
   const member = findDeclaredAlwaysSent(usage.model, operation, memberPath, rule);
   if (member !== undefined) return ok({ by: "type", member });
   if (usage.sources === undefined || operation.functionName === undefined) return err(undefined);
+  const wrapper = findUsedWrapper(usage, operation.functionName);
+  if (wrapper !== undefined) return err({ reason: `${operation.functionName} is also called by ${wrapper}` });
   const sites = findSentLiterals({
     sources: usage.sources,
     functionName: operation.functionName,
@@ -118,8 +130,24 @@ export function findAlwaysSent(
     memberPath,
     clientTypes: usage.model.types,
     clientLiteralTypes: usage.model.literalTypes,
+    clientPath: usage.clientPath,
+    packages: usage.packages,
   });
   return sites.ok ? ok({ by: "call-sites", sites: sites.value }) : sites;
+}
+
+/**
+ * A function of the generated client that calls `functionName` and that the ref's own code uses, such as the hook
+ * `useCreatePet` around `createPet`: the bodies it sends are not at the call sites of `functionName`.
+ */
+function findUsedWrapper(usage: ClientRefUsage, functionName: string): string | undefined {
+  for (const wrapper of usage.model.wrappers.get(functionName) ?? []) {
+    if (wrapper === ANY_CALLER) return "other code of the generated client";
+    if (usage.sourceIdentifiers === undefined || usage.sourceIdentifiers.has(wrapper)) {
+      return `${wrapper} of the generated client`;
+    }
+  }
+  return undefined;
 }
 
 /** The declaration of the property if the body type always sends it under `rule`, else `undefined`. */
@@ -133,16 +161,26 @@ function findDeclaredAlwaysSent(
   let typeName: string | undefined = operation.body.typeName;
   let member: TypeMember | undefined;
   for (const segment of memberPath) {
-    if (typeName === undefined) return undefined;
+    // A type of that name may also be declared elsewhere, and then its members prove nothing.
+    if (typeName === undefined || !model.typeValues.has(typeName)) return undefined;
     member = model.types.get(typeName)?.get(segment);
     if (member === undefined) return undefined;
     typeName = member.typeName;
   }
   if (member === undefined) return undefined;
+  return isAlwaysSent(model, member, rule) ? member : undefined;
+}
+
+/** Whether the declared type leaves no room for an omitted value or, for `not-nullable`, for `null`. */
+function isAlwaysSent(model: ClientModel, member: TypeMember, rule: "required" | "not-nullable"): boolean {
   // An omitted property can reach the server as null, so the not-nullable rule needs it always sent too.
-  if (member.isOptional) return undefined;
-  if (rule === "not-nullable" && member.isNullable) return undefined;
-  return member;
+  if (member.isOptional) return false;
+  if (rule === "not-nullable" && member.isNullable) return false;
+  // `null` or `undefined` may come in through a name: an alias, or a type nobody read.
+  return member.valueTypes.every((name) => {
+    const value = model.typeValues.get(name);
+    return value !== undefined && !value.isUndefinable && (rule === "required" || !value.isNullable);
+  });
 }
 
 function toProofEvidence(usage: ClientRefUsage, proof: SentProof): Evidence[] {

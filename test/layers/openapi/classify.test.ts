@@ -23,7 +23,7 @@ const revisionSpec: FoundSpec = {
 };
 
 function classify(changes: OasdiffChange[], specs = { baseSpec, revisionSpec }): ClassifiedChange[] {
-  return classifyChanges({ apiName: "b2c", changes, base, revision, ...specs });
+  return classifyChanges({ apiName: "b2c", changes, base, revision, ...specs, isBreak: () => undefined });
 }
 
 describe("classifyChanges", () => {
@@ -40,6 +40,18 @@ describe("classifyChanges", () => {
       "needs-action",
       "safe",
     ]);
+  });
+
+  it.each([
+    ["api-path-removed-with-deprecation", 1, "needs-action"],
+    ["api-removed-with-deprecation", 1, "needs-action"],
+    ["request-parameter-removed-with-deprecation", 1, "needs-action"],
+    ["api-security-added", 1, "needs-action"],
+    ["api-global-security-added", 1, "needs-action"],
+    ["api-security-added", 3, "breaking"],
+    ["endpoint-deprecated", 1, "safe"],
+  ])("classifies %s of level %i as %s", (id, level, expected) => {
+    expect(classify([{ id, text: "t", level }])[0]?.finding.class).toBe(expected);
   });
 
   it("builds evidence from base and revision sources relative to each tree", () => {

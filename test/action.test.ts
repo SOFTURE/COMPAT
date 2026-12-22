@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -56,9 +57,9 @@ describe("the action's report comment", () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   /** Runs the comment step as the runner does and returns what it wrote to the pull request. */
-  function comment(report: string, comments: Comment[] = []): Write[] {
+  function comment(report: string | null, comments: Comment[] = []): Write[] {
     const log = join(dir, "gh.log");
-    writeFileSync(join(dir, "report.md"), report);
+    writeFileSync(join(dir, "report.md"), report ?? "");
     writeFileSync(join(dir, "comments.json"), JSON.stringify(comments));
     writeFileSync(join(dir, "step.sh"), getStepScript("Comment the report on the pull request"));
     execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir, "step.sh")], {
@@ -67,7 +68,7 @@ describe("the action's report comment", () => {
         ...process.env,
         PATH: `${dir}:${process.env.PATH}`,
         RUNNER_TEMP: dir,
-        REPORT: join(dir, "report.md"),
+        REPORT: report === null ? "" : join(dir, "report.md"),
         PR_NUMBER: "7",
         COMMENT_KEY: "default",
         RUN_URL: "https://example.com/run/1",
@@ -98,6 +99,23 @@ describe("the action's report comment", () => {
         body: `${MARKER}\n# Backward compatibility\n\n<sub>[softure-compat run](https://example.com/run/1)</sub>\n`,
       },
     ]);
+  });
+
+  it.skipIf(!hasJq)("replaces an older report when the check could not run, and posts nothing new", () => {
+    expect(comment(null)).toEqual([]);
+    expect(comment(null, [bySomeone(5, "Bot", "NONE")])).toEqual([
+      {
+        method: "PATCH",
+        path: "repos/acme/shop/issues/comments/5",
+        body: `${MARKER}\n## Backward compatibility\n\nThe check could not run on the latest push; see the [job log](https://example.com/run/1).\n`,
+      },
+    ]);
+  });
+
+  it("closes a code block that the cut of a long report left open", () => {
+    const report = `# Backward compatibility\n\n  \`\`\`text\n  short\n  \`\`\`\n\n  \`\`\`\`text\n${"  a line of output\n  ```\n".repeat(4000)}  \`\`\`\`\n`;
+    const [{ body }] = comment(report) as [Write];
+    expect(body).toContain("\n  ````\n\n\n_The report is longer than a comment allows");
   });
 
   it("closes a folded section that the cut of a long report left open, before the note about the cut", () => {
@@ -160,6 +178,99 @@ describe("the action's report comment", () => {
         });
       },
     );
+  });
+});
+
+describe("the action's check step", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "compat-action-check-"));
+    writeFileSync(
+      join(dir, "npx"),
+      '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$FAKE_NPX_LOG"\nif [ -n "$FAKE_NPX_REPORT" ]; then while [ "$1" != --output ]; do shift; done; echo report > "$2"; fi\nexit "$FAKE_NPX_EXIT"\n',
+    );
+    chmodSync(join(dir, "npx"), 0o755);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** Runs the check step as the runner does; returns the arguments `npx` got and the outputs of the step. */
+  function check(inputs: Record<string, string> = {}, exitCode = 0) {
+    writeFileSync(join(dir, "step.sh"), getStepScript("Run softure-compat check"));
+    execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir, "step.sh")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        RUNNER_TEMP: dir,
+        GITHUB_OUTPUT: join(dir, "output"),
+        GITHUB_STEP_SUMMARY: join(dir, "summary"),
+        COMPAT_ACTION_PATH: fileURLToPath(new URL("..", import.meta.url)),
+        COMPAT_BASE: "",
+        COMPAT_REVISION: "",
+        COMPAT_FAIL_ON: "",
+        COMPAT_CONFIG: "",
+        COMPAT_ARGS: "",
+        COMPAT_PACKAGE: "",
+        FAKE_NPX_REPORT: "",
+        ...inputs,
+        FAKE_NPX_LOG: join(dir, "npx.log"),
+        FAKE_NPX_EXIT: String(exitCode),
+      },
+    });
+    const args = readFileSync(join(dir, "npx.log"), "utf8").trimEnd().split("\n");
+    // What comes after the report paths, which every run gets.
+    return {
+      args: args.slice(args.indexOf("--log-dir") + 2),
+      all: args,
+      output: readFileSync(join(dir, "output"), "utf8"),
+    };
+  }
+
+  it("passes every flag of a multi-line args input", () => {
+    const { args } = check({
+      COMPAT_ARGS: "--allow-incomplete\n--require  openapi,sql-migrations\n--no-download\n",
+    });
+    expect(args).toEqual(["--allow-incomplete", "--require", "openapi,sql-migrations", "--no-download"]);
+  });
+
+  it("passes inputs that are set and leaves out empty ones", () => {
+    expect(check().args).toEqual([]);
+    expect(
+      check({ COMPAT_BASE: "latest-tag:v*", COMPAT_FAIL_ON: "never", COMPAT_ARGS: "--no-download" }).args,
+    ).toEqual(["--base", "latest-tag:v*", "--fail-on", "never", "--no-download"]);
+  });
+
+  it("keeps the exit code of the CLI for the gate step", () => {
+    expect(check({ FAKE_NPX_REPORT: "1" }, 1).output).toContain("exit-code=1\n");
+  });
+
+  it("does not call a CLI that never ran a failed gate", () => {
+    expect(check({}, 1).output).toContain("exit-code=2\n");
+  });
+
+  it("keeps the reports of two checks in one job apart", () => {
+    const getReport = () => /^report=(.+)$/m.exec(check({ FAKE_NPX_REPORT: "1" }).output)?.[1] ?? "";
+    const first = getReport();
+    rmSync(join(dir, "output"));
+    const second = getReport();
+    expect(second).not.toBe(first);
+    expect(existsSync(first) && existsSync(second)).toBe(true);
+  });
+
+  const { version } = JSON.parse(read("../package.json")) as { version: string };
+  it.each([
+    ["", `@softure-ai/compat@${version}`],
+    ["0.14.1", "@softure-ai/compat@0.14.1"],
+    ["^0.14.0", "@softure-ai/compat@^0.14.0"],
+    ["next", "@softure-ai/compat@next"],
+    ["@softure-ai/compat@0.14.1", "@softure-ai/compat@0.14.1"],
+    ["./compat.tgz", "./compat.tgz"],
+    ["compat.tgz", "compat.tgz"],
+    ["https://example.com/compat.tgz", "https://example.com/compat.tgz"],
+  ])("runs the package input %j as %s", (input, expected) => {
+    expect(check({ COMPAT_PACKAGE: input }).all).toContain(`--package=${expected}`);
   });
 });
 

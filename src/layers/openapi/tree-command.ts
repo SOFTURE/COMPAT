@@ -3,6 +3,8 @@ import { describeProcessError, getTailLines, runProcess } from "../../process/ru
 import { err, ok, type Result } from "../../result.js";
 
 const DEFAULT_COMMAND_TIMEOUT_SECONDS = 600;
+/** Lines kept of stdout and of stderr. */
+const OUTPUT_TAIL_LINES = 20;
 
 type RunTreeCommandOptions = {
   /** Shell command line. */
@@ -19,7 +21,7 @@ type RunTreeCommandOptions = {
 /**
  * Runs a consumer command through the shell inside a materialized ref, with `COMPAT_SIDE`,
  * `COMPAT_REF` and `COMPAT_COMMIT` set. A failure names the command, side and ref, and carries
- * the tail of stderr.
+ * the tail of what it printed: build tools such as `dotnet` report their errors on stdout.
  */
 export async function runTreeCommand(options: RunTreeCommandOptions): Promise<Result<void>> {
   const { tree } = options;
@@ -34,7 +36,11 @@ export async function runTreeCommand(options: RunTreeCommandOptions): Promise<Re
   const label = `${options.label} at ${tree.side} (${tree.ref})`;
   if (!result.ok) return err(describeProcessError(label, result.error));
   if (result.value.exitCode !== 0) {
-    const tail = getTailLines(result.value.stderr, 20);
+    const { stdout, stderr } = result.value;
+    const tail = [stdout, stderr]
+      .map((text) => getTailLines(text, OUTPUT_TAIL_LINES))
+      .filter(Boolean)
+      .join("\n");
     return err(`${label} exited ${result.value.exitCode}${tail ? `: ${tail}` : ""}`);
   }
   return ok(undefined);

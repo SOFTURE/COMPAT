@@ -531,6 +531,9 @@ describe("config layer appsettings sources (issue #85)", () => {
             "      - Stripe__SecretKey=${STRIPE_SECRET_KEY}",
             "  admin:",
             "    image: admin",
+            "  worker:",
+            "    environment:",
+            "      - STRIPE__SECRETKEY=${STRIPE_SECRET_KEY}",
             "",
           ].join("\n"),
         },
@@ -587,6 +590,25 @@ describe("config layer appsettings sources (issue #85)", () => {
       message: expect.stringMatching(/; compose service "api" does not set it$/),
     });
   });
+
+  it.each(["normalized", "exact"])(
+    "finds a key the service sets in another case, as .NET does (%s)",
+    async (keyMatching) => {
+      const api = {
+        kind: "appsettings",
+        name: "api",
+        files: ["src/Api/appsettings.json"],
+        service: "worker",
+      };
+      const result = await run({ sources: [api], keyMatching }, { base: appBase, revision: appRevision });
+      if (result.status !== "ran") throw new Error(result.status);
+      const secret = result.findings.find((finding) => finding.id === "config-key-default-removed");
+      expect(secret).toMatchObject({
+        class: "safe",
+        message: expect.stringMatching(/; compose service "worker" sets it$/),
+      });
+    },
+  );
 
   it("keeps needs-action for a second app whose service has no override, and names that service", async () => {
     const result = await runApp([

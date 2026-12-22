@@ -14,6 +14,7 @@ import { LAYERS } from "../src/layers/registry.js";
 import { SEED_RULE_CLASSES } from "../src/layers/seed/classify.js";
 import { sqlMigrationsConfigSchema } from "../src/layers/sql-migrations/config.js";
 import { RULE_CLASSES } from "../src/layers/sql-migrations/rules.js";
+import { BASE_MIGRATIONS_MISSING } from "../src/layers/sql-migrations/sql-migrations-layer.js";
 import { USAGE } from "../src/main.js";
 
 const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
@@ -45,6 +46,7 @@ describe("README reference", () => {
     for (const id of ["migration-modified", "migration-removed"]) {
       expect(getClassRow(section, "needs-action"), id).toContain(`\`${id}\``);
     }
+    expect(getClassRow(section, "breaking")).toContain(`\`${BASE_MIGRATIONS_MISSING}\``);
   });
 
   it("has a sql-migrations example that the config schema accepts, writers and a basis included", () => {

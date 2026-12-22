@@ -14,6 +14,7 @@ import { err, ok, type Result } from "../../result.js";
 import { PORT_PLACEHOLDER } from "../port-url.js";
 import type { ServeSource } from "./config.js";
 import { redactUrl } from "./safe-path.js";
+import { findSpecDeclaration } from "./spec-document.js";
 
 const DEFAULT_SERVE_TIMEOUT_SECONDS = 180;
 const OUTPUT_TAIL_LINES = 20;
@@ -191,12 +192,7 @@ export function interpolateHeaders(
 
 /** JSON with a top-level `openapi` or `swagger` key, or YAML text with such a top-level key. */
 export function isOpenapiDocument(body: string): boolean {
-  try {
-    const parsed: unknown = JSON.parse(body);
-    return typeof parsed === "object" && parsed !== null && ("openapi" in parsed || "swagger" in parsed);
-  } catch {
-    return /^["']?(openapi|swagger)["']?\s*:/m.test(body);
-  }
+  return findSpecDeclaration(body) !== null;
 }
 
 function outputTail(app: BackgroundProcess): string {

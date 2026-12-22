@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { globSchema } from "../../git/glob.js";
 import { portUrl } from "../port-url.js";
+import { escapeRegExp } from "../text.js";
 
 export const RESULTS_KINDS = ["junit", "trx"] as const;
 
@@ -96,26 +97,29 @@ export const acceptEntrySchema = z.strictObject({
 
 export type AcceptEntry = z.infer<typeof acceptEntrySchema>;
 
-export const behaviourConfigSchema = z.strictObject({
-  start: startCommandSchema.optional(),
-  test: testCommandSchema,
-  stop: stopCommandSchema.optional(),
-  verify: verifyCommandSchema.optional(),
-  collect: collectCommandSchema.optional(),
-  /** How many times the test command reruns while tests fail. */
-  retries: z.number().int().min(0).max(MAX_RETRIES).default(0),
-  /** Runs the tests against the test side's own stack first and drops tests that fail there. */
-  baseline: z.boolean().default(false),
-  accept: z.array(acceptEntrySchema).optional(),
-});
+export const behaviourConfigSchema = z
+  .strictObject({
+    start: startCommandSchema.optional(),
+    test: testCommandSchema,
+    stop: stopCommandSchema.optional(),
+    verify: verifyCommandSchema.optional(),
+    collect: collectCommandSchema.optional(),
+    /** How many times the test command reruns while tests fail. */
+    retries: z.number().int().min(0).max(MAX_RETRIES).default(0),
+    /** Runs the tests against the test side's own stack first and drops tests that fail there. */
+    baseline: z.boolean().default(false),
+    accept: z.array(acceptEntrySchema).optional(),
+  })
+  .refine((config) => !config.baseline || config.start !== undefined, {
+    path: ["baseline"],
+    message:
+      "needs start: without it both cycles run against the same stack, so every failing test would count as already failing",
+  });
 
 export type BehaviourConfig = z.infer<typeof behaviourConfigSchema>;
 
 /** Whether a full test name matches an accept pattern, where `*` matches any run of characters. */
 export function matchesTestPattern(name: string, pattern: string): boolean {
-  const source = pattern
-    .split("*")
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join(".*");
+  const source = pattern.split("*").map(escapeRegExp).join("[^]*");
   return new RegExp(`^${source}$`).test(name);
 }

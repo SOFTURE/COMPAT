@@ -2,6 +2,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import type { Evidence } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { readServiceEnvironment } from "../config/compose-services.js";
+import { getDeployKeyId } from "../config/keys.js";
 import type { SettingLeaf } from "../config/scan-appsettings.js";
 import { normalizeTarget } from "./read-targets.js";
 
@@ -14,14 +15,6 @@ export type DeployOverride = {
   variables: string[];
   evidence: Evidence;
 };
-
-/**
- * The identity .NET configuration gives a key: case-insensitive, with `__` read as `:`, so the compose
- * entry `Shop__BaseUrl` overrides the appsettings path `Shop:BaseUrl`.
- */
-export function getDeployKeyId(key: string): string {
-  return key.replaceAll("__", ":").toLowerCase();
-}
 
 /** The variables a compose value interpolates, in order: `${A}`, `${A:-x}` and `$A`; `$$` is a literal `$`. */
 export function getInterpolatedVariables(value: string | null): string[] {

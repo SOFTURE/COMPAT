@@ -6,13 +6,18 @@ import {
   applyAccept,
   type ClassifiedFinding,
   classifyMigrations,
+  findUnprovenSafe,
   getBaseExplicitIds,
+  getCreatedObjects,
   type Migration,
   SQL_MIGRATIONS_LAYER,
 } from "./classify.js";
 import { type MigrationSource, type SqlMigrationsConfig, sqlMigrationsConfigSchema } from "./config.js";
 import { applyPreconditions, getPreconditionTables, readMaxIds } from "./preconditions.js";
 import { type ChangedMigration, readSourceChanges } from "./sources.js";
+
+/** Id of the finding for a source whose migrations the base does not have. */
+export const BASE_MIGRATIONS_MISSING = "base-migrations-missing";
 
 type SourceOutcome = { findings: Finding[]; notes: string[] };
 
@@ -54,23 +59,38 @@ async function checkSource(
 ): Promise<Result<SourceOutcome>> {
   const changes = await readSourceChanges({ source, base: context.base, revision: context.revision });
   if (!changes.ok) return changes;
-  const { newMigrations, changed, baseTables, baseMigrations } = changes.value;
-  const classified = classifyMigrations({
+  const { newMigrations, changed, baseTables, baseMigrations, movedFrom } = changes.value;
+  const classifyOptions = {
     sourceName: source.name,
     dialect: source.dialect,
     migrations: newMigrations,
     baseTables,
+    baseObjects: getCreatedObjects(baseMigrations, source.dialect),
     revision: context.revision,
-  });
+  };
+  const classified = classifyMigrations(classifyOptions);
+  const isBaseMissing = baseMigrations.length === 0;
+  const unproven = isBaseMissing ? findUnprovenSafe(classified, classifyOptions) : [];
+  if (unproven[0]) classified.push(describeMissingBase(source, unproven[0], unproven.length));
   classified.push(...changed.map((item) => describeChange(context, source, item)));
   const preconditionNotes = await resolvePreconditions(context, source, classified);
   // Only inserts the preconditions command left open need the evidence of the base.
   const baseEvidence = await addBaseEvidence(context, source, { classified, baseMigrations });
   if (!baseEvidence.ok) return baseEvidence;
   const { findings, usage } = applyAccept(classified, source.accept ?? []);
+  const rerunCount = newMigrations.filter((migration) => migration.previous !== undefined).length;
+  const rerunNote = rerunCount === 0 ? "" : `, ${rerunCount} edited repeatable migration(s)`;
   const statementCount = newMigrations.reduce((sum, migration) => sum + migration.statements.length, 0);
   const notes = [
-    `source "${source.name}": ${newMigrations.length} new migration(s), ${statementCount} statement(s) read`,
+    `source "${source.name}": ${newMigrations.length - rerunCount} new migration(s)${rerunNote}, ${statementCount} statement(s) read`,
+    ...(movedFrom === undefined
+      ? []
+      : [
+          `source "${source.name}": the revision moved the folder; the base's migrations are in ${movedFrom}`,
+        ]),
+    ...(isBaseMissing
+      ? [`source "${source.name}": the base holds no migration of this source, so all of them count as new`]
+      : []),
     ...preconditionNotes,
     ...usage.map(({ entry, count, refusals }) => {
       const target = `${entry.id} in ${entry.migration}${entry.object ? ` on ${entry.object}` : ""}`;
@@ -143,25 +163,56 @@ async function resolvePreconditions(
   return [`source "${source.name}": preconditions command listed ${maxIds.value.size} table(s)`];
 }
 
+/**
+ * One finding for a source without a migration at the base: the statements that are safe only because these
+ * migrations seem to make what they change. `first` is the first of them, `count` how many there are.
+ */
+function describeMissingBase(
+  source: MigrationSource,
+  { finding: { id, subject, evidence } }: ClassifiedFinding,
+  count: number,
+): ClassifiedFinding {
+  const path = source.path || ".";
+  return {
+    migration: path,
+    object: path,
+    finding: {
+      layer: SQL_MIGRATIONS_LAYER,
+      scope: source.name,
+      id: BASE_MIGRATIONS_MISSING,
+      subject: path,
+      class: "breaking",
+      message: `the base holds no migration of this source, so old and new migrations cannot be told apart: ${count} statement(s) are safe only if production does not have what they change yet, and break the base build otherwise; the first is ${id} in ${subject}. Check the migrations that production has not run, then accept this finding once`,
+      evidence,
+    },
+  };
+}
+
+const CHANGE_MESSAGES: Record<ChangedMigration["kind"], string> = {
+  modified:
+    "a migration that the base already had was edited; production already ran the old version and never runs the edit",
+  rerun:
+    "a repeatable migration that the base already had was edited, so the deploy runs it again; its new statements have findings of their own, but check by hand that every definition it replaces still gives old builds what they expect",
+  removed:
+    "a migration that the base had is gone from the revision; production already ran it, and tools that check the applied migrations may refuse the release",
+};
+
 function describeChange(
   context: LayerContext<SqlMigrationsConfig>,
   source: MigrationSource,
   change: ChangedMigration,
 ): ClassifiedFinding {
   const tree = change.side === "base" ? context.base : context.revision;
-  const isModified = change.kind === "modified";
   return {
     migration: change.migration,
     object: change.migration,
     finding: {
       layer: SQL_MIGRATIONS_LAYER,
       scope: source.name,
-      id: isModified ? "migration-modified" : "migration-removed",
+      id: change.kind === "removed" ? "migration-removed" : "migration-modified",
       subject: change.migration,
       class: "needs-action",
-      message: isModified
-        ? "a migration that the base already had was edited; production already ran the old version and never runs the edit"
-        : "a migration that the base had is gone from the revision; production already ran it, and tools that check the applied migrations may refuse the release",
+      message: CHANGE_MESSAGES[change.kind],
       evidence: [{ side: tree.side, ref: tree.ref, commit: tree.commit, path: change.path }],
     },
   };

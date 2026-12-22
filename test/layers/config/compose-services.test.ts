@@ -56,6 +56,45 @@ describe("readServiceEnvironment", () => {
     ]);
   });
 
+  it("reads a key with a colon in it", () => {
+    const block =
+      "services:\n  api:\n    environment:\n      Stripe:SecretKey: ${KEY}\n      Shop:Url: http://shop:80/a\n";
+    expect(readServiceEnvironment(block, "api")).toEqual([
+      { key: "Stripe:SecretKey", line: 4, value: "${KEY}" },
+      { key: "Shop:Url", line: 5, value: "http://shop:80/a" },
+    ]);
+    const flow = "services:\n  api:\n    environment: { Stripe:SecretKey: x, B: http://b:80 }\n";
+    expect(readServiceEnvironment(flow, "api")).toEqual([
+      { key: "Stripe:SecretKey", line: 3, value: "x" },
+      { key: "B", line: 3, value: "http://b:80" },
+    ]);
+  });
+
+  it("reads an environment with an anchor, an alias and merge keys, its own entries first", () => {
+    const text = [
+      "x-shared: &shared",
+      "  Shop__BaseUrl: ${SHARED_URL}",
+      "  Shared: s",
+      "services:",
+      "  api:",
+      "    environment: &api-env",
+      "      <<: *shared",
+      "      Shop__BaseUrl: ${SHOP_BASE_URL}",
+      "  worker:",
+      "    environment: *api-env",
+      "  list:",
+      "    environment: &list",
+      "      - A=1",
+      "",
+    ].join("\n");
+    const read = (service: string) =>
+      readServiceEnvironment(text, service)?.map(({ key, line, value }) => `${line} ${key}=${value}`);
+    const entries = ["8 Shop__BaseUrl=${SHOP_BASE_URL}", "2 Shop__BaseUrl=${SHARED_URL}", "3 Shared=s"];
+    expect(read("api")).toEqual(entries);
+    expect(read("worker")).toEqual(entries);
+    expect(read("list")).toEqual(["13 A=1"]);
+  });
+
   it("gives no keys for a service without environment and null for a missing service", () => {
     expect(readServiceEnvironment(COMPOSE, "bare")).toEqual([]);
     expect(readServiceEnvironment(COMPOSE, "image")).toBeNull();

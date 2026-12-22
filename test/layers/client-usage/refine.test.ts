@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isSamePath } from "../../../src/layers/client-usage/paths.js";
-import { readTypescriptClient } from "../../../src/layers/client-usage/read-typescript-client.js";
+import { isSamePath, normalizePath } from "../../../src/layers/client-usage/paths.js";
+import {
+  readIdentifiers,
+  readTypescriptClient,
+} from "../../../src/layers/client-usage/read-typescript-client.js";
 import {
   type ClientRefUsage,
   readPropertyPath,
@@ -166,6 +169,98 @@ export interface MedicationBase { name: string }
     });
   });
 
+  describe("a declared type whose every part must be accounted for", () => {
+    /** The class of a finding on `value` of `POST /api/pets`, whose generated type is `type`. */
+    const refine = (type: string, id: string, declarations = "", path = "value") => {
+      const model = readTypescriptClient(`
+${declarations}
+export interface CreatePet { value: ${type}; }
+export const createPet = (createPet: CreatePet, options?: Options) => {
+  return customInstance<void>({ url: \`/api/pets\`, method: 'POST', data: createPet }, options);
+};
+`);
+      const changed = finding({
+        id,
+        subject: "POST /api/pets",
+        message: `the request property \`${path}\` changed`,
+      });
+      return refineFindings([changed], [usage({ model })]).revisions[0]?.finding.class;
+    };
+    const OBJECT = "export const Status = { Active: 'Active', Sold: 'Sold' } as const;";
+    const VALUES = "typeof Status[keyof typeof Status]";
+
+    it.each([
+      ["an orval enum that may be null", "Status", `export type Status = ${VALUES} | null;\n${OBJECT}`],
+      ["a union of literals with null", "Status", 'export type Status = "Active" | "Sold" | null;'],
+      ["an alias of a nullable type", "Nick", "export type Nick = string | null;"],
+      [
+        "an alias of a nullable alias",
+        "Name",
+        "export type Nick = string | null\nexport type Name =\n  | Nick\n  | number\n",
+      ],
+      ["a utility type of a nullable alias", "Partial<Nick>", "export type Nick = { a: string } | null;"],
+      ["parentheses around a nullable alias", "(Nick)", "export type Nick = string | null;"],
+    ])("keeps a not-nullable finding for %s, but not a required one", (_, type, declarations) => {
+      expect(refine(type, "request-property-became-not-nullable", declarations)).toBe("breaking");
+      expect(refine(type, "request-property-became-required", declarations)).toBe("safe");
+    });
+
+    it.each([
+      ["an alias that may be undefined", "Nick", "export type Nick = string | undefined;"],
+      ["a generic alias that adds null", "Nullable<string>", "export type Nullable<T> = T | null;"],
+      ["any", "any", ""],
+      ["unknown", "unknown", ""],
+      ["an indexed access", 'Pet["name"]', "export interface Pet { name?: string }"],
+      ["an imported type", "Status", 'import type { Status } from "./status";'],
+      ["an imported type named like a global one", "Date", 'import { Date } from "./dates";'],
+      ["a type nobody declares", "Status", ""],
+      ["an alias of an imported type", "Name", 'import { Nick } from "./nick";\ntype Name = Nick;'],
+      ["a conditional type", "Name", "type Name = Flags extends string ? string : null;"],
+      ["a type declared twice", "Name", "type Name = string;\nnamespace B { type Name = string; }"],
+      ["an alias of itself", "Name", "type Name = Name;"],
+      [
+        "values of an object that are no literals",
+        "Status",
+        `type Status = ${VALUES};\nconst Status = { a: A };`,
+      ],
+    ])("keeps both findings for %s", (_, type, declarations) => {
+      expect(refine(type, "request-property-became-not-nullable", declarations)).toBe("breaking");
+      expect(refine(type, "request-property-became-required", declarations)).toBe("breaking");
+    });
+
+    it("reads a type parameter as unknown, even with a type of its name", () => {
+      const declarations = "export interface T { a: string }\nexport interface Page<T> { item: T }";
+      expect(refine("Page", "request-property-became-required", declarations, "value/item")).toBe("breaking");
+    });
+
+    it.each([
+      ["an alias of a primitive", "PetId", "export type PetId = string;"],
+      ["an alias chain without semicolons", "PetId", "export type Id = string\nexport type PetId = Id\n"],
+      ["an interface", "Pet", "export interface Pet { name?: string }"],
+      ["a class", "Pet", "export class Pet { name?: string; }"],
+      ["an object type", "Pet", "export type Pet = { name?: string | null };"],
+      ["an intersection", "Pet", "interface Base { a: string }\nexport type Pet = Base & { name?: string };"],
+      ["a union of object types", "Pet", "interface Cat {}\ninterface Dog {}\ntype Pet = (Cat & Dog) | Dog;"],
+      ["an enum", "Status", "export enum Status { Active = 0, Sold = 1 }"],
+      ["a union of string literals", "Status", 'export type Status = "Active" | "Sold";'],
+      ["a union of numbers", "Status", "export type Status = 0 | 1 | -1;"],
+      ["an orval enum", "Status", `export type Status = ${VALUES};\n\n${OBJECT}`],
+      [
+        "an orval enum with parentheses",
+        "Status",
+        `export type Status = (typeof Status)[keyof typeof Status];\n${OBJECT}`,
+      ],
+      ["an alias of an array of nullable items", "Tags", "type Tag = string | null;\ntype Tags = Tag[];"],
+      ["a file, a date and a record", "Blob | Date | Record<string, unknown>", ""],
+      ["a moment of the date library", "moment.Moment", "import * as moment from 'moment';"],
+      ["a luxon date", "DateTime", 'import { DateTime, Duration } from "luxon";'],
+      ["an array of dictionaries", "{ [key: string]: string | null | undefined; }[]", ""],
+    ])("still proves %s", (_, type, declarations) => {
+      expect(refine(type, "request-property-became-not-nullable", declarations)).toBe("safe");
+      expect(refine(type, "request-property-became-required", declarations)).toBe("safe");
+    });
+  });
+
   describe("call sites that always send the property (issue #75)", () => {
     const allOf = notNullable("allOf[subschema #2]/daysOfWeek");
     const GENERATED = `
@@ -247,6 +342,80 @@ export class PetsClient {
       const { revisions } = refineFindings([allOf], [withSources(swaggie, screen)]);
       expect(revisions[0]?.finding.class).toBe("safe");
       expect(revisions[0]?.finding.evidence.at(-1)).toMatchObject({ path: "app/screen1.tsx", line: 1 });
+    });
+
+    describe("a client function that the generated client also calls itself", () => {
+      const ORVAL = `
+export interface CreatePetBody { name: string; tag?: string }
+export const createPet = (createPetBody: CreatePetBody, options?: SecondParameter<typeof customInstance>) => {
+  return customInstance<Pet>({ url: \`/api/pets\`, method: 'POST', data: createPetBody }, options);
+};
+export type CreatePetMutationResult = NonNullable<Awaited<ReturnType<typeof createPet>>>;
+export const getCreatePetMutationOptions = <TContext = unknown>(options?: { mutation?: Options<typeof createPet, TContext> }): Options<typeof createPet, TContext> => {
+  const mutationFn: MutationFunction<Awaited<ReturnType<typeof createPet>>, { data: CreatePetBody }> = (props) => {
+    const { data } = props ?? {};
+    return createPet(data, requestOptions);
+  };
+  return { mutationFn, ...mutationOptions };
+};
+export const useCreatePet = <TContext = unknown>(options?: { mutation?: Options<typeof createPet, TContext> }) => {
+  return useMutation(getCreatePetMutationOptions(options));
+};
+`;
+      const DIRECT = `export const seed = () => createPet({ name: "a", tag: "x" });`;
+      const refine = (client: string, ...texts: string[]) =>
+        refineFindings(
+          [finding({ ...notNullable("tag", "POST /api/pets"), id: "request-property-became-required" })],
+          [
+            usage({
+              model: readTypescriptClient(client),
+              sourceIdentifiers: new Set(texts.flatMap((text) => [...readIdentifiers(text)])),
+              sources: texts.map((text, index) => ({ path: `app/screen${index}.tsx`, text })),
+            }),
+          ],
+        ).revisions[0]?.finding;
+
+      it("keeps the class when the sources also send bodies through the hook", () => {
+        const refined = refine(
+          ORVAL,
+          DIRECT,
+          `const m = useCreatePet();\nm.mutate({ data: { name: "b" } });`,
+        );
+        expect(refined?.class).toBe("breaking");
+        expect(refined?.message).toContain(
+          "(client-usage: createPet is also called by useCreatePet of the generated client)",
+        );
+      });
+
+      it("still proves the direct calls when the sources do not use the hook", () => {
+        expect(refine(ORVAL, DIRECT)?.class).toBe("safe");
+      });
+
+      it.each([
+        [
+          "a helper inside the hook",
+          "const useAdd = () => { const run = (b) => createPet(b); return useM({ run }); };",
+        ],
+        ["a member of an object under another name", "export const useAdd = () => ({ add: createPet });"],
+        ["an alias", "export const add = createPet;"],
+        ["an object passed on", "export const useAdd = () => useRunner({ createPet });"],
+      ])("keeps the class when the function is reached through %s", (_, wrapper) => {
+        const client = `${ORVAL.slice(0, ORVAL.indexOf("export type CreatePetMutationResult"))}${wrapper}`;
+        expect(refine(client, DIRECT, "useAdd(); add({});")?.class).toBe("breaking");
+      });
+
+      it("still proves the calls of a function that a factory returns by its name", () => {
+        const client = `
+export interface CreatePetBody { name: string; tag?: string }
+export interface Shop { createPet: string; owner?: string }
+export const getPetApi = () => {
+  const createPet = (createPetBody: CreatePetBody) => axios.post(\`/api/pets\`, createPetBody, { data: createPetBody });
+  const listPets = () => axios.get(\`/api/pets\`);
+  return { listPets, createPet };
+};
+export const petApi = { createPet };`;
+        expect(refine(client, `getPetApi().createPet({ name: "a", tag: "x" });`)?.class).toBe("safe");
+      });
     });
 
     describe("says where the proof stopped (issue #84)", () => {
@@ -351,6 +520,130 @@ export class PetsClient {
     expect(revisions[0]?.finding.message).toContain("called by mobile@2.2.4");
   });
 
+  it("counts an operation as called when the client writes its path parameters with a colon", () => {
+    const model = readTypescriptClient(`
+const endpoints = makeApi([
+  { method: "delete", path: "/api/pets/:petId", alias: "deletePet", requestFormat: "json", response: z.void() },
+  { method: "get", path: "/api/pets/:petId/files/:file-name", alias: "getFile", response: File },
+  { method: "get", path: "/api/pets", alias: "listPets", response: z.array(Pet) },
+]);`);
+    const refine = (subject: string) =>
+      refineFindings([finding({ id: "api-path-removed-without-deprecation", subject })], [usage({ model })])
+        .revisions[0]?.finding.class;
+    expect(refine("DELETE /api/pets/{petId}")).toBe("breaking");
+    expect(refine("GET /api/pets/{petId}/files/{fileName}")).toBe("breaking");
+    expect(refine("GET /api/pets/{petId}")).toBe("safe");
+    expect(refine("POST /api/pets/{petId}:archive")).toBe("safe");
+  });
+
+  it.each([
+    ["a template hole", "fetch(`/api/pets${toQuery(params)}`, { method: 'GET' })", "GET /api/pets"],
+    ["a concatenation", 'fetch("/api/pets" + query, { method: "GET" })', "GET /api/pets"],
+    [
+      "a hole after a parameter",
+      "fetch(`/api/pets/${petId}${query}`, { method: 'GET' })",
+      "GET /api/pets/{petId}",
+    ],
+    [
+      "a hole after a mixed-case segment and no method",
+      "fetchJson<Pet[]>(`/pet/findByStatus${QS.query(QS.explode({ status }))}`, { ...options })",
+      "GET /pet/findByStatus",
+    ],
+  ])("counts an operation as called when the client appends its query string by %s", (_, call, subject) => {
+    const model = readTypescriptClient(`export const listPets = (params: Params) => ${call};`);
+    const refine = (called: string) =>
+      refineFindings([finding({ id: "response-property-removed", subject: called })], [usage({ model })])
+        .revisions[0]?.finding.class;
+    expect(refine(subject)).toBe("breaking");
+    expect(refine("GET /api/owners")).toBe("safe");
+    expect(refine(`${subject}/photos`)).toBe("safe");
+  });
+
+  it.each([
+    ["an axios call", "export const getProduct = (key: number) => axios.get(`/odata/Products(${key})`);"],
+    [
+      "a key of paths",
+      'export interface paths { "/odata/Products({key})": { get: operations["GetProduct"] } }',
+    ],
+  ])("counts an operation on an OData entity as called by %s", (_, client) => {
+    const model = readTypescriptClient(`${client}\nexport const ping = () => axios.get("/api/ping");`);
+    const refine = (subject: string) =>
+      refineFindings([finding({ id: "response-property-removed", subject })], [usage({ model })]).revisions[0]
+        ?.finding.class;
+    expect(refine("GET /odata/Products({key})")).toBe("breaking");
+    expect(refine("GET /odata/Orders({key})")).toBe("safe");
+  });
+
+  it.each([
+    ["a constant", 'const V = "v1";\nexport const load = (id: string) => axios.get(`/api/${V}/pets/${id}`);'],
+    [
+      "a joined constant",
+      'export const load = (id: string) => axios.get("/api/" + VERSION + "/pets/" + id);',
+    ],
+    ["a field", "class A { load(id: string) { return this.http.get(`/api/${this.version}/pets/${id}`); } }"],
+    [
+      "a variable of the function",
+      "export const load = (id: string) => { const v = getVersion(); return axios.get(`/api/${v}/pets/${id}`); };",
+    ],
+  ])("counts a literal segment of the spec as called where the client writes %s", (_, client) => {
+    const model = readTypescriptClient(client);
+    const refine = (subject: string) =>
+      refineFindings([finding({ id: "response-property-removed", subject })], [usage({ model })]).revisions[0]
+        ?.finding.class;
+    expect(model.operations.map(({ path }) => path)).toEqual(["/api/{}/pets/{}"]);
+    expect(refine("GET /api/v1/pets/{petId}")).toBe("breaking");
+    expect(refine("GET /api/v1/pets/mine")).toBe("safe");
+    expect(refine("GET /api/v1/owners/{id}")).toBe("safe");
+  });
+
+  it.each([
+    [
+      "a parameter",
+      "export const load = (id: string) => axios.get(`/api/pets/${encodeURIComponent(String(id))}`);",
+    ],
+    ["a member of a parameter", "export const load = (props: Props) => axios.get(`/api/pets/${props.id}`);"],
+    ["a destructured parameter", "export const load = ({ id }: Props) => axios.get(`/api/pets/${id}`);"],
+    [
+      "a destructured variable",
+      "export function load(props: Props) { const { id } = props; return axios.get(`/api/pets/${id}`); }",
+    ],
+    [
+      "a parameter of an option",
+      "export const useLoad = () => useQuery({ queryFn: ({ id }) => axios.get(`/api/pets/${id}`) });",
+    ],
+    ["a parameter without parentheses", "export const load = id => axios.get(`/api/pets/${id}`);"],
+    [
+      "a parameter of the function around",
+      "const api = (id: string) => ({ load: () => axios.get(`/api/pets/${id}`) });",
+    ],
+    [
+      "a loop",
+      "async function load(ids: string[]) { for (const id of ids) await axios.get(`/api/pets/${id}`); }",
+    ],
+  ])("does not take %s for a literal segment of the spec", (_, client) => {
+    const model = readTypescriptClient(client);
+    const refine = (subject: string) =>
+      refineFindings([finding({ id: "response-property-removed", subject })], [usage({ model })]).revisions[0]
+        ?.finding.class;
+    expect(refine("GET /api/pets/{petId}")).toBe("breaking");
+    expect(refine("GET /api/pets/mine")).toBe("safe");
+  });
+
+  it("counts the root path of the API as called", () => {
+    const refine = (client: string) =>
+      refineFindings(
+        [finding({ id: "response-property-removed", subject: "GET /" })],
+        [usage({ model: readTypescriptClient(client) })],
+      ).revisions[0]?.finding.class;
+    for (const call of ['axios.get("/")', "fetch(`${base}/`)", 'send({ url: base + "/", method: "GET" })']) {
+      expect(refine(`export const root = () => ${call};`)).toBe("breaking");
+    }
+    expect(refine('export interface paths { "/": { get: operations["Root"] } }')).toBe("breaking");
+    const separators =
+      'const key = [a, b].join("/");\nconst first = path.split("/")[0];\nexport const load = () => axios.get("/api");';
+    expect(refine(separators)).toBe("safe");
+  });
+
   it("uses sources to tell called functions from generated ones", () => {
     const subject = "POST /api/pets/{petId}/medications";
     const removed = finding({ id: "api-path-removed-without-deprecation", subject });
@@ -382,6 +675,43 @@ export const listMedications = (petId: string) => axios.get(\`/api/pets/\${petId
     expect(refine("GET /api/pets/{petId}/medications")).toMatchObject({
       class: "safe",
       reclassified: { reason: "not called by mobile@2.2.4" },
+    });
+  });
+
+  describe("a client whose functions take their URL from a function that returns it", () => {
+    const FETCH = `
+export interface CreatePet { name: string }
+export const getListPetsUrl = () => { return \`/api/pets\` }
+export const listPets = (options?: RequestInit) => customFetch<Pet[]>(getListPetsUrl(), { ...options, method: 'GET' });
+export const getCreatePetUrl = () => { return \`/api/pets\` }
+export const createPet = (createPetBody: CreatePet) =>
+  customFetch<Pet>(getCreatePetUrl(), { method: 'POST', body: JSON.stringify(createPetBody) });
+`;
+    const refine = (id: string, sourceIdentifiers?: string[]) =>
+      refineFindings(
+        [finding({ id, subject: "POST /api/pets", message: "the request property `name` changed" })],
+        [
+          usage({
+            model: readTypescriptClient(FETCH),
+            ...(sourceIdentifiers === undefined ? {} : { sourceIdentifiers: new Set(sourceIdentifiers) }),
+          }),
+        ],
+      ).revisions[0]?.finding.class;
+
+    it("calls only the operations whose function the sources name", () => {
+      expect(refine("api-removed-without-deprecation", ["listPets"])).toBe("safe");
+      expect(refine("api-removed-without-deprecation", ["createPet"])).toBe("breaking");
+      expect(refine("api-removed-without-deprecation")).toBe("breaking");
+    });
+
+    it("counts a URL the sources take themselves as called with every method", () => {
+      expect(refine("api-removed-without-deprecation", ["listPets", "getListPetsUrl"])).toBe("breaking");
+      expect(refine("request-property-became-required", ["createPet", "getCreatePetUrl"])).toBe("breaking");
+    });
+
+    it("proves a property from the type of the request's body", () => {
+      expect(refine("request-property-became-required", ["createPet"])).toBe("safe");
+      expect(refine("request-property-became-required")).toBe("safe");
     });
   });
 
@@ -420,7 +750,32 @@ describe("isSamePath", () => {
     ["/api/pets", "/api/pets/{}", false],
     ["/{}", "/api/pets/{}", false],
     ["/apipets", "/api/pets", false],
+    ["/pets{}", "/api/pets", true],
+    ["/api/pets{}", "/api/pets/{}", false],
+    ["/api/pets/{}", "/api/pets", false],
+    ["/api/pets/{}", "/api/pets/mine", false],
+    ["/api/{=}/pets", "/api/v1/pets", true],
+    ["/api/{=}/pets", "/api/{}/pets", true],
+    ["/api/v{=}/pets/{}", "/shop/api/v2/pets/{}", true],
+    ["/api/v{=}/pets", "/api/next/pets", false],
+    ["/shop/{=}/pets", "/v1/pets", true],
+    ["/api/{=}/pets", "/api/v1/pets/mine", false],
+    ["/{=}", "/api/pets", false],
+    ["/{=}", "/pets", true],
+    ["/api/pets{=}", "/api/pets", true],
   ])("%s against %s is %s", (client, spec, expected) => {
     expect(isSamePath(client, spec)).toBe(expected);
+  });
+});
+
+describe("normalizePath", () => {
+  it.each([
+    ["/api/Pets/{PetId}/x/", "/api/pets/{}/x"],
+    ["/api/pets/:petId/x?a=1", "/api/pets/{}/x"],
+    ["/api/Pets(${petId})", "/api/pets({})"],
+    ["/api/pets/{petId}:archive", "/api/pets/{}:archive"],
+    ["/api/pets:batchGet", "/api/pets:batchget"],
+  ])("reads %s as %s", (path, expected) => {
+    expect(normalizePath(path)).toBe(expected);
   });
 });

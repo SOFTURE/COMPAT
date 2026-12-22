@@ -50,6 +50,24 @@ describe("parseEfScript", () => {
     });
   });
 
+  it.each(['"migration_id"', "migration_id"])("reads a guard on the snake_case column %s", (column) => {
+    const guard = (sql: string) =>
+      `DO $EF$\nBEGIN\n    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE ${column} = 'A') THEN\n    ${sql}\n    END IF;\nEND $EF$;\n`;
+    const text = [
+      'CREATE TABLE IF NOT EXISTS "__EFMigrationsHistory" (migration_id character varying(150) NOT NULL);',
+      "START TRANSACTION;",
+      guard("ALTER TABLE pets DROP COLUMN url;"),
+      guard("INSERT INTO \"__EFMigrationsHistory\" (migration_id, product_version) VALUES ('A', '9.0.0');"),
+      "COMMIT;",
+    ].join("\n");
+    const parsed = parseEfScript(text, "postgres", HISTORY);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(
+      parsed.value.migrations.map(({ id, statements }) => [id, statements.map(({ sql }) => sql)]),
+    ).toEqual([["A", ["ALTER TABLE pets DROP COLUMN url"]]]);
+    expect(parsed.value.unguarded).toEqual([]);
+  });
+
   it("returns no migrations for an empty script", () => {
     expect(parseEfScript(" \n", "postgres", HISTORY)).toEqual({
       ok: true,

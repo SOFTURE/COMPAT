@@ -38,6 +38,11 @@ export function escapeRegExp(text: string): string {
 
 const TEMPLATE_PART = /\{([A-Za-z0-9_-]+)\}/g;
 
+/** A composed template with the value of every `{part}` in place. */
+export function fillTemplate(template: string, getPart: (part: string) => string): string {
+  return template.replace(TEMPLATE_PART, (_, part: string) => getPart(part));
+}
+
 /** The `{part}` names of a composed template, in order of appearance. */
 export function getTemplateParts(template: string): string[] {
   return [...template.matchAll(TEMPLATE_PART)].map((match) => match[1] as string);

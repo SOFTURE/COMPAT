@@ -3,9 +3,13 @@ import {
   applyAccept,
   type ClassifiedFinding,
   classifyMigrations,
+  findUnprovenSafe,
   getBaseExplicitIds,
+  getCreatedObjects,
+  getCreatedTables,
   type Migration,
 } from "../../../src/layers/sql-migrations/classify.js";
+import { ObjectList } from "../../../src/layers/sql-migrations/object-list.js";
 import { type SqlDialect, splitStatements } from "../../../src/sql/statements.js";
 
 const REVISION = { side: "revision" as const, ref: "v2", commit: "c".repeat(40) };
@@ -16,13 +20,14 @@ function migration(id: string, sql: string, dialect: SqlDialect = "postgres"): M
 
 function classify(
   migrations: Migration[],
-  options: { dialect?: SqlDialect; baseTables?: string[] } = {},
+  options: { dialect?: SqlDialect; baseTables?: string[]; baseObjects?: ObjectList } = {},
 ): ClassifiedFinding[] {
   return classifyMigrations({
     sourceName: "app",
     dialect: options.dialect ?? "postgres",
     migrations,
     baseTables: new Set(options.baseTables ?? []),
+    baseObjects: options.baseObjects ?? new ObjectList(),
     revision: REVISION,
   });
 }
@@ -208,6 +213,18 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it("reads DbUp's $schema$ qualifier in Postgres as a name, not as a dollar quote", () => {
+    const sql = [
+      "ALTER TABLE $schema$.users DROP COLUMN legacy;",
+      "CREATE FUNCTION f() RETURNS int AS $schema$ SELECT 1; $schema$ LANGUAGE sql;",
+      "DROP TABLE $schema$.sessions;",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql)]))).toEqual([
+      "drop-column breaking 0002: $schema$.users.legacy",
+      "drop-table breaking 0002: $schema$.sessions",
+    ]);
+  });
+
   it("gives no finding for T-SQL temp tables and table variables", () => {
     const sql = [
       "CREATE TABLE #s (Id int NOT NULL)",
@@ -270,6 +287,23 @@ describe("classifyMigrations", () => {
     expect(summary(classify([migration("0002", sql)]))[1]).toBe("add-unique-index safe 0002: Pets");
   });
 
+  it.each<[string, SqlDialect, string]>([
+    [
+      "a T-SQL IF",
+      "sqlserver",
+      "IF OBJECT_ID(N'dbo.Orders', N'U') IS NULL\n  CREATE TABLE dbo.Orders (Id int, Legacy int)\nGO\n",
+    ],
+    [
+      "a Postgres DO block",
+      "postgres",
+      "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = 'orders') THEN CREATE TABLE dbo.orders (id int); END IF; END $$;\n",
+    ],
+  ])("does not treat a base table created again behind %s as new", (_name, dialect, create) => {
+    const sql = `${create}ALTER TABLE dbo.Orders DROP COLUMN Legacy;`;
+    const items = classify([migration("0002", sql, dialect)], { dialect, baseTables: ["dbo.orders"] });
+    expect(summary(items)[1]).toBe("drop-column breaking 0002: dbo.Orders.Legacy");
+  });
+
   it("follows a rename of a table created by the new migrations", () => {
     const items = classify([
       migration("0002", 'CREATE TABLE "a" ("id" int);'),
@@ -290,6 +324,233 @@ describe("classifyMigrations", () => {
       "object-redefined needs-action 0002: v_pets",
       "drop-object breaking 0002: v_old",
     ]);
+  });
+
+  it("reads a type replaced through renames as a redefinition and ignores the name of the new one", () => {
+    const sql = [
+      "CREATE TYPE \"Status_new\" AS ENUM ('a');",
+      'ALTER TYPE "Status" RENAME TO "Status_old";',
+      'ALTER TYPE "Status_new" RENAME TO "Status";',
+    ];
+    expect(summary(classify([migration("0002", sql.join("\n"))]))).toEqual([
+      "object-redefined needs-action 0002: Status",
+    ]);
+  });
+
+  it("gives no finding for dropping the name that these migrations gave a type", () => {
+    const sql = [
+      "ALTER TYPE status RENAME TO status_old;",
+      "CREATE TYPE status AS ENUM ('a');",
+      "DROP TYPE status_old;",
+    ];
+    expect(summary(classify([migration("0002", sql.join("\n"))]))).toEqual([
+      "object-redefined needs-action 0002: status",
+    ]);
+  });
+
+  it.each([
+    [
+      "renamed onto the old name",
+      "ALTER TYPE s RENAME TO s_old; CREATE TYPE s_new AS ENUM ('a'); ALTER TYPE s_new RENAME TO s; DROP TYPE s;",
+      ["object-redefined needs-action 0002: s", "drop-object breaking 0002: s"],
+    ],
+    [
+      "created again and renamed away",
+      "DROP VIEW v; CREATE VIEW v AS SELECT 1; ALTER VIEW v RENAME TO w;",
+      ["object-redefined needs-action 0002: v", "drop-object breaking 0002: v"],
+    ],
+  ])("reports an object that takes an old name and loses it: %s", (_, sql, expected) => {
+    expect(summary(classify([migration("0002", sql)]))).toEqual(expected);
+  });
+
+  it.each<[string, SqlDialect, string]>([
+    [
+      "a helper function",
+      "postgres",
+      "CREATE FUNCTION slugify(t text, size int DEFAULT 5) RETURNS text AS $$ SELECT lower(t) $$ LANGUAGE sql;\nSELECT slugify('A');\nDROP FUNCTION slugify(text, integer);",
+    ],
+    ["a view", "postgres", "CREATE VIEW v AS SELECT 1;\nDROP VIEW v;\nCREATE VIEW v AS SELECT 2;"],
+    ["a schema with its content", "postgres", "CREATE SCHEMA staging;\nDROP SCHEMA staging CASCADE;"],
+    [
+      "an enum under its next name",
+      "postgres",
+      "CREATE TYPE a AS ENUM ('x');\nALTER TYPE a RENAME TO b;\nALTER TYPE b RENAME VALUE 'x' TO 'y';\nALTER TYPE b ADD VALUE 'z';\nDROP TYPE b;",
+    ],
+    [
+      "a function of the session's own schema",
+      "postgres",
+      "CREATE OR REPLACE FUNCTION pg_temp.f() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;\nDROP FUNCTION pg_temp.f();",
+    ],
+    [
+      "a helper procedure",
+      "sqlserver",
+      "CREATE PROCEDURE dbo.Fix AS SELECT 1\nGO\nEXEC dbo.Fix\nGO\nDROP PROC dbo.Fix\nGO",
+    ],
+    [
+      "a temporary procedure",
+      "sqlserver",
+      "CREATE OR ALTER PROCEDURE #Fix AS SELECT 1\nGO\nDROP PROCEDURE #Fix\nGO",
+    ],
+    [
+      "a view of an EXEC text",
+      "sqlserver",
+      "EXEC(N'CREATE VIEW dbo.V AS SELECT 1 AS A')\nGO\nDROP VIEW dbo.V",
+    ],
+  ])("gives no finding for changing and dropping %s that these migrations create", (_name, dialect, sql) => {
+    const items = classify([migration("0002", sql, dialect)], { dialect });
+    expect(summary(items).filter((line) => !line.startsWith("create-schema"))).toEqual([]);
+  });
+
+  it.each<[string, SqlDialect, string, string]>([
+    [
+      "an older overload of a new function",
+      "postgres",
+      "CREATE FUNCTION f(a int, b int) RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;\nDROP FUNCTION f(int);",
+      "f",
+    ],
+    [
+      "an older overload of a renamed function",
+      "postgres",
+      "ALTER FUNCTION g(int) RENAME TO f;\nDROP FUNCTION f(text);",
+      "f",
+    ],
+    [
+      "a view that another statement dropped before",
+      "postgres",
+      "DROP VIEW v;\nCREATE VIEW v AS SELECT 1;\nDROP VIEW v;",
+      "v",
+    ],
+    [
+      "a type that a DO block may have found",
+      "postgres",
+      "DO $$ BEGIN CREATE TYPE st AS ENUM ('a'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;\nDROP TYPE st;",
+      "st",
+    ],
+    [
+      "a type that a T-SQL IF may have found",
+      "sqlserver",
+      "IF TYPE_ID(N'dbo.IdList') IS NULL\n  CREATE TYPE dbo.IdList AS TABLE (Id int)\nGO\nDROP TYPE dbo.IdList",
+      "dbo.IdList",
+    ],
+    [
+      "a view that a one-line T-SQL IF may have found",
+      "sqlserver",
+      "IF @isNew = 1 EXEC(N'CREATE VIEW dbo.V AS SELECT 1 AS A')\nGO\nDROP VIEW dbo.V",
+      "dbo.V",
+    ],
+  ])("keeps the drop of %s breaking", (_name, dialect, sql, object) => {
+    const items = classify([migration("0002", sql, dialect)], { dialect });
+    expect(summary(items).at(-1)).toBe(`drop-object breaking 0002: ${object}`);
+  });
+
+  it("makes the drop and the changes of a table that SELECT INTO created safe", () => {
+    const sql = "SELECT * INTO dbo.Pets_Copy FROM dbo.Pets\nDROP TABLE dbo.Pets_Copy\nDROP TABLE dbo.Pets";
+    expect(summary(classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" }))).toEqual([
+      "create-table safe 0002: dbo.Pets_Copy",
+      "drop-table safe 0002: dbo.Pets_Copy",
+      "drop-table breaking 0002: dbo.Pets",
+    ]);
+  });
+
+  it("keeps changes breaking after a new table took the name of an older one", () => {
+    const sql = [
+      "SELECT * INTO dbo.Tmp_Pets FROM dbo.Pets",
+      "DROP TABLE dbo.Pets",
+      "EXEC sp_rename 'dbo.Tmp_Pets', 'Pets'",
+      "ALTER TABLE dbo.Pets DROP COLUMN Url",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" }))).toEqual([
+      "create-table safe 0002: dbo.Tmp_Pets",
+      "drop-table breaking 0002: dbo.Pets",
+      "rename-table safe 0002: dbo.Tmp_Pets",
+      "drop-column breaking 0002: dbo.Pets.Url",
+    ]);
+  });
+
+  it("does not read a variable that PL/pgSQL SELECT INTO fills as a table", () => {
+    const sql = "DO $$ DECLARE n int; BEGIN SELECT count(*) INTO n FROM pets; DROP TABLE n; END $$;";
+    expect(summary(classify([migration("0002", sql)]))).toEqual(["drop-table breaking 0002: n"]);
+  });
+
+  it("reads every branch of a PL/pgSQL CASE, but not the later handlers of an exception", () => {
+    const sql = [
+      "DO $$ BEGIN",
+      "  CASE WHEN true THEN DROP TABLE a;",
+      "  WHEN 1 > 2 THEN DROP TABLE b;",
+      "  ELSE DROP TABLE c; END CASE;",
+      "  CASE n WHEN 1 THEN NULL; WHEN 2 THEN DROP TABLE e; END CASE;",
+      "EXCEPTION WHEN undefined_table THEN NULL;",
+      "  WHEN others THEN DELETE FROM d;",
+      "END $$;",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql)]))).toEqual([
+      "drop-table breaking 0002: a",
+      "drop-table breaking 0002: b",
+      "drop-table breaking 0002: c",
+      "drop-table breaking 0002: e",
+    ]);
+  });
+
+  it("knows a new T-SQL table with a space in its name after a column rename", () => {
+    const sql =
+      "CREATE TABLE [Order Details] (Id int)\nEXEC sp_rename N'[Order Details].[Id]', N'Key', N'COLUMN'";
+    expect(summary(classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" }))[1]).toBe(
+      "rename-column safe 0002: Order Details.Id",
+    );
+  });
+
+  it("gives no finding for moving a new view, or renaming its columns", () => {
+    const sql =
+      "CREATE VIEW v AS SELECT 1 AS a;\nALTER VIEW v RENAME COLUMN a TO b;\nALTER VIEW v SET SCHEMA app;\nDROP VIEW app.v;";
+    expect(classify([migration("0002", sql)])).toEqual([]);
+  });
+
+  it("keeps a renamed value of an enum that takes an older enum's name breaking", () => {
+    const sql = [
+      "CREATE TYPE st_new AS ENUM ('a');",
+      "ALTER TYPE st RENAME TO st_old;",
+      "ALTER TYPE st_new RENAME TO st;",
+      "ALTER TYPE st RENAME VALUE 'a' TO 'b';",
+    ];
+    expect(summary(classify([migration("0002", sql.join("\n"))])).at(-1)).toBe(
+      "enum-value-renamed breaking 0002: st",
+    );
+  });
+
+  it("counts the drop of an object created without a base migration as unproven", () => {
+    const options = {
+      sourceName: "app",
+      dialect: "postgres" as const,
+      migrations: [migration("0001", "CREATE VIEW v AS SELECT 1;"), migration("0002", "DROP VIEW v;")],
+      baseTables: new Set<string>(),
+      baseObjects: new ObjectList(),
+      revision: REVISION,
+    };
+    expect(summary(findUnprovenSafe(classifyMigrations(options), options))).toEqual([
+      "drop-object breaking 0002: v",
+    ]);
+  });
+
+  it("does not read the permissions of a T-SQL GRANT as statements", () => {
+    const sql =
+      "GRANT SELECT,\n  INSERT,\n  UPDATE,\n  DELETE ON SCHEMA::dbo TO app\nDENY\n  DELETE ON dbo.t TO app\nDROP TABLE a";
+    const items = classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" });
+    expect(summary(items)).toEqual(["drop-table breaking 0002: a"]);
+  });
+
+  it("reports the rename of a view that CREATE OR REPLACE may have found", () => {
+    const sql = "CREATE OR REPLACE VIEW v AS SELECT 1;\nALTER VIEW v RENAME TO w;";
+    expect(summary(classify([migration("0002", sql)]))).toEqual(["drop-object breaking 0002: v"]);
+  });
+
+  it("gives no finding for a temp table named with its database", () => {
+    const sql = "DROP TABLE IF EXISTS tempdb..#x";
+    expect(classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" })).toEqual([]);
+  });
+
+  it("reports every view of a DROP list that is not created again", () => {
+    const items = classify([migration("0002", "DROP VIEW a, b;\nCREATE VIEW a AS SELECT 1;")]);
+    expect(summary(items)).toEqual(["object-redefined needs-action 0002: a", "drop-object breaking 0002: b"]);
   });
 
   it("merges single-row explicit-id inserts into one finding per migration and table", () => {
@@ -385,6 +646,60 @@ describe("classifyMigrations", () => {
     expect(summary(classify([identity, later], { dialect: "sqlserver" }))).toEqual([
       "insert-explicit-id needs-action A: Breeds",
     ]);
+  });
+
+  describe("routines that the migrations define and use", () => {
+    const HELPER =
+      "CREATE FUNCTION app.migrate(a int) RETURNS void AS $$ BEGIN ALTER TABLE users DROP COLUMN x; END $$ LANGUAGE plpgsql;\n";
+    const check = (sql: string, dialect: SqlDialect = "postgres") =>
+      classify([migration("A", sql, dialect)], { dialect });
+    const REPORTED = "unreadable-sql needs-action A: app.migrate";
+
+    it.each([
+      ["run", "SELECT app.migrate(1);\nDROP FUNCTION app.migrate(int);"],
+      ["run in a DO block", "DO $x$ BEGIN\nPERFORM app.migrate(1); END $x$;"],
+      ["dropped", "DROP FUNCTION app.migrate;"],
+    ])("reports one with a statement to check that is %s", (_, use) => {
+      expect(summary(check(HELPER + use))).toEqual([REPORTED]);
+    });
+
+    it("points at the first use and names the first statement to check", () => {
+      const [item] = check(`${HELPER}SELECT app.migrate(1);\nSELECT app.migrate(2);`);
+      expect(item?.finding.message).toBe(
+        "runs function app.migrate, which these migrations define; its body is not classified: check by hand what it does (the first statement to check is drop-column on users.x)",
+      );
+      expect(item?.finding.evidence).toEqual([{ ...REVISION, path: "db/A.sql", line: 2 }]);
+    });
+
+    it("reports a T-SQL temporary procedure", () => {
+      const sql =
+        "CREATE PROCEDURE #Fix @a AS int AS\nBEGIN\n  SET NOCOUNT ON\n  UPDATE dbo.Users SET A = @a\nEND\nGO\nEXEC #Fix 1\nGO\nDROP PROCEDURE #Fix";
+      expect(summary(check(sql, "sqlserver"))).toEqual(["unreadable-sql needs-action A: #Fix"]);
+    });
+
+    it.each([
+      ["only defined", HELPER],
+      ["used by a trigger", `${HELPER}CREATE TRIGGER t BEFORE INSERT ON a EXECUTE FUNCTION app.migrate();`],
+      ["defined again after its drop", `${HELPER}DROP FUNCTION app.migrate(int);\n${HELPER}`],
+      [
+        "without a statement to check",
+        "CREATE FUNCTION app.migrate() RETURNS void AS $$ BEGIN EXECUTE format('CREATE TABLE %I (id int)', 'p'); END $$ LANGUAGE plpgsql;\nSELECT app.migrate();",
+      ],
+    ])("gives no finding for one that is %s", (_, sql) => {
+      expect(summary(check(sql))).toEqual([]);
+    });
+
+    it("gives no finding when the body changes only what the migrations created", () => {
+      const sql =
+        "CREATE TABLE n (id int);\nCREATE FUNCTION fill() RETURNS void AS $$ UPDATE n SET id = 1 $$ LANGUAGE sql;\nSELECT fill();";
+      expect(summary(check(sql))).toEqual(["create-table safe A: n"]);
+    });
+
+    it("tells overloads of a dropped function apart", () => {
+      expect(summary(check(`${HELPER}DROP FUNCTION app.migrate(text);`))).toEqual([
+        "drop-object breaking A: app.migrate",
+      ]);
+    });
   });
 
   it("reports nested EXEC statements at the line of the EXEC", () => {
@@ -486,6 +801,381 @@ describe("classifyMigrations wrappers and order (impl review)", () => {
   });
 });
 
+describe("classifyMigrations columns added by the new migrations", () => {
+  const changesOf = (sql: string[], dialect: SqlDialect = "postgres", baseTables: string[] = []) =>
+    summary(
+      classify(
+        sql.map((text, index) => migration(`000${index + 2}`, text, dialect)),
+        { dialect, baseTables },
+      ),
+    );
+
+  it("reports a NOT NULL column whose default a later migration drops as required", () => {
+    const items = classify([
+      migration("0002", "ALTER TABLE users ADD COLUMN status text NOT NULL DEFAULT 'active';"),
+      migration("0003", "\nALTER TABLE users ALTER COLUMN status DROP DEFAULT;"),
+    ]);
+    expect(summary(items)).toEqual([
+      "add-required-column breaking 0002: users.status",
+      "drop-default needs-action 0003: users.status",
+    ]);
+    expect(items[0]?.finding.message).toBe(
+      "adds users.status as NOT NULL and drops its default later: inserts by old builds do not set it and fail",
+    );
+    expect(items[0]?.finding.evidence).toEqual([
+      { ...REVISION, path: "db/0002.sql", line: 1 },
+      { ...REVISION, path: "db/0003.sql", line: 2 },
+    ]);
+  });
+
+  it.each([
+    ["DROP CONSTRAINT", "ALTER TABLE dbo.Users DROP CONSTRAINT DF_tmp"],
+    ["DROP without CONSTRAINT", "ALTER TABLE dbo.Users DROP DF_tmp"],
+    ["a DROP list", "ALTER TABLE [dbo].[Users] DROP CONSTRAINT [CK_x], [df_tmp], COLUMN [Old]"],
+  ])("reads the named T-SQL default dropped by %s", (_name, drop) => {
+    const add = "ALTER TABLE dbo.Users ADD Status int NOT NULL CONSTRAINT DF_tmp DEFAULT (0)";
+    expect(changesOf([`${add}\nGO\n${drop}\nGO`], "sqlserver")[0]).toBe(
+      "add-required-column breaking 0002: dbo.Users.Status",
+    );
+  });
+
+  it("follows a renamed column to the drop of its default", () => {
+    const sql = [
+      "ALTER TABLE users ADD COLUMN state text NOT NULL DEFAULT 'a';",
+      "ALTER TABLE users RENAME COLUMN state TO status;",
+      "ALTER TABLE users ALTER COLUMN status DROP DEFAULT;",
+    ];
+    expect(changesOf(sql)[0]).toBe("add-required-column breaking 0002: users.state");
+  });
+
+  it.each<[string, SqlDialect, string]>([
+    ["is set again", "postgres", "ALTER TABLE t ALTER c DROP DEFAULT; ALTER TABLE t ALTER c SET DEFAULT 1;"],
+    ["is dropped with NOT NULL", "postgres", "ALTER TABLE t ALTER c DROP DEFAULT, ALTER c DROP NOT NULL;"],
+    ["is dropped with the column", "postgres", "ALTER TABLE t ALTER c DROP DEFAULT; ALTER TABLE t DROP c;"],
+    [
+      "is replaced",
+      "sqlserver",
+      "ALTER TABLE t DROP CONSTRAINT d; ALTER TABLE t ADD CONSTRAINT e DEFAULT 1 FOR c;",
+    ],
+    [
+      "is dropped for a nullable column",
+      "sqlserver",
+      "ALTER TABLE t DROP CONSTRAINT d; ALTER TABLE t ALTER COLUMN c int NULL;",
+    ],
+    ["stays and another constraint goes", "sqlserver", "ALTER TABLE t DROP CONSTRAINT other;"],
+  ])("keeps the added column safe when its default %s", (_name, dialect, later) => {
+    const add = "ALTER TABLE t ADD c int NOT NULL CONSTRAINT d DEFAULT 0;";
+    expect(changesOf([add, later], dialect)[0]).toBe("add-column safe 0002: t.c");
+  });
+
+  it("makes later changes of an added column safe, through renames of the column and its table", () => {
+    const items = classify([
+      migration("0002", 'ALTER TABLE "users" ADD COLUMN "nick" text;'),
+      migration("0003", 'ALTER TABLE "users" RENAME COLUMN "nick" TO "alias";'),
+      migration("0004", 'ALTER TABLE "users" ALTER COLUMN "alias" SET DATA TYPE varchar(40);'),
+      migration("0005", "ALTER TABLE users RENAME TO people;\nALTER TABLE people DROP COLUMN alias;"),
+    ]);
+    expect(summary(items)).toEqual([
+      "add-column safe 0002: users.nick",
+      "rename-column safe 0003: users.nick",
+      "change-column-type safe 0004: users.alias",
+      "rename-table breaking 0005: users",
+      "drop-column safe 0005: people.alias",
+    ]);
+    expect(items[1]?.finding.message).toBe(
+      "renames column users.nick; the column is added by these migrations, so no old build uses it",
+    );
+  });
+
+  it("makes a T-SQL type change of an added column safe unless it adds NOT NULL", () => {
+    const sql = [
+      "ALTER TABLE t ADD a int NULL, b int NOT NULL DEFAULT 0",
+      "ALTER TABLE t ALTER COLUMN a bigint NULL",
+      "ALTER TABLE t ALTER COLUMN b bigint NOT NULL",
+      "ALTER TABLE t ALTER COLUMN a bigint NOT NULL",
+      "EXEC sp_rename 't.a', 'c', 'COLUMN'",
+    ].join("\n");
+    expect(changesOf([sql], "sqlserver").slice(2)).toEqual([
+      "alter-column safe 0002: t.a",
+      "alter-column safe 0002: t.b",
+      "alter-column breaking 0002: t.a",
+      "rename-column safe 0002: t.a",
+    ]);
+  });
+
+  it("keeps SET NOT NULL on an added column breaking", () => {
+    const sql = "ALTER TABLE t ADD c int; ALTER TABLE t ALTER c SET NOT NULL;";
+    expect(changesOf([sql])[1]).toBe("set-not-null breaking 0002: t.c");
+  });
+
+  it.each<[string, SqlDialect, string]>([
+    ["IF NOT EXISTS", "postgres", "ALTER TABLE t ADD COLUMN IF NOT EXISTS c int;"],
+    [
+      "a DO block",
+      "postgres",
+      "DO $$ BEGIN ALTER TABLE t ADD c int; EXCEPTION WHEN duplicate_column THEN NULL; END $$;",
+    ],
+    ["COL_LENGTH", "sqlserver", "IF COL_LENGTH('t', 'c') IS NULL\nBEGIN\n  ALTER TABLE t ADD c int;\nEND;"],
+    [
+      "a variable",
+      "sqlserver",
+      "DECLARE @n int = (SELECT COUNT(*) FROM sys.columns WHERE name = 'c')\nIF @n = 0\n  ALTER TABLE t ADD c int;",
+    ],
+  ])("keeps the class of later changes when %s says the column may exist", (_name, dialect, add) => {
+    const found = changesOf([`${add}\nALTER TABLE t DROP COLUMN c;`], dialect);
+    expect(found).toEqual(["add-column safe 0002: t.c", "drop-column breaking 0002: t.c"]);
+  });
+
+  it("keeps the class of later changes when an older column had the name", () => {
+    const sql = [
+      "ALTER TABLE t ADD total_new int;",
+      "ALTER TABLE t DROP COLUMN total;",
+      "ALTER TABLE t RENAME COLUMN total_new TO total;",
+      "ALTER TABLE t ALTER COLUMN total TYPE bigint;",
+      "ALTER TABLE t DROP COLUMN old;",
+      "ALTER TABLE t ADD old int;",
+      "ALTER TABLE t DROP COLUMN old;",
+    ];
+    expect(changesOf([sql.join("\n")])).toEqual([
+      "add-column safe 0002: t.total_new",
+      "drop-column breaking 0002: t.total",
+      "rename-column safe 0002: t.total_new",
+      "change-column-type breaking 0002: t.total",
+      "drop-column breaking 0002: t.old",
+      "add-column safe 0002: t.old",
+      "drop-column breaking 0002: t.old",
+    ]);
+  });
+
+  /** What EF Core writes before every T-SQL change of a column: it drops the default, whatever its name is. */
+  const efDefaultDrop = (table: string, column: string, variable = "@var0") => `DECLARE ${variable} sysname;
+SELECT ${variable} = [d].[name]
+FROM [sys].[default_constraints] [d]
+INNER JOIN [sys].[columns] [c] ON [d].[parent_column_id] = [c].[column_id] AND [d].[parent_object_id] = [c].[object_id]
+WHERE ([d].[parent_object_id] = OBJECT_ID(N'[${table}]') AND [c].[name] = N'${column}');
+IF ${variable} IS NOT NULL EXEC(N'ALTER TABLE [${table}] DROP CONSTRAINT [' + ${variable} + '];');`;
+  const EF_ADD = "ALTER TABLE [Orders] ADD [Code] nvarchar(max) NOT NULL DEFAULT N'';";
+
+  it("reports a required column whose default EF Core drops to alter the column", () => {
+    const items = classify(
+      [
+        migration("0002", EF_ADD, "sqlserver"),
+        migration(
+          "0003",
+          `${efDefaultDrop("Orders", "Code")}\nALTER TABLE [Orders] ALTER COLUMN [Code] nvarchar(20) NOT NULL;`,
+          "sqlserver",
+        ),
+      ],
+      { dialect: "sqlserver" },
+    );
+    expect(summary(items)).toEqual([
+      "add-required-column breaking 0002: Orders.Code",
+      "alter-column safe 0003: Orders.Code",
+    ]);
+    expect(items[0]?.finding.evidence).toEqual([
+      { ...REVISION, path: "db/0002.sql", line: 1 },
+      { ...REVISION, path: "db/0003.sql", line: 6 },
+    ]);
+  });
+
+  it.each<[string, string, string[]]>([
+    [
+      "of another column",
+      `${efDefaultDrop("Orders", "Status")}\nALTER TABLE [Orders] ALTER COLUMN [Status] int NULL;\nEXEC sp_rename N'[Orders].[Code]', N'Number', N'COLUMN';`,
+      ["alter-column breaking 0003: Orders.Status", "rename-column safe 0003: Orders.Code"],
+    ],
+    [
+      "of a column of another table",
+      `${efDefaultDrop("Pets", "Code")}\nEXEC sp_rename N'[Orders].[Code]', N'Number', N'COLUMN';`,
+      ["rename-column safe 0003: Orders.Code"],
+    ],
+    [
+      "that gets another one",
+      `${efDefaultDrop("Orders", "Code")}\nALTER TABLE [Orders] ALTER COLUMN [Code] nvarchar(20) NOT NULL;\nALTER TABLE [Orders] ADD DEFAULT N'x' FOR [Code];`,
+      ["alter-column safe 0003: Orders.Code"],
+    ],
+    [
+      "of a column that becomes nullable",
+      `${efDefaultDrop("Orders", "Code")}\nALTER TABLE [Orders] ALTER COLUMN [Code] nvarchar(20) NULL;`,
+      ["alter-column safe 0003: Orders.Code"],
+    ],
+    [
+      "of a column that is dropped",
+      `${efDefaultDrop("Orders", "Code")}\nALTER TABLE [Orders] DROP COLUMN [Code];`,
+      ["drop-column safe 0003: Orders.Code"],
+    ],
+    [
+      "next to a named constraint",
+      "ALTER TABLE [Orders] DROP CONSTRAINT [FK_Orders_Shops_ShopId];\nEXEC sp_rename N'[Orders].[Code]', N'Number', N'COLUMN';",
+      ["rename-column safe 0003: Orders.Code"],
+    ],
+  ])("keeps an added T-SQL column safe when EF Core drops the default %s", (_name, later, expected) => {
+    expect(changesOf([EF_ADD, later], "sqlserver")).toEqual([
+      "add-column safe 0002: Orders.Code",
+      ...expected,
+    ]);
+  });
+
+  it("follows each variable to the column it was looked up for", () => {
+    const sql = [
+      efDefaultDrop("Orders", "Code", "@code").replace(/\nIF.*$/, ""),
+      efDefaultDrop("Orders", "Status", "@status").replace(/\nIF.*$/, ""),
+      "EXEC(N'ALTER TABLE [Orders] DROP CONSTRAINT [' + @code + ']');",
+    ].join("\n");
+    expect(changesOf([EF_ADD, sql], "sqlserver")).toEqual(["add-required-column breaking 0002: Orders.Code"]);
+  });
+
+  it.each<[string, string]>([
+    [
+      "a constraint looked up by its table",
+      "DECLARE @n sysname\nSELECT @n = d.name FROM sys.default_constraints d JOIN sys.tables t ON t.object_id = d.parent_object_id WHERE t.name = 'Orders'\nEXEC('ALTER TABLE dbo.Orders DROP CONSTRAINT ' + @n)",
+    ],
+    ["a constraint of a table in a variable", "EXEC('ALTER TABLE ' + @table + ' DROP CONSTRAINT ' + @name)"],
+    [
+      "a constraint with a name that SQL Server gave",
+      "ALTER TABLE Orders DROP CONSTRAINT DF__Orders__Code__3B75D760",
+    ],
+    [
+      "a statement declared with a looked-up name",
+      "DECLARE @n sysname = (SELECT d.name FROM sys.default_constraints d JOIN sys.columns c ON c.default_object_id = d.object_id WHERE c.name = 'Code')\nDECLARE @sql nvarchar(max) = N'ALTER TABLE Orders DROP CONSTRAINT ' + @n\nEXEC(@sql)",
+    ],
+    [
+      "a statement built in a variable",
+      "DECLARE @sql nvarchar(max) = N'ALTER TABLE Orders DROP CONSTRAINT ' + @name\nEXEC sp_executesql @sql",
+    ],
+  ])("keeps the class of later changes after the drop of %s", (_name, drop) => {
+    const later = [
+      "ALTER TABLE Orders ALTER COLUMN Code nvarchar(20) NOT NULL",
+      "EXEC sp_rename 'Orders.Code', 'Number', 'COLUMN'",
+      "ALTER TABLE Orders DROP COLUMN Number",
+    ].join("\n");
+    expect(changesOf([EF_ADD, drop, later], "sqlserver").slice(-3)).toEqual([
+      "alter-column breaking 0004: Orders.Code",
+      "rename-column breaking 0004: Orders.Code",
+      "drop-column safe 0004: Orders.Number",
+    ]);
+  });
+
+  it.each([
+    ["a default of NULL", "ALTER TABLE t ALTER c SET DEFAULT NULL;"],
+    ["a dropped expression", "ALTER TABLE t ALTER COLUMN c DROP EXPRESSION;"],
+  ])("reports an added Postgres column that ends required with %s", (_name, later) => {
+    expect(changesOf(["ALTER TABLE t ADD c int NOT NULL DEFAULT 0;", later])[0]).toBe(
+      "add-required-column breaking 0002: t.c",
+    );
+  });
+
+  it("keeps the class of later changes when a Postgres loop drops defaults", () => {
+    const loop =
+      "DO $$ BEGIN EXECUTE format('ALTER TABLE t ALTER COLUMN %I DROP DEFAULT', name); END $$;\nALTER TABLE t RENAME c TO d;";
+    expect(changesOf(["ALTER TABLE t ADD c int NOT NULL DEFAULT 0;", loop]).at(-1)).toBe(
+      "rename-column breaking 0003: t.c",
+    );
+  });
+
+  it("forgets the added columns of a table when another table takes its name", () => {
+    const sql =
+      "ALTER TABLE a ADD c int;\nDROP TABLE a;\nALTER TABLE b RENAME TO a;\nALTER TABLE a DROP COLUMN c;";
+    expect(changesOf([sql]).at(-1)).toBe("drop-column breaking 0002: a.c");
+  });
+
+  it("follows an added column to another schema", () => {
+    const sql = "ALTER TABLE a ADD c int;\nALTER TABLE a SET SCHEMA app;\nALTER TABLE app.a DROP COLUMN c;";
+    expect(changesOf([sql]).at(-1)).toBe("drop-column safe 0002: app.a.c");
+  });
+
+  it("does not report a dropped default on a table the new migrations create", () => {
+    const sql =
+      "CREATE TABLE t (id int); ALTER TABLE t ADD c int NOT NULL DEFAULT 0; ALTER TABLE t ALTER c DROP DEFAULT;";
+    expect(changesOf([sql])).toEqual([
+      "create-table safe 0002: t",
+      "add-column safe 0002: t.c",
+      "drop-default safe 0002: t.c",
+    ]);
+  });
+});
+
+describe("classifyMigrations names that say too little", () => {
+  const run = (sql: string, dialect: SqlDialect, base = "") =>
+    summary(
+      classify([migration("0002", sql, dialect)], {
+        dialect,
+        baseObjects: getCreatedObjects([migration("0001", base, dialect)], dialect),
+      }),
+    );
+
+  it("does not take a dropped table for the new one when both names come from variables", () => {
+    const sql =
+      "EXEC(N'CREATE TABLE [Log_' + @next + N'] (Id int)')\nEXEC(N'DROP TABLE [Log_' + @old + N']')\nEXEC(N'CREATE VIEW [' + @a + N'] AS SELECT 1 AS A')\nEXEC(N'DROP VIEW [' + @b + N']')";
+    expect(run(sql, "sqlserver")).toEqual([
+      "create-table safe 0002: Log_dynamic_part",
+      "drop-table breaking 0002: Log_dynamic_part",
+      "drop-object breaking 0002: dynamic_part",
+    ]);
+  });
+
+  it("still knows a new table in a schema that comes from a variable", () => {
+    const sql =
+      "EXEC(N'CREATE TABLE [' + @schema + N'].[Flags] (Id int)')\nEXEC(N'ALTER TABLE [' + @schema + N'].[Flags] ADD Name int NOT NULL')";
+    expect(run(sql, "sqlserver")).toEqual([
+      "create-table safe 0002: dynamic_part.Flags",
+      "add-required-column safe 0002: dynamic_part.Flags.Name",
+    ]);
+  });
+
+  it("keeps the drop of a view breaking when the base has it and a CASCADE dropped it unseen", () => {
+    const sql =
+      "DROP VIEW v CASCADE;\nCREATE VIEW v AS SELECT 1;\nCREATE VIEW w AS SELECT * FROM v;\nDROP VIEW w;";
+    const base = "CREATE VIEW v AS SELECT 2;\nCREATE VIEW w AS SELECT * FROM v;";
+    expect(run(sql, "postgres", base)).toEqual([
+      "object-redefined needs-action 0002: v",
+      "drop-object breaking 0002: w",
+    ]);
+  });
+
+  it.each([
+    [
+      "was dropped at the base",
+      "CREATE VIEW w AS SELECT 1;\nDROP VIEW w;",
+      "CREATE VIEW w AS SELECT 1;\nDROP VIEW w;",
+    ],
+    [
+      "is an overload the base does not have",
+      "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql AS 'select 1';",
+      "CREATE FUNCTION f(int, int) RETURNS int LANGUAGE sql AS 'select 1';\nDROP FUNCTION f(int, int);",
+    ],
+  ])("gives no finding for a new object whose name %s", (_name, base, sql) => {
+    expect(run(sql, "postgres", base)).toEqual([]);
+  });
+
+  it("does not take an older table for the new one whose former name it gets", () => {
+    const sql = [
+      "CREATE TABLE swap (id int);",
+      "ALTER TABLE swap RENAME TO fresh;",
+      "ALTER TABLE orders RENAME TO swap;",
+      "ALTER TABLE swap DROP COLUMN total;",
+      "ALTER TABLE fresh ADD note text NOT NULL;",
+    ].join("\n");
+    expect(run(sql, "postgres").slice(-2)).toEqual([
+      "drop-column breaking 0002: swap.total",
+      "add-required-column safe 0002: fresh.note",
+    ]);
+  });
+
+  it("follows a new table to its next schema", () => {
+    const sql =
+      "CREATE TABLE staging.t (id int);\nALTER TABLE staging.t SET SCHEMA app;\nALTER TABLE app.t DROP id;";
+    expect(run(sql, "postgres").at(-1)).toBe("drop-column safe 0002: app.t.id");
+  });
+
+  it("does not count a sequence as moved when a later statement moves it back", () => {
+    const sql =
+      "INSERT INTO t (id) VALUES (5);\nSELECT setval('t_id_seq', 9);\nALTER SEQUENCE t_id_seq RESTART WITH 2;";
+    const [item] = classify([migration("0002", sql)]);
+    expect(item?.explicitIds?.isSequenceMoved).toBe(false);
+  });
+});
+
 describe("applyAccept", () => {
   const items = classify([
     migration("0002", 'ALTER TABLE "Pets" DROP COLUMN "A";\nALTER TABLE "Pets" DROP COLUMN "B";'),
@@ -509,6 +1199,19 @@ describe("applyAccept", () => {
     ]);
     expect(findings.map((finding) => finding.accepted !== undefined)).toEqual([true, false]);
     expect(usage.map(({ count }) => count)).toEqual([1, 0]);
+  });
+});
+
+describe("getCreatedTables", () => {
+  it("leaves out tables that a later migration drops and follows renames", () => {
+    const tables = getCreatedTables(
+      [
+        migration("0001", "CREATE TABLE a (id int); CREATE TABLE b (id int); CREATE TABLE c (id int);"),
+        migration("0002", "DROP TABLE a; ALTER TABLE b RENAME TO d;"),
+      ],
+      "postgres",
+    );
+    expect([...tables].sort()).toEqual(["public.c", "public.d"]);
   });
 });
 

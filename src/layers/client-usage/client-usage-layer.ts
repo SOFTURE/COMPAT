@@ -13,6 +13,7 @@ import {
 } from "./config.js";
 import { type BranchTarget, findEnumBranches } from "./find-enum-branches.js";
 import type { SourceFile } from "./find-sent-literals.js";
+import { readClientPackages } from "./module-names.js";
 import { readIdentifiers, readTypescriptClient } from "./read-typescript-client.js";
 import { type ClientRefUsage, formatRefs, isCalled, refineFindings } from "./refine.js";
 import { findExposedFindings, getBranchKey, refineExposedFindings, toBranchTarget } from "./refine-enums.js";
@@ -113,7 +114,7 @@ export const clientUsageLayer = defineLayer({
       ref: usage.ref,
       operations: usage.model.operations
         .filter((operation) => isCalled(usage, operation))
-        .map(({ method, path }) => ({ method, path })),
+        .map(({ method, path, pathPattern }) => ({ method, path, ...(pathPattern && { pathPattern }) })),
     }));
     return { layer: CLIENT_USAGE_LAYER, status: "ran", findings: [], notes, revisions, calls };
   },
@@ -178,7 +179,9 @@ async function readClient(
     usages.push(usage.value.usage);
     notes.push(...usage.value.notes);
   }
-  const counts = usages.map((usage) => usage.model.operations.length).join("/");
+  const counts = usages
+    .map((usage) => usage.model.operations.filter((operation) => !operation.isPathOnly).length)
+    .join("/");
   // Notes that do not name a ref repeat for every ref; one is enough.
   notes.splice(0, notes.length, ...new Set(notes));
   notes.unshift(
@@ -209,7 +212,7 @@ async function readClientRef(
     );
   }
   const notes = model.operations
-    .filter((operation) => operation.method === "*")
+    .filter((operation) => operation.method === "*" && !operation.isPathOnly)
     .map(
       (operation) =>
         `client "${client.name}" at ${tree.ref}: no HTTP method found for ${operation.path} (${path}:${operation.line}); it counts as called with every method`,
@@ -228,6 +231,9 @@ async function readClientRef(
     if (!sources.ok) return sources;
     usage.sourceIdentifiers = sources.value.identifiers;
     usage.sources = sources.value.files;
+    const packages = await readClientPackages(tree);
+    if (!packages.ok) return packages;
+    usage.packages = packages.value;
     usage.branches = sources.value.branches;
     if (sources.value.hasGeneratedClient) {
       notes.push(
@@ -272,7 +278,7 @@ async function readSources({
     for (const identifier of readIdentifiers(content)) identifiers.add(identifier);
     for (const target of targets) {
       const sites = branches.get(getBranchKey(target)) ?? [];
-      for (const line of findEnumBranches(content, target)) sites.push({ path: file, line });
+      for (const line of findEnumBranches(content, target, file)) sites.push({ path: file, line });
     }
   }
   return ok({ identifiers, branches, files: read, hasGeneratedClient: sources.length < files.value.length });

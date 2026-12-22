@@ -1,21 +1,44 @@
 import type { RefTree } from "../../git/ref-tree.js";
-import type { Finding } from "../../model/finding.js";
-import type { SqlName } from "../../sql/identifiers.js";
+import type { Evidence, Finding } from "../../model/finding.js";
+import { hasUnknownPart, isUnknownName } from "../../sql/dynamic-sql.js";
+import { isSessionName, type SqlName } from "../../sql/identifiers.js";
 import { type SqlDialect, type SqlStatement, splitStatements, splitTsqlLines } from "../../sql/statements.js";
+import {
+  type AddedColumns,
+  isAddedColumnChange,
+  reportRequiredColumns,
+  trackColumnRule,
+  trackDefaultChange,
+  trackTableRule,
+  trackUnknownDrop,
+  type UnknownDrop,
+} from "./added-columns.js";
+import { type DefaultChange, matchDefaultChanges } from "./column-defaults.js";
+import {
+  findCalledRoutines,
+  findDroppedRoutines,
+  type Routine,
+  type Routines,
+  type RoutineUse,
+  trackRoutine,
+} from "./helper-routines.js";
+import { type ExistenceChecks, trackExistenceCheck } from "./insert-guards.js";
+import { ObjectList } from "./object-list.js";
 import {
   describeExplicitIds,
   type ExplicitIds,
   getDefinedObject,
   isSequenceMovedPast,
-  isSessionTable,
   matchStatement,
   mergeExplicitIds,
+  type ObjectRef,
   RULE_CLASSES,
   type RuleId,
   type RuleMatch,
   type SequenceReset,
   UNREADABLE_SQL,
 } from "./rules.js";
+import { getLookup, trackVariables, type VariableLookups } from "./variable-lookups.js";
 
 export const SQL_MIGRATIONS_LAYER = "sql-migrations";
 
@@ -29,6 +52,8 @@ export type Migration = {
   path: string;
   /** Statements with lines relative to `path`. */
   statements: SqlStatement[];
+  /** Set for an edited repeatable migration, which the deploy runs again: what production already ran. */
+  previous?: Migration;
 };
 
 export type ClassifiedFinding = {
@@ -74,50 +99,206 @@ type ClassifyOptions = {
   dialect: SqlDialect;
   /** New migrations of the revision, in the order they run. */
   migrations: Migration[];
-  /** Keys of tables that the base's migrations of the same source create. */
+  /** Keys of the tables that the base's migrations of the same source leave behind. */
   baseTables: ReadonlySet<string>;
+  /** Views, functions, types and other objects that the base's migrations leave behind. */
+  baseObjects: ObjectList;
   revision: Pick<RefTree, "side" | "ref" | "commit">;
+  /** Give every statement the class of its rule, as if nothing it changes were made by these migrations. */
+  treatsAllAsOld?: boolean;
+  /** Do not look into the routines that the migrations define and use: they are being read already. */
+  skipsRoutines?: boolean;
 };
 
-type LocatedMatch = { match: RuleMatch | SequenceReset; line: number; order: number };
+type LocatedMatch = {
+  match: RuleMatch | SequenceReset | DefaultChange | UnknownDrop | RoutineUse;
+  line: number;
+  order: number;
+  /** The innermost statement that matched. */
+  sql: string;
+};
 
-/** Statement positions across all new migrations of a source, and where each object is defined. */
-type Walk = { order: number; definedAt: Map<string, number> };
+/**
+ * Statement positions across all new migrations of a source, where each object is defined (by key), which ones are
+ * new, which names a rename made, and which names older objects lost (by key); `treatsAllAsOld` leaves the lists of
+ * new things empty. `existing` holds the objects that these migrations defined and did not drop.
+ */
+type Walk = {
+  order: number;
+  definedAt: Map<string, number>;
+  newObjects: ObjectList;
+  renamedTo: ObjectList;
+  oldNames: Set<string>;
+  baseObjects: ObjectList;
+  existing: ObjectList;
+  routines: Routines;
+  treatsAllAsOld: boolean;
+};
+
+type CreateWalkOptions = { baseObjects?: ObjectList; treatsAllAsOld?: boolean | undefined };
+
+const createWalk = ({
+  baseObjects = new ObjectList(),
+  treatsAllAsOld = false,
+}: CreateWalkOptions = {}): Walk => ({
+  order: 0,
+  definedAt: new Map(),
+  newObjects: new ObjectList(),
+  renamedTo: new ObjectList(),
+  oldNames: new Set(),
+  baseObjects,
+  existing: new ObjectList(),
+  routines: new Map(),
+  treatsAllAsOld,
+});
+
+/**
+ * Whether an older object has the name, or had it. Only the base shows that when a statement dropped the object
+ * without naming it (`DROP ... CASCADE`, dynamic SQL).
+ */
+function isOldObject(walk: Walk, object: ObjectRef): boolean {
+  return walk.oldNames.has(object.key) || walk.baseObjects.has(object);
+}
+
+/**
+ * How deep a statement stands in other statements, whether nothing around it decides if it runs, and the `EXEC` whose
+ * text it is.
+ */
+type Nesting = { depth: number; alwaysRuns: boolean; source?: string };
 
 /** Matches every statement of one migration in order, unwrapping nested SQL. */
 function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): LocatedMatch[] {
   const identityInsertTables = new Set<string>();
   const located: LocatedMatch[] = [];
-  const visitParts = (statement: SqlStatement, line: number, depth: number): void => {
+  /** Lowercase words of the T-SQL statements that may decide whether a later one runs. */
+  const checkedWords = new Set<string>();
+  const existenceChecks: ExistenceChecks = new Map();
+  const variables: VariableLookups = new Map();
+  const createUnknownDrop = (source: string, drop: Partial<UnknownDrop> = {}): UnknownDrop => ({
+    kind: "unknown-drop",
+    table: null,
+    lookup: getLookup(variables, source),
+    isConstraint: false,
+    isSystemNamed: false,
+    ...drop,
+  });
+  /** Whether a column is added only where it is missing: Postgres needs a `DO` block, T-SQL an `IF` that names it. */
+  const isGuarded = (column: string, depth: number): boolean =>
+    dialect === "postgres" ? depth > 0 : getWords(column).every((word) => checkedWords.has(word));
+  const visitParts = (statement: SqlStatement, line: number, nesting: Nesting): void => {
     const parts = dialect === "sqlserver" ? splitTsqlLines(statement) : [statement];
-    for (const part of parts) visit(part, line + part.line - statement.line, depth);
+    for (const part of parts) visit(part, line + part.line - statement.line, nesting);
   };
-  const visit = (statement: SqlStatement, line: number, depth: number): void => {
+  const visit = (statement: SqlStatement, line: number, nesting: Nesting): void => {
+    const { depth, source } = nesting;
     walk.order += 1;
+    const locate = (match: LocatedMatch["match"]): void => {
+      located.push({ match, line, order: walk.order, sql: statement.sql });
+    };
+    const defaultChanges = matchDefaultChanges(statement.sql, dialect);
     const defined = getDefinedObject(statement.sql, dialect);
-    if (defined !== null) walk.definedAt.set(defined, walk.order);
+    if (defined !== null) {
+      const { object } = defined;
+      walk.definedAt.set(object.key, walk.order);
+      walk.existing.add(object);
+      trackRoutine(walk.routines, { object, display: defined.display, sql: statement.sql, dialect });
+      // Behind a condition or an exception handler the statement may meet an existing object.
+      const alwaysRuns = nesting.alwaysRuns && !(dialect === "sqlserver" && isGuarded(defined.name, depth));
+      const isKnown = !isOldObject(walk, object) && !hasUnknownPart(defined.name);
+      if (alwaysRuns && !walk.treatsAllAsOld && isKnown) {
+        if (defined.isNew) walk.newObjects.add(object);
+        if (defined.isRenamed) walk.renamedTo.add(object);
+      }
+    }
+    if (dialect === "sqlserver" && TSQL_CHECK.test(statement.sql)) {
+      for (const word of getWords(statement.sql)) checkedWords.add(word);
+    }
+    if (dialect === "sqlserver") trackVariables(variables, statement.sql);
+    trackExistenceCheck(existenceChecks, statement.sql, dialect);
+    for (const routine of findCalledRoutines(walk.routines, statement.sql, dialect)) {
+      locate({ kind: "routine-use", routine, isCall: true });
+    }
     for (const match of matchStatement(statement.sql, dialect, {
       identityInsertTables,
+      existenceChecks,
       isNested: depth > 0,
     })) {
       if (match.kind === "identity-insert") {
         if (match.isEnabled) identityInsertTables.add(match.table.key);
         else identityInsertTables.delete(match.table.key);
       } else if (match.kind === "rule" || match.kind === "sequence-reset") {
-        if (!isSessionTable(match.table, dialect)) located.push({ match, line, order: walk.order });
+        if (match.kind === "rule" && match.mayExist === false) {
+          // A migration that runs again may have added the column the last time.
+          match.mayExist = migration.previous !== undefined || isGuarded(match.column ?? "", depth);
+        }
+        // No old build uses an object that these migrations create, or a name that they gave.
+        if (match.kind === "rule" && match.changedObject && walk.newObjects.has(match.changedObject))
+          continue;
+        if (match.kind === "rule" && match.droppedObject !== undefined) {
+          for (const routine of match.isRename
+            ? []
+            : findDroppedRoutines(walk.routines, match.droppedObject)) {
+            locate({ kind: "routine-use", routine, isCall: false });
+          }
+          const isNew = walk.newObjects.delete(match.droppedObject);
+          walk.existing.delete(match.droppedObject);
+          // A new object stays new under its next name, unless an older object had that name.
+          if (isNew && match.isRename && defined && !isOldObject(walk, defined.object)) {
+            walk.newObjects.add(defined.object);
+          }
+          if (walk.renamedTo.delete(match.droppedObject) || isNew) continue;
+          walk.oldNames.add(match.droppedObject.key);
+        }
+        if (!isSessionName(match.table, dialect)) locate(match);
+        if (match === UNREADABLE_SQL || (match.kind === "rule" && dropsUnknownDefault(match))) {
+          locate(createUnknownDrop(statement.sql));
+        }
       } else if (depth < MAX_NESTING) {
+        // The text of a T-SQL `EXEC` runs whenever the `EXEC` does; other wrappers hold a condition or a loop.
+        const alwaysRuns = nesting.alwaysRuns && match.offset === null;
         const nestedLine =
           match.offset === null ? null : line + countNewlines(statement.sql.slice(0, match.offset));
         for (const inner of splitStatements(match.sql, dialect)) {
-          visitParts(inner, nestedLine === null ? line : nestedLine + inner.line - 1, depth + 1);
+          visitParts(inner, nestedLine === null ? line : nestedLine + inner.line - 1, {
+            depth: depth + 1,
+            alwaysRuns,
+            ...(match.offset === null ? { source: statement.sql } : source === undefined ? {} : { source }),
+          });
         }
       } else {
-        located.push({ match: UNREADABLE_SQL, line, order: walk.order });
+        locate(UNREADABLE_SQL);
+        locate(createUnknownDrop(statement.sql));
       }
     }
+    for (const match of defaultChanges) {
+      locate(match);
+      if (match.kind !== "constraint-dropped" || dialect !== "sqlserver") continue;
+      const isSystemNamed = SYSTEM_DEFAULT_NAME.test(match.constraint);
+      if (!isSystemNamed && !hasUnknownPart(match.constraint)) continue;
+      const table = isUnknownName(match.table) ? null : match.table;
+      locate(createUnknownDrop(source ?? "", { table, isConstraint: true, isSystemNamed }));
+    }
   };
-  for (const statement of migration.statements) visitParts(statement, statement.line, 0);
+  for (const statement of migration.statements) {
+    visitParts(statement, statement.line, { depth: 0, alwaysRuns: true });
+  }
   return located;
+}
+
+/** The name SQL Server gives a default that the script does not name: `DF__Orders__Code__3B75D760`. */
+const SYSTEM_DEFAULT_NAME = /^DF__/i;
+
+/** Whether dynamic SQL drops the default of a column it does not show. */
+function dropsUnknownDefault({ rule, table, column }: RuleMatch): boolean {
+  if (rule !== "drop-default" || table === null) return false;
+  return isUnknownName(table) || hasUnknownPart(column ?? "");
+}
+
+/** T-SQL statements that hold a condition or prepare the value of one. */
+const TSQL_CHECK = /^(?:IF|WHILE|DECLARE|SET|SELECT)\b/i;
+
+function getWords(text: string): string[] {
+  return text.toLowerCase().match(/[\p{L}\p{N}_$#@]+/gu) ?? [];
 }
 
 function countNewlines(text: string): number {
@@ -126,16 +307,26 @@ function countNewlines(text: string): number {
   return count;
 }
 
-/** Keys of the tables that `CREATE TABLE` statements of these migrations name. */
+/** Keys of the tables that these migrations, given in run order, create and do not drop or rename again. */
 export function getCreatedTables(migrations: Migration[], dialect: SqlDialect): Set<string> {
   const tables = new Set<string>();
-  const walk: Walk = { order: 0, definedAt: new Map() };
+  const walk = createWalk();
   for (const migration of migrations) {
     for (const { match } of matchMigration(migration, dialect, walk)) {
-      if (match.kind === "rule" && match.rule === "create-table" && match.table) tables.add(match.table.key);
+      if (match.kind !== "rule" || match.table === null) continue;
+      if (match.rule === "create-table") tables.add(match.table.key);
+      if (match.rule === "drop-table") tables.delete(match.table.key);
+      if (match.renamedTo && tables.delete(match.table.key)) tables.add(match.renamedTo.key);
     }
   }
   return tables;
+}
+
+/** The views, functions, types and other objects that these migrations, given in run order, leave behind. */
+export function getCreatedObjects(migrations: Migration[], dialect: SqlDialect): ObjectList {
+  const walk = createWalk();
+  for (const migration of migrations) matchMigration(migration, dialect, walk);
+  return walk.existing;
 }
 
 /**
@@ -154,7 +345,7 @@ export function getBaseExplicitIds(
     tables.set(key, created);
     return created;
   };
-  const walk: Walk = { order: 0, definedAt: new Map() };
+  const walk = createWalk();
   for (const migration of migrations) {
     for (const { match, line } of matchMigration(migration, dialect, walk)) {
       if (match.kind === "sequence-reset") {
@@ -162,7 +353,7 @@ export function getBaseExplicitIds(
         table.sequenceReset ??= { path: migration.path, line };
         continue;
       }
-      if (match.explicitIds === undefined || match.table === null) continue;
+      if (match.kind !== "rule" || match.explicitIds === undefined || match.table === null) continue;
       const table = getTable(match.table.key);
       const range = match.explicitIds.range;
       if (range === null) table.hasUnreadIds = true;
@@ -180,10 +371,10 @@ type AdditiveRuleId = (typeof ADDITIVE_RULE_IDS)[number];
 const ADDITIVE_RULES: ReadonlySet<RuleId> = new Set(ADDITIVE_RULE_IDS);
 
 /**
- * What a statement does, without its risk, for findings on a table created by the same migrations:
- * no old build uses that table, so the risk text of the rule does not apply.
+ * What a statement does, without its risk, for findings on a table or column made by the same migrations:
+ * no old build uses it, so the risk text of the rule does not apply.
  */
-const NEW_TABLE_ACTIONS: Record<Exclude<RuleId, AdditiveRuleId>, string> = {
+const NEW_OBJECT_ACTIONS: Record<Exclude<RuleId, AdditiveRuleId>, string> = {
   "add-required-column": "adds required column",
   "add-unique-index": "adds a unique index on",
   "add-constraint": "adds a constraint on",
@@ -206,7 +397,7 @@ const NEW_TABLE_ACTIONS: Record<Exclude<RuleId, AdditiveRuleId>, string> = {
   "merge-data": "merges rows into",
   "insert-explicit-id": "inserts rows with explicit ids into",
   "object-redefined": "drops and creates again",
-  "unreadable-sql": "runs dynamic SQL on",
+  "unreadable-sql": "runs a statement to check by hand on",
 };
 
 type MergedInsert = {
@@ -217,49 +408,114 @@ type MergedInsert = {
   /** Position of the last insert, so only a sequence reset after it counts. */
   lastOrder: number;
   resets: LocatedSequenceReset[];
+  /** Whether the migration ran before, so production may hold its own rows. */
+  isRerun: boolean;
 };
 
 type LocatedSequenceReset = { reset: SequenceReset; line: number; order: number };
+
+/** A finding with the text of the statement it is about. */
+type StatementFinding = { item: ClassifiedFinding; sql: string; migration: Migration };
+
+/** Equal for findings that say the same of the same statement, wherever it stands. */
+function getFindingKey({ item, sql }: StatementFinding): string {
+  return [item.finding.id, item.finding.message, sql.replace(/\s+/g, " ")].join("\0");
+}
+
+/**
+ * The findings of the new migrations (see `classifyStatements`). Of an edited repeatable migration only those that the
+ * version of the base does not give: production already ran the others.
+ */
+export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[] {
+  const known = new Map<Migration, Set<string>>();
+  for (const migration of options.migrations) {
+    if (migration.previous === undefined) continue;
+    const previous = classifyStatements({ ...options, migrations: [migration.previous] });
+    known.set(migration, new Set(previous.map(getFindingKey)));
+  }
+  return classifyStatements(options)
+    .filter((found) => !known.get(found.migration)?.has(getFindingKey(found)))
+    .map(({ item }) => item);
+}
 
 /**
  * Turns the statements of the new migrations into findings: tables created by these migrations
  * make later findings on them `safe`, a dropped object that a later statement creates again is a
  * redefinition, and explicit-id inserts are merged per migration and table. A sequence reset on the
  * table later in the same migration drops the sequence half of their precondition.
+ * A column added NOT NULL with a default that a later statement drops is a required column.
  */
-export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[] {
-  const walk: Walk = { order: 0, definedAt: new Map() };
+function classifyStatements(options: ClassifyOptions): StatementFinding[] {
+  const walk = createWalk(options);
   const matched = options.migrations.map((migration) => ({
     migration,
     matches: matchMigration(migration, options.dialect, walk),
   }));
+  /** Names of tables that these migrations did not create. */
   const touched = new Set<string>();
   const created = new Set<string>();
-  const classified: ClassifiedFinding[] = [];
+  /** Whether no older table is known to have, or to have had, the name. */
+  const isUnusedName = (key: string): boolean => !touched.has(key) && !options.baseTables.has(key);
+  const classified: StatementFinding[] = [];
   const merged = new Map<string, MergedInsert>();
+  const addedColumns: AddedColumns = new Map();
+  const routineUses = new Map<Routine, LocatedRoutineUse>();
 
   for (const { migration, matches } of matched) {
     const resets: LocatedSequenceReset[] = [];
-    for (const { match, line, order } of matches) {
+    for (const { match, line, order, sql } of matches) {
       if (match.kind === "sequence-reset") {
         resets.push({ reset: match, line, order });
         continue;
       }
+      const evidence = buildEvidence(options, migration, line);
+      if (match.kind === "routine-use") {
+        const { routine, isCall } = match;
+        // A routine that a later statement defines again is a redefinition, not a helper.
+        const isGone = isCall || (walk.definedAt.get(routine.object.key) ?? 0) < order;
+        if (isGone && !routineUses.has(routine))
+          routineUses.set(routine, { migration, evidence, sql, isCall });
+        continue;
+      }
+      if (match.kind === "unknown-drop") {
+        trackUnknownDrop(addedColumns, match, evidence);
+        continue;
+      }
+      if (match.kind !== "rule") {
+        trackDefaultChange(addedColumns, match, evidence);
+        continue;
+      }
       const tableKey = match.table?.key ?? null;
       const isNewTable = tableKey !== null && created.has(tableKey) && !ADDITIVE_RULES.has(match.rule);
-      if (match.rule === "create-table" && tableKey !== null) {
-        const mayExist = match.ifNotExists === true && options.baseTables.has(tableKey);
-        if (!touched.has(tableKey) && !mayExist) created.add(tableKey);
+      if (match.rule === "create-table" && match.table !== null) {
+        // Creating a table of the base only succeeds behind a guard (`IF NOT EXISTS`, `IF OBJECT_ID(...) IS NULL`).
+        const isNew = isUnusedName(match.table.key) && !isUnknownName(match.table);
+        if (isNew && !options.treatsAllAsOld) created.add(match.table.key);
       }
-      if (match.rule === "rename-table" && match.renamedTo && tableKey !== null && created.has(tableKey)) {
-        created.add(match.renamedTo.key);
+      const isCreated = tableKey !== null && created.has(tableKey);
+      if (tableKey !== null && !isCreated) touched.add(tableKey);
+      if (match.renamedTo && tableKey !== null) {
+        const { key } = match.renamedTo;
+        // A new table that takes the name of an older one is a table that old builds use, and so is an older table
+        // that takes the name a new one had.
+        created.delete(tableKey);
+        if (isCreated && isUnusedName(key) && !isUnknownName(match.renamedTo)) created.add(key);
+        else {
+          created.delete(key);
+          touched.add(key);
+        }
       }
-      if (tableKey !== null) touched.add(tableKey);
-      if (match.renamedTo) touched.add(match.renamedTo.key);
 
       const isRedefined =
-        match.droppedObject !== undefined && (walk.definedAt.get(match.droppedObject) ?? 0) > order;
-      const finding = buildFinding({ options, migration, match, line, isNewTable, isRedefined });
+        match.droppedObject !== undefined &&
+        match.isCascade !== true &&
+        (walk.definedAt.get(match.droppedObject.key) ?? 0) > order;
+      const isNewColumn = !options.treatsAllAsOld && isAddedColumnChange(addedColumns, match);
+      const newObject = isNewTable ? "table" : isNewColumn ? "column" : null;
+      const finding = buildFinding({ options, migration, match, evidence, newObject, isRedefined });
+      // Columns of a table created by these migrations need no tracking: no old build uses the table.
+      if (!isCreated) trackColumnRule(addedColumns, { match, finding, evidence });
+      trackTableRule(addedColumns, match);
       const item = { finding, migration: migration.id, object: match.object };
       if (match.explicitIds && match.table) {
         const key = `${migration.id}\0${match.table.key}`;
@@ -276,37 +532,121 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
           isNewTable,
           lastOrder: order,
           resets,
+          isRerun: migration.previous !== undefined,
         });
       }
-      classified.push(item);
+      classified.push({ item, sql, migration });
     }
   }
+  reportRequiredColumns(addedColumns);
+  if (!options.skipsRoutines) classified.push(...reportRoutines(options, routineUses));
   for (const insert of merged.values()) {
     if (insert.isNewTable) continue;
     const moved = findSequenceMove(insert);
     insert.item.finding.message = describeExplicitIds(insert.table, insert.ids, moved !== undefined);
-    insert.item.explicitIds = { table: insert.table, ids: insert.ids, isSequenceMoved: moved !== undefined };
+    if (!insert.isRerun) {
+      insert.item.explicitIds = {
+        table: insert.table,
+        ids: insert.ids,
+        isSequenceMoved: moved !== undefined,
+      };
+    }
     const evidence = insert.item.finding.evidence[0];
     if (moved !== undefined && evidence) insert.item.finding.evidence.push({ ...evidence, line: moved.line });
   }
   return classified;
 }
 
-/** The first reset of the inserted table's identity sequence after its last insert that moves it past the ids. */
+type LocatedRoutineUse = { migration: Migration; evidence: Evidence; sql: string; isCall: boolean };
+
+/**
+ * One finding for every used routine whose body holds a statement that is not safe: the statement stands in a
+ * definition, so no rule reads it.
+ */
+function reportRoutines(
+  options: ClassifyOptions,
+  uses: ReadonlyMap<Routine, LocatedRoutineUse>,
+): StatementFinding[] {
+  if (uses.size === 0) return [];
+  const bodies = new Map<Migration, Routine>();
+  for (const routine of uses.keys()) {
+    const statements = splitStatements(routine.script, options.dialect);
+    bodies.set({ id: routine.object.key, path: "", statements }, routine);
+  }
+  // Read after the migrations, so a body that changes only what they made is safe.
+  const migrations = [...options.migrations, ...bodies.keys()];
+  const reported = new Set<Routine>();
+  const findings: StatementFinding[] = [];
+  for (const { item, migration } of classifyStatements({ ...options, migrations, skipsRoutines: true })) {
+    const routine = bodies.get(migration);
+    const use = routine && uses.get(routine);
+    if (!use || reported.has(routine) || item.finding.class === "safe") continue;
+    reported.add(routine);
+    const { display: object } = routine;
+    const kind = routine.object.key.replace(/:.*$/s, "");
+    const finding: Finding = {
+      layer: SQL_MIGRATIONS_LAYER,
+      scope: options.sourceName,
+      id: "unreadable-sql",
+      subject: `${use.migration.id}: ${object}`,
+      class: RULE_CLASSES["unreadable-sql"],
+      message: `${use.isCall ? "runs" : "drops"} ${kind} ${object}, which these migrations define; its body is not classified: check by hand what it does (the first statement to check is ${item.finding.id} on ${item.object})`,
+      evidence: [use.evidence],
+    };
+    findings.push({
+      item: { finding, migration: use.migration.id, object },
+      sql: use.sql,
+      migration: use.migration,
+    });
+  }
+  return findings;
+}
+
+/** Keys of the breaking findings: what each statement is reported for, and where it stands. */
+function getBreakingKeys(classified: ClassifiedFinding[]): string[] {
+  return classified.map(({ finding }) => {
+    const [place] = finding.evidence;
+    return finding.class === "breaking" ? `${finding.subject}\0${place?.path}:${place?.line}` : "";
+  });
+}
+
+/**
+ * The findings of `classified` that are breaking unless these migrations made what they change. Only the base's
+ * migrations can prove that, so without them each may be an old statement or a new one that breaks the base build.
+ */
+export function findUnprovenSafe(
+  classified: ClassifiedFinding[],
+  options: ClassifyOptions,
+): ClassifiedFinding[] {
+  const known = new Set(getBreakingKeys(classified));
+  const strict = classifyMigrations({ ...options, treatsAllAsOld: true });
+  const keys = getBreakingKeys(strict);
+  return strict.filter((_, index) => keys[index] !== "" && !known.has(keys[index] as string));
+}
+
+/** The last reset of the inserted table's identity sequence after its last insert, when it moves it past the ids. */
 function findSequenceMove({ table, ids, lastOrder, resets }: MergedInsert): LocatedSequenceReset | undefined {
-  return resets.find(
+  const last = resets.findLast(
     ({ reset, order }) =>
       order > lastOrder &&
       reset.table.key === table.key &&
       (reset.column === null ||
         ids.column === null ||
-        reset.column.toLowerCase() === ids.column.toLowerCase()) &&
-      isSequenceMovedPast(reset.next, ids),
+        reset.column.toLowerCase() === ids.column.toLowerCase()),
   );
+  return last !== undefined && isSequenceMovedPast(last.reset.next, ids) ? last : undefined;
 }
 
-function describeNewTableFinding(ruleId: Exclude<RuleId, AdditiveRuleId>, object: string): string {
-  return `${NEW_TABLE_ACTIONS[ruleId]} ${object}; the table is created by these migrations, so no old build uses it`;
+/** What a statement changes that the same migrations made, so no old build uses it; `null` for anything older. */
+type NewObject = "table" | "column" | null;
+
+function describeNewObjectFinding(
+  ruleId: Exclude<RuleId, AdditiveRuleId>,
+  object: string,
+  newObject: "table" | "column",
+): string {
+  const origin = newObject === "table" ? "the table is created" : "the column is added";
+  return `${NEW_OBJECT_ACTIONS[ruleId]} ${object}; ${origin} by these migrations, so no old build uses it`;
 }
 
 function isAdditiveRule(ruleId: RuleId): ruleId is AdditiveRuleId {
@@ -317,8 +657,8 @@ type BuildFindingOptions = {
   options: ClassifyOptions;
   migration: Migration;
   match: RuleMatch;
-  line: number;
-  isNewTable: boolean;
+  evidence: Evidence;
+  newObject: NewObject;
   isRedefined: boolean;
 };
 
@@ -326,35 +666,34 @@ function buildFinding({
   options,
   migration,
   match,
-  line,
-  isNewTable,
+  evidence,
+  newObject,
   isRedefined,
 }: BuildFindingOptions): Finding {
   const id = isRedefined ? "object-redefined" : match.rule;
-  const message = getFindingMessage(id, match, isNewTable);
+  const message = getFindingMessage(id, match, newObject);
   return {
     layer: SQL_MIGRATIONS_LAYER,
     scope: options.sourceName,
     id,
     subject: `${migration.id}: ${match.object}`,
-    class: isNewTable ? "safe" : RULE_CLASSES[id],
+    class: newObject !== null ? "safe" : RULE_CLASSES[id],
     message,
-    evidence: [
-      {
-        side: options.revision.side,
-        ref: options.revision.ref,
-        commit: options.revision.commit,
-        path: migration.path,
-        line,
-      },
-    ],
+    evidence: [evidence],
   };
 }
 
-function getFindingMessage(id: RuleId, match: RuleMatch, isNewTable: boolean): string {
-  if (isNewTable && !isAdditiveRule(id)) return describeNewTableFinding(id, match.object);
+function buildEvidence({ revision }: ClassifyOptions, migration: Migration, line: number): Evidence {
+  return { side: revision.side, ref: revision.ref, commit: revision.commit, path: migration.path, line };
+}
+
+function getFindingMessage(id: RuleId, match: RuleMatch, newObject: NewObject): string {
+  if (newObject !== null && !isAdditiveRule(id)) {
+    return describeNewObjectFinding(id, match.object, newObject);
+  }
   if (id === "object-redefined") {
-    return `drops and creates ${match.object} again: old builds get the new definition; check that it still gives them what they expect`;
+    const action = match.isRename ? "renames" : "drops";
+    return `${action} and creates ${match.object} again: old builds get the new definition; check that it still gives them what they expect`;
   }
   return match.message;
 }

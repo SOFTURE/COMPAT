@@ -186,6 +186,7 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
   );
   const paired = new Set(pairs.values());
   const kinds = collectTypeKinds(base, revision);
+  const simplify = createSimplifier(base, revision);
 
   for (const [identity, old] of base.types) {
     const current = revision.types.get(identity) ?? pairs.get(old);
@@ -213,7 +214,7 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
         revision: { path: current.path, line: current.type.line },
       });
     }
-    changes.push(...compareType(old, current, kinds));
+    changes.push(...compareType(old, current, { kinds, simplify }));
   }
   for (const [, located] of added) {
     if (paired.has(located)) continue;
@@ -266,6 +267,35 @@ function pairRenames(removed: LocatedType[], added: LocatedType[]): Map<LocatedT
 }
 
 const stripNullable = (type: string) => type.replace(/\?$/, "");
+
+/** Writes the types of one contract side with their simple names, where these leave no doubt. */
+type SimplifyType = (type: string) => string;
+
+/**
+ * Drops the namespace or outer type of a name (`Acme.Messages.Address` as `Address`) when each ref declares at most
+ * one type of that simple name and it is the one named, so writing a type out in full changes nothing.
+ */
+function createSimplifier(base: ContractIndex, revision: ContractIndex): SimplifyType {
+  const collect = (index: ContractIndex) => {
+    const names = new Map<string, Set<string>>();
+    const fullNames = [...[...index.types.values()].map(({ type }) => type.fullName), ...index.enums.keys()];
+    for (const fullName of fullNames) {
+      const name = fullName.replace(/`\d+/g, "").replaceAll("+", ".");
+      const simple = name.slice(name.lastIndexOf(".") + 1);
+      names.set(simple, (names.get(simple) ?? new Set()).add(name));
+    }
+    return names;
+  };
+  const sides = [collect(base), collect(revision)];
+  return (type) =>
+    type.replace(/[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+/g, (written) => {
+      const simple = written.slice(written.lastIndexOf(".") + 1);
+      const declared = sides.map((names) => [...(names.get(simple) ?? [])]);
+      const isOnly = declared.every((names) => names.length <= 1);
+      const isNamed = declared.flat().some((name) => name === written || name.endsWith(`.${written}`));
+      return isOnly && isNamed ? simple : written;
+    });
+}
 
 type TypeKind = "value" | "reference";
 
@@ -334,6 +364,44 @@ function getTypeKind(type: string, declared: Map<string, TypeKind | null>): Type
   return declared.get(name) ?? null;
 }
 
+/** The offset where the type that ends before `end` starts: `string`, `Ns.Money`, `List<int>`, `int[]`, `(int A, int B)`. */
+function findTypeStart(text: string, end: number): number {
+  const PAIRS: Record<string, string> = { ">": "<", "]": "[", ")": "(" };
+  let start = end;
+  for (;;) {
+    const open = PAIRS[text[start - 1] ?? ""];
+    if (open === undefined) break;
+    const close = text[start - 1];
+    let depth = 0;
+    do {
+      start--;
+      if (text[start] === close) depth++;
+      else if (text[start] === open) depth--;
+    } while (depth > 0 && start > 0);
+    if (open === "(") return start;
+  }
+  while (start > 0 && /[\w.]/.test(text[start - 1] as string)) start--;
+  return start;
+}
+
+/**
+ * The type without the `?` of reference types inside it: `Dictionary<string, object?>` as
+ * `Dictionary<string, object>`. Such a `?` is an annotation the compiler drops, so the wire type is the same. The `?`
+ * of a value type (`List<int?>`), of a type of unknown kind and of the whole type stay.
+ */
+function dropInnerAnnotations(type: string, declared: Map<string, TypeKind | null>): string {
+  let text = type;
+  for (let index = text.indexOf("?"); index !== -1; index = text.indexOf("?", index)) {
+    const isInner = index < text.length - 1;
+    if (isInner && getTypeKind(text.slice(findTypeStart(text, index), index), declared) === "reference") {
+      // `string?A` of a tuple is written `string A` without the annotation.
+      const separator = /\w/.test(text[index + 1] as string) ? " " : "";
+      text = text.slice(0, index) + separator + text.slice(index + 1);
+    } else index++;
+  }
+  return text;
+}
+
 const NULLABILITY_RISKS: Record<TypeKind | "unknown", string> = {
   value: "a null sent by one build fails to deserialize or reads as a default in the other",
   reference:
@@ -345,7 +413,7 @@ const NULLABILITY_RISKS: Record<TypeKind | "unknown", string> = {
 function compareType(
   old: LocatedType,
   current: LocatedType,
-  kinds: Map<string, TypeKind | null>,
+  { kinds, simplify }: { kinds: Map<string, TypeKind | null>; simplify: SimplifyType },
 ): ContractChange[] {
   const changes: ContractChange[] = [];
   const name = current.type.fullName;
@@ -364,10 +432,10 @@ function compareType(
       ...typeSites,
     });
   }
-  const baseTypes = new Set(old.type.baseTypes);
-  const revisionTypes = new Set(current.type.baseTypes);
+  const baseTypes = new Set(old.type.baseTypes.map(simplify));
+  const revisionTypes = new Set(current.type.baseTypes.map(simplify));
   for (const baseType of old.type.baseTypes) {
-    if (revisionTypes.has(baseType)) continue;
+    if (revisionTypes.has(simplify(baseType))) continue;
     changes.push({
       id: "message-base-removed",
       class: "breaking",
@@ -378,7 +446,7 @@ function compareType(
     });
   }
   for (const baseType of current.type.baseTypes) {
-    if (baseTypes.has(baseType)) continue;
+    if (baseTypes.has(simplify(baseType))) continue;
     changes.push({
       id: "message-base-added",
       class: "safe",
@@ -419,15 +487,22 @@ function compareType(
         revision: revisionSite,
       });
     }
-    if (property.type === next.type) continue;
-    const isNullabilityOnly = stripNullable(property.type) === stripNullable(next.type);
+    const [oldType, newType] = [simplify(property.type), simplify(next.type)];
+    if (oldType === newType) continue;
+    const isWholeOnly = stripNullable(oldType) === stripNullable(newType);
+    const isNullabilityOnly =
+      isWholeOnly ||
+      stripNullable(dropInnerAnnotations(oldType, kinds)) ===
+        stripNullable(dropInnerAnnotations(newType, kinds));
+    // A changed annotation inside the type is one of a reference type, whatever the type around it is.
+    const risk = isWholeOnly ? (getTypeKind(stripNullable(next.type), kinds) ?? "unknown") : "reference";
     changes.push({
       id: isNullabilityOnly ? "message-property-nullability-changed" : "message-property-type-changed",
       class: isNullabilityOnly ? "rollback-risk" : "breaking",
       scope,
       subject: `${name}.${next.name}`,
       message: isNullabilityOnly
-        ? `${property.type} -> ${next.type}: ${NULLABILITY_RISKS[getTypeKind(stripNullable(next.type), kinds) ?? "unknown"]}`
+        ? `${property.type} -> ${next.type}: ${NULLABILITY_RISKS[risk]}`
         : `${property.type} -> ${next.type}: messages of one build may not deserialize in the other`,
       base: site,
       revision: revisionSite,

@@ -157,6 +157,13 @@ describe("github-workflow", () => {
 });
 
 describe("latest-tag", () => {
+  it("runs git with the environment of the check", async () => {
+    const other = createRepo([{ files: { "a.txt": "1" }, tag: "v9.0.0" }]);
+    const { result } = resolve("latest-tag:v*", {}, { ...GITHUB_ENV, GIT_DIR: `${other.dir}/.git` });
+    expect(await result).toMatchObject({ value: { ref: "v9.0.0" } });
+    other.cleanup();
+  });
+
   it("picks the newest tag in version order", async () => {
     const { result } = resolve("latest-tag:v*", {});
     expect(await result).toEqual({ ok: true, value: { ref: "v2.0.0", resolver: "latest-tag:v*" } });
@@ -184,6 +191,22 @@ describe("latest-tag", () => {
     expect(!resolved.ok && resolved.error).toBe(
       `cannot resolve latest-tag:release-*: no tag matches "release-*" in ${repo.dir}; fetch tags (actions/checkout with fetch-depth: 0)`,
     );
+  });
+});
+
+describe("latest-tag among mixed tags", () => {
+  it.each([
+    [["1.0.0", "1.1.0", "stable", "nightly-20261222"], "1.1.0"],
+    [["v0.9.0", "1.0.0", "1.1.0-rc1", "1.1.0"], "1.1.0"],
+    [["app-1.9.0", "app-1.10.0"], "app-1.10.0"],
+  ])("picks the newest version of %j", async (tags, expected) => {
+    const mixed = createRepo(tags.map((tag, index) => ({ files: { "a.txt": `${index}` }, tag })));
+    try {
+      const found = await resolveRefSpec(parseRefSpec("latest-tag"), { repoDir: mixed.dir, env: GITHUB_ENV });
+      expect(found).toMatchObject({ ok: true, value: { ref: expected } });
+    } finally {
+      mixed.cleanup();
+    }
   });
 });
 

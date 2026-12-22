@@ -5,6 +5,7 @@ import type { Finding, LayerResult } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { defineLayer, type LayerContext } from "../layer.js";
 import { applyAccept, classifyChanges, OPENAPI_LAYER } from "./classify.js";
+import { compareSubtypes } from "./compare-subtypes.js";
 import { type ApiConfig, type OpenapiConfig, openapiConfigSchema } from "./config.js";
 import {
   locateOasdiff,
@@ -16,6 +17,7 @@ import {
   runOasdiffChangelog,
 } from "./oasdiff.js";
 import { isDownloadTurnedOff, PINNED_OASDIFF, provideOasdiff } from "./oasdiff-download.js";
+import { settleAllOfChanges } from "./settle-all-of.js";
 import { type ResolvedSpec, resolveSpec } from "./spec-source.js";
 import { runTreeCommand } from "./tree-command.js";
 
@@ -218,23 +220,39 @@ async function checkApi(options: CheckApiOptions): Promise<Result<ApiOutcome>> {
     return applyAcceptToOutcome(api, [{ finding, operation: undefined }]);
   }
 
-  const changes = await runOasdiffChangelog({
+  const changelog = {
     oasdiff,
     baseFile: base.file,
     revisionFile: revision.file,
     args: context.config.oasdiff?.args,
+    isCrossVersion: getMinorVersion(base.version) !== getMinorVersion(revision.version),
     env: context.env,
-  });
+  };
+  const changes = await runOasdiffChangelog(changelog);
   if (!changes.ok) return changes;
-  const classified = classifyChanges({
+  const subtypes = await compareSubtypes(changelog);
+  if (!subtypes.ok) return err(`subtypes: ${subtypes.error}`);
+  const sides = {
     apiName: api.name,
-    changes: changes.value,
     base: context.base,
     revision: context.revision,
     baseSpec: base,
     revisionSpec: revision,
-  });
-  return applyAcceptToOutcome(api, classified);
+  };
+  const isBreak = await settleAllOfChanges(changes.value, changelog);
+  const outcome = applyAcceptToOutcome(api, [
+    ...classifyChanges({ ...sides, changes: changes.value, isBreak }),
+    ...classifyChanges({ ...sides, changes: subtypes.value.changes, isBreak: subtypes.value.isBreak }),
+  ]);
+  if (outcome.ok && subtypes.value.note !== undefined) {
+    outcome.value.notes.push(`API "${api.name}": ${subtypes.value.note}`);
+  }
+  return outcome;
+}
+
+/** `3.0` of `3.0.1`. */
+function getMinorVersion(version: string | undefined): string | undefined {
+  return version?.split(".").slice(0, 2).join(".");
 }
 
 function applyAcceptToOutcome(

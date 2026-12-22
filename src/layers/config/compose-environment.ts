@@ -2,18 +2,30 @@ import type { KeyDeclaration } from "./classify.js";
 import { getIndent, isBlank, type MaskedYaml, unquote } from "./yaml-text.js";
 
 /** A node value: the text after `key:` on line `line`, owned by a key indented by `indent`. */
-type NodeStart = { line: number; indent: number; rest: string };
+export type NodeStart = { line: number; indent: number; rest: string };
+
+/** One entry of an `environment` node on 0-based line `line`. */
+export type EnvironmentEntry = {
+  key: string;
+  line: number;
+  /** The value as written, unquoted; `null` for a pass-through entry (`- KEY`, `KEY:`) and a nested node. */
+  value: string | null;
+  isNested: boolean;
+  /** How many aliases or merge keys lead to the entry; one set on the node itself wins over a merged one. */
+  depth: number;
+};
 
 type Context = {
   lines: string[];
   scalarLines: ReadonlySet<number>;
   anchors: Map<string, NodeStart>;
-  emit: (key: string, line: number) => void;
+  emit: (entry: EnvironmentEntry) => void;
 };
 
-// A key and a value each end at their last character that is no blank, so a long run of blanks is read once.
+// A key and a value each end at their last character that is no blank, so a long run of blanks is read once. A `:`
+// with no blank after it is a part of the key (`Stripe:SecretKey: x`).
 const KEY_LINE =
-  /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"](?:[^:#]*[^ \t:#])?))[ \t]*:(?:[ \t]+((?:[^\n]*[^ \t\r])?))?[ \t\r]*$/;
+  /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"](?:(?:[^:#]|:(?=[^\s]))*[^ \t:#])?))[ \t]*:(?:[ \t]+((?:[^\n]*[^ \t\r])?))?[ \t\r]*$/;
 const NULL_VALUE = /^(?:~|null|Null|NULL)?$/;
 const MAX_ALIAS_DEPTH = 8;
 
@@ -30,7 +42,10 @@ export function findPassThroughKeys(masked: MaskedYaml): KeyDeclaration[] {
     lines,
     scalarLines: masked.scalarLines,
     anchors: findAnchors(lines, masked.scalarLines),
-    emit: (key, line) => declarations.set(`${key}\n${line}`, { key, line: line + 1, default: null }),
+    emit: ({ key, line, value, isNested }) => {
+      if (value !== null || isNested || !isPassThroughName(key)) return;
+      declarations.set(`${key}\n${line}`, { key, line: line + 1, default: null });
+    },
   };
   lines.forEach((line, index) => {
     if (masked.scalarLines.has(index)) return;
@@ -39,6 +54,16 @@ export function findPassThroughKeys(masked: MaskedYaml): KeyDeclaration[] {
     readEnvironment(context, { line: index, indent: match[1]?.length ?? 0, rest: match[5] ?? "" }, 0);
   });
   return [...declarations.values()];
+}
+
+/** Every entry of one `environment` node, aliases and merge keys followed; those the node sets itself come first. */
+export function readEnvironmentEntries(masked: MaskedYaml, node: NodeStart): EnvironmentEntry[] {
+  const lines = masked.text.split("\n");
+  const entries: EnvironmentEntry[] = [];
+  const { scalarLines } = masked;
+  const anchors = findAnchors(lines, scalarLines);
+  readEnvironment({ lines, scalarLines, anchors, emit: (entry) => entries.push(entry) }, node, 0);
+  return entries.sort((a, b) => a.depth - b.depth);
 }
 
 function getKeyName(match: RegExpExecArray): string {
@@ -65,7 +90,7 @@ function readEnvironment(context: Context, node: NodeStart, depth: number): void
   if (rest.startsWith("*")) {
     readAlias(context, rest, depth);
   } else if (rest.startsWith("[") || rest.startsWith("{")) {
-    readFlowEntries(context, node.line, rest);
+    readFlowEntries(context, { ...node, rest }, depth);
   } else if (rest === "") {
     readBlockEntries(context, node, depth);
   }
@@ -93,14 +118,20 @@ function readBlockEntries(context: Context, node: NodeStart, depth: number): voi
     }
     if (indent < childIndent || (indent === node.indent && !isSequenceItem)) return;
     if (indent > childIndent) continue;
-    if (isSequenceItem) readSequenceItem(context, index, line.slice(indent + 1).trim());
+    if (isSequenceItem) emitAssignment(context, { text: line.slice(indent + 1).trim(), line: index, depth });
     else readMappingEntry(context, { line: index, indent, rest: "" }, depth);
   }
 }
 
-function readSequenceItem(context: Context, line: number, item: string): void {
-  const name = unquote(item);
-  if (isPassThroughName(name)) context.emit(name, line);
+type EntryText = { text: string; line: number; depth: number };
+
+/** `KEY=value`, `KEY` or a quoted form. */
+function emitAssignment(context: Context, { text, line, depth }: EntryText): void {
+  const assignment = unquote(text);
+  const separator = assignment.indexOf("=");
+  const key = (separator === -1 ? assignment : assignment.slice(0, separator)).trim();
+  const value = separator === -1 ? null : assignment.slice(separator + 1).trim();
+  if (key !== "") context.emit({ key, line, value, isNested: false, depth });
 }
 
 function readMappingEntry(context: Context, entry: NodeStart, depth: number): void {
@@ -112,9 +143,13 @@ function readMappingEntry(context: Context, entry: NodeStart, depth: number): vo
     readAlias(context, value, depth);
     return;
   }
-  if (NULL_VALUE.test(value) && !hasDeeperChild(context, entry) && isPassThroughName(name)) {
-    context.emit(name, entry.line);
-  }
+  context.emit({
+    key: name,
+    line: entry.line,
+    value: NULL_VALUE.test(value) ? null : unquote(value),
+    isNested: hasDeeperChild(context, entry),
+    depth,
+  });
 }
 
 /** Whether the next structural line is indented deeper than `entry`, i.e. holds its value. */
@@ -127,8 +162,8 @@ function hasDeeperChild(context: Context, entry: NodeStart): boolean {
   return false;
 }
 
-/** Reads a flow sequence or mapping that starts on `line`, possibly spanning further lines. */
-function readFlowEntries(context: Context, line: number, rest: string): void {
+/** Reads a flow sequence or mapping that starts on the node's line, possibly spanning further lines. */
+function readFlowEntries(context: Context, { line, rest }: NodeStart, depth: number): void {
   const isMapping = rest.startsWith("{");
   const close = isMapping ? "}" : "]";
   let text = rest.slice(1);
@@ -139,7 +174,9 @@ function readFlowEntries(context: Context, line: number, rest: string): void {
   for (;;) {
     for (const char of text) {
       if (quote === null && (char === "," || char === close)) {
-        if (startLine !== null) readFlowItem(context, { text: current.trim(), line: startLine }, isMapping);
+        const item = startLine === null ? null : { text: current.trim(), line: startLine, depth };
+        if (item !== null && isMapping) emitFlowMember(context, item);
+        else if (item !== null) emitAssignment(context, item);
         if (char === close) return;
         current = "";
         startLine = null;
@@ -156,16 +193,18 @@ function readFlowEntries(context: Context, line: number, rest: string): void {
   }
 }
 
-function readFlowItem(context: Context, item: { text: string; line: number }, isMapping: boolean): void {
-  const name = isMapping ? getFlowMappingKey(item.text) : unquote(item.text);
-  if (name !== null && isPassThroughName(name)) context.emit(name, item.line);
-}
-
-/** The key of a flow mapping entry when its value is empty or null; `null` otherwise. */
-function getFlowMappingKey(entry: string): string | null {
-  const match = /^\s*("[^"]*"|'[^']*'|[^:]+?)\s*(?::(?:\s+(.*?))?)?\s*$/.exec(entry);
-  if (match === null) return null;
-  return NULL_VALUE.test(match[2] ?? "") ? unquote(match[1] as string) : null;
+/** `KEY: value`, `KEY:` or `KEY` in a flow mapping. */
+function emitFlowMember(context: Context, { text, line, depth }: EntryText): void {
+  const match = /^("[^"]*"|'[^']*'|(?:[^:]|:(?=\S))+?)\s*(?::(?:\s+(.*))?)?$/.exec(text.trim());
+  if (match === null) return;
+  const value = match[2] ?? "";
+  context.emit({
+    key: unquote(match[1] as string),
+    line,
+    value: NULL_VALUE.test(value) ? null : unquote(value),
+    isNested: false,
+    depth,
+  });
 }
 
 /** A key the host must supply: no value assigned with `=`, no interpolation, no whitespace. */

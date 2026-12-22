@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ok, type Result } from "../result.js";
+import { isDeploymentLive, rankProductionName } from "./deployments.js";
 import { type FetchFn, type GitHubContext, getGitHubContext, getRepoJson } from "./github.js";
 import { GITHUB_DEPLOYMENT_PREFIX, LATEST_TAG } from "./ref-spec.js";
 
@@ -9,10 +10,8 @@ type CheckGuess = { base: string; revision: string; reason: string };
 type GuessCheckDefaultsOptions = { repoDir: string; env: NodeJS.ProcessEnv; fetch?: FetchFn };
 
 const DEPLOYMENTS_PAGE_SIZE = 100;
-const PRODUCTION_NAME = /prod/i;
 
 const deploymentsSchema = z.array(z.object({ id: z.number(), environment: z.string() }));
-const statusesSchema = z.array(z.object({ state: z.string() }));
 
 /**
  * Environments whose newest deployment in the page is currently successful, most recent first, at most two.
@@ -29,13 +28,9 @@ async function findDeployedEnvironments(context: GitHubContext): Promise<Result<
   const deployed: string[] = [];
   for (const deployment of deployments.value) {
     if (seen.has(deployment.environment)) continue;
-    const statuses = await getRepoJson(
-      context,
-      `/deployments/${deployment.id}/statuses?per_page=1`,
-      statusesSchema,
-    );
-    if (!statuses.ok) return statuses;
-    if (statuses.value[0]?.state !== "success") continue;
+    const live = await isDeploymentLive(context, deployment.id);
+    if (!live.ok) return live;
+    if (!live.value) continue;
     seen.add(deployment.environment);
     deployed.push(deployment.environment);
     if (deployed.length === 2) break;
@@ -46,7 +41,7 @@ async function findDeployedEnvironments(context: GitHubContext): Promise<Result<
 /** Production is the environment named like it; otherwise the one deployed less recently. */
 function pickBase(recentFirst: [string, string]): { base: string; revision: string } {
   const [newer, older] = recentFirst;
-  if (PRODUCTION_NAME.test(newer) && !PRODUCTION_NAME.test(older)) return { base: newer, revision: older };
+  if (rankProductionName(newer) > rankProductionName(older)) return { base: newer, revision: older };
   return { base: older, revision: newer };
 }
 

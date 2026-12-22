@@ -1,12 +1,12 @@
 import { globToRegExp, matchesGlob } from "../../git/glob.js";
 import type { Finding, LayerResult } from "../../model/finding.js";
-import { isSamePath, parseOperation } from "../client-usage/paths.js";
+import { fillConstantHoles, getPossiblePaths, isSamePath, parseOperation } from "../client-usage/paths.js";
 import { formatRefs } from "../client-usage/refine.js";
 import type { ClientRefCalls } from "../layer.js";
 import { OPENAPI_LAYER } from "../openapi/classify.js";
 import { ERROR_CODES_LAYER, type ReturnedBy } from "./config.js";
 
-type Operation = { method: string; path: string };
+type Operation = { method: string; path: string; pathPattern?: string };
 
 type ScopeErrorCodesOptions = {
   returnedBy: readonly ReturnedBy[];
@@ -64,7 +64,10 @@ function matchesPath(callPath: string, glob: string): boolean {
 function matchesOperation(call: Operation, glob: string): boolean {
   const [method, path] = glob.split(" ") as [string, string];
   const isMethod = method === "*" || call.method === "*" || call.method === method.toLowerCase();
-  return isMethod && matchesPath(call.path, path);
+  if (!isMethod) return false;
+  return getPossiblePaths(call.pathPattern ?? call.path)
+    .flatMap((callPath) => fillConstantHoles(callPath, path))
+    .some((callPath) => matchesPath(callPath, path));
 }
 
 /**
@@ -108,8 +111,12 @@ export function scopeErrorCodes(
       for (const ref of refs.filter(({ api }) => api === entry.api)) {
         for (const call of ref.operations) {
           if (!entry.operations.some((glob) => matchesOperation(call, glob))) continue;
+          // An added operation the entry does not name says nothing about the ones that return the code.
           const isNew = (added.get(entry.api) ?? []).some(
-            (operation) => operation.method === call.method && isSamePath(call.path, operation.path),
+            (operation) =>
+              operation.method === call.method &&
+              isSamePath(call.path, operation.path) &&
+              entry.operations.some((glob) => matchesOperation(operation, glob)),
           );
           if (isNew) {
             callsNew = true;

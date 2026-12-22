@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { z } from "zod";
 import { portUrl } from "../port-url.js";
 
@@ -48,10 +49,10 @@ export type ServeSource = z.infer<typeof serveSourceSchema>;
 export const acceptEntrySchema = z.strictObject({
   /** oasdiff check id, for example `request-property-became-not-nullable`. */
   id: z.string().min(1),
-  /** `METHOD /path` as oasdiff reports it; required to accept a change that belongs to an operation. */
+  /** `METHOD /path` (or `METHOD webhook:name`) as oasdiff reports it; required to accept a change that belongs to an operation. */
   operation: z
     .string()
-    .regex(/^[A-Z]+ \/\S*$/, "must look like 'POST /api/pets/{petId}'")
+    .regex(/^[A-Z]+ (?:\/|webhook:)\S*$/, "must look like 'POST /api/pets/{petId}'")
     .optional(),
   reason: z.string().min(1),
 });
@@ -70,6 +71,15 @@ const setupSchema = z.strictObject({
   timeoutSeconds: timeoutSeconds.optional(),
 });
 
+/** Whether no `output` of a `command` source is written or read by another API; all specs of a side are prepared first. */
+function hasOwnOutputs(apis: z.infer<typeof apiSchema>[]): boolean {
+  const outputs = apis.flatMap(({ source }) =>
+    source.kind === "command" ? [posix.normalize(source.output)] : [],
+  );
+  const files = apis.flatMap(({ source }) => (source.kind === "file" ? [posix.normalize(source.path)] : []));
+  return new Set(outputs).size === outputs.length && !outputs.some((output) => files.includes(output));
+}
+
 export const openapiConfigSchema = z.strictObject({
   setup: setupSchema.optional(),
   /** How many sides (base, revision) are prepared at once: 2 (default) in parallel, 1 one after the other. */
@@ -77,7 +87,11 @@ export const openapiConfigSchema = z.strictObject({
   apis: z
     .array(apiSchema)
     .min(1)
-    .refine((apis) => new Set(apis.map((api) => api.name)).size === apis.length, "API names must be unique"),
+    .refine((apis) => new Set(apis.map((api) => api.name)).size === apis.length, "API names must be unique")
+    .refine(
+      hasOwnOutputs,
+      "every command source needs its own output file: the exports of one side share a tree, so the last one would replace the others",
+    ),
   oasdiff: z
     .strictObject({
       path: z.string().min(1).optional(),

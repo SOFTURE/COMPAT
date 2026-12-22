@@ -12,6 +12,8 @@ import { createRepo, type TestRepo } from "../../helpers/git-repo.js";
 import { FAKE_OASDIFF } from "../../helpers/oasdiff.js";
 import { createTarGz } from "../../helpers/tar.js";
 
+const SPEC = "openapi: 3.0.3\n";
+
 let repo: TestRepo;
 let tempRoot: string;
 let base: RefTree;
@@ -19,8 +21,17 @@ let revision: RefTree;
 
 beforeAll(async () => {
   repo = createRepo([
-    { files: { "api/b2c.yaml": "base", "api/admin.yaml": "base" }, tag: "v1" },
-    { files: { "api/b2c.yaml": "revision", "api/admin.yaml": null, "api/shop.yaml": "new" }, tag: "v2" },
+    { files: { "api/b2c.yaml": `${SPEC}# base\n`, "api/admin.yaml": SPEC }, tag: "v1" },
+    {
+      files: {
+        "api/b2c.yaml": `${SPEC}# revision\n`,
+        "api/admin.yaml": null,
+        "api/shop.yaml": SPEC,
+        "api/old.json": '{"swagger":"2.0","paths":{}}',
+        "openapitools.json": '{"spaces":2}',
+      },
+      tag: "v2",
+    },
   ]);
   tempRoot = await mkdtemp(join(tmpdir(), "compat-openapi-layer-"));
   const opened = await Promise.all([
@@ -63,6 +74,17 @@ const changes = (items: object[]) => ({
 });
 
 describe("openapi layer", () => {
+  it.each([
+    [
+      "api/old.json",
+      "is a Swagger 2.0 document, which oasdiff compares without its schemas; convert it to OpenAPI 3 or export OpenAPI 3",
+    ],
+    ["openapitools.json", 'is not an OpenAPI document: it has no top-level "openapi" key'],
+  ])("fails instead of comparing %s, which is not an OpenAPI 3 document", async (path, reason) => {
+    const result = await run({ apis: [fileApi("old", path)] }, changes([]));
+    expect(result).toMatchObject({ status: "failed", error: `API "old": revision spec: ${path} ${reason}` });
+  });
+
   it("fails when a configured oasdiff path does not exist", async () => {
     const result = await run({
       apis: [fileApi("b2c", "api/b2c.yaml")],
@@ -196,7 +218,14 @@ describe("openapi layer", () => {
       .split("\n")
       .map((line) => JSON.parse(line) as string[]);
     const changelog = calls.find((args) => args[0] === "changelog") ?? [];
-    expect(changelog.slice(0, 5)).toEqual(["changelog", "--flatten-allof", "--format", "json", "--"]);
+    expect(changelog.slice(0, 6)).toEqual([
+      "changelog",
+      "--flatten-allof",
+      "--flatten-params",
+      "--format",
+      "json",
+      "--",
+    ]);
   });
 
   it("reports an API added in the revision as safe", async () => {
@@ -257,13 +286,15 @@ describe("openapi layer", () => {
         .filter((line) => line !== "")
         .sort();
 
-    // Each side records that it started, then waits up to 2 s for the other side to start too.
+    // Each side says that it started and waits for the other: one after the other they would wait forever.
     const BARRIER_SETUP = [
       'touch "$WORK_DIR/started-$COMPAT_SIDE"',
       'other=base; [ "$COMPAT_SIDE" = base ] && other=revision',
-      "i=0",
-      'while [ $i -lt 20 ]; do if [ -f "$WORK_DIR/started-$other" ]; then echo "$COMPAT_SIDE" >> "$WORK_DIR/overlap"; break; fi; sleep 0.1; i=$((i+1)); done',
+      'until [ -f "$WORK_DIR/started-$other" ]; do sleep 0.05; done',
+      'echo "$COMPAT_SIDE" >> "$WORK_DIR/overlap"',
     ].join("; ");
+    const ORDERED_SETUP =
+      'echo "start $COMPAT_SIDE" >> "$WORK_DIR/order"; sleep 0.2; echo "end $COMPAT_SIDE" >> "$WORK_DIR/order"';
 
     it("runs the setup command once per side, before the spec commands, whatever the number of APIs", async () => {
       const result = await run(
@@ -323,12 +354,13 @@ describe("openapi layer", () => {
 
     it("prepares base and revision one after the other with concurrency 1", async () => {
       const result = await run(
-        { setup: { run: BARRIER_SETUP }, concurrency: 1, apis: [fileApi("b2c", "api/b2c.yaml")] },
+        { setup: { run: ORDERED_SETUP }, concurrency: 1, apis: [fileApi("b2c", "api/b2c.yaml")] },
         { ...changes([]), WORK_DIR: workDir },
       );
       expect(result.status).toBe("ran");
-      // Base finished waiting before the revision started, so only the revision saw the other side.
-      expect(await readLines(join(workDir, "overlap"))).toEqual(["revision"]);
+      expect(await readFile(join(workDir, "order"), "utf8")).toBe(
+        "start base\nend base\nstart revision\nend revision\n",
+      );
     });
   });
 });

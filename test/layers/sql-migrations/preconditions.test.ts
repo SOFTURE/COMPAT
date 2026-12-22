@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openRefTree, type RefTree } from "../../../src/git/ref-tree.js";
+import { classifyMigrations } from "../../../src/layers/sql-migrations/classify.js";
+import { ObjectList } from "../../../src/layers/sql-migrations/object-list.js";
 import {
   applyPreconditions,
   getPreconditionTables,
@@ -12,6 +14,7 @@ import {
 } from "../../../src/layers/sql-migrations/preconditions.js";
 import { sqlMigrationsLayer } from "../../../src/layers/sql-migrations/sql-migrations-layer.js";
 import { parseName } from "../../../src/sql/identifiers.js";
+import { type SqlDialect, splitStatements } from "../../../src/sql/statements.js";
 import { createRepo, type TestRepo } from "../../helpers/git-repo.js";
 
 const INSERTS = 'INSERT INTO dictionaries."PetBreeds" ("Id", "Name") VALUES (418, \'a\'), (496, \'b\');';
@@ -67,6 +70,91 @@ describe("applyPreconditions", () => {
       ],
       ["safe", "m; production T is empty (preconditions command)"],
     ]);
+  });
+});
+
+describe("applyPreconditions on inserts that existing rows cannot break", () => {
+  const VALUES = "(3, 'Admin'), (418, 'Auditor')";
+  const getClasses = (sql: string, dialect: SqlDialect) => {
+    const items = classifyMigrations({
+      sourceName: "db",
+      dialect,
+      migrations: [{ id: "2", path: "db/2.sql", statements: splitStatements(sql, dialect) }],
+      baseTables: new Set(["public.roles", "dbo.roles"]),
+      baseObjects: new ObjectList(),
+      revision: { side: "revision", ref: "v2", commit: "c" },
+    });
+    applyPreconditions(items, new Map([[dialect === "postgres" ? "public.roles" : "dbo.roles", 417]]));
+    return items.map(({ finding }) => finding).filter((finding) => finding.id === "insert-explicit-id");
+  };
+
+  it.each<[string, SqlDialect, string]>([
+    [
+      "an upsert on the id",
+      "postgres",
+      `INSERT INTO roles (id, name) VALUES ${VALUES} ON CONFLICT ("id") DO UPDATE SET name = EXCLUDED.name;`,
+    ],
+    [
+      "ON CONFLICT DO NOTHING",
+      "postgres",
+      `INSERT INTO roles (id, name) VALUES ${VALUES} ON CONFLICT DO NOTHING;`,
+    ],
+    [
+      "a DO block that checks the id",
+      "postgres",
+      "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM roles WHERE id = 3) THEN INSERT INTO roles (id, name) VALUES (3, 'x'); END IF; END $$;",
+    ],
+    [
+      "a T-SQL block that checks one of the ids",
+      "sqlserver",
+      `IF NOT EXISTS (SELECT 1 FROM [dbo].[Roles] WHERE [Id] IN (418, 3))\nBEGIN\n  SET IDENTITY_INSERT dbo.Roles ON\n  INSERT INTO dbo.Roles (Id, Name)\n  VALUES ${VALUES}\n  SET IDENTITY_INSERT dbo.Roles OFF\nEND`,
+    ],
+    [
+      "a T-SQL check of the whole table",
+      "sqlserver",
+      `IF NOT EXISTS (SELECT 1 FROM Roles) INSERT INTO Roles (Id, Name) VALUES ${VALUES}`,
+    ],
+  ])("keeps %s needs-action when production may have the rows", (_, dialect, sql) => {
+    const findings = getClasses(sql, dialect);
+    expect(findings.map((finding) => finding.class)).toEqual(["needs-action"]);
+    expect(findings[0]?.message).toMatch(
+      /; production max\(id\) = 417 >= 3, so production may have these rows; the insert skips or updates them \(preconditions command\)$/i,
+    );
+  });
+
+  it.each<[string, SqlDialect, string]>([
+    [
+      "ON CONFLICT on another column",
+      "postgres",
+      `INSERT INTO roles (id, name) VALUES ${VALUES} ON CONFLICT (name) DO NOTHING;`,
+    ],
+    [
+      "ON CONFLICT inside a value",
+      "postgres",
+      "INSERT INTO roles (id, name) VALUES (3, 'x ON CONFLICT DO NOTHING');",
+    ],
+    [
+      "a second insert without a guard",
+      "postgres",
+      "INSERT INTO roles (id) VALUES (3) ON CONFLICT DO NOTHING; INSERT INTO roles (id) VALUES (4);",
+    ],
+    [
+      "a check of another id",
+      "sqlserver",
+      "IF NOT EXISTS (SELECT 1 FROM Roles WHERE Id = 3) INSERT INTO Roles (Id) VALUES (3)\nINSERT INTO Roles (Id) VALUES (4)",
+    ],
+    [
+      "a check of another column",
+      "sqlserver",
+      "IF NOT EXISTS (SELECT 1 FROM Roles WHERE Name = N'x' AND TypeId = 3) INSERT INTO Roles (Id) VALUES (3)",
+    ],
+    [
+      "a check of another table",
+      "sqlserver",
+      "IF NOT EXISTS (SELECT 1 FROM Users) INSERT INTO Roles (Id) VALUES (3)",
+    ],
+  ])("keeps %s breaking", (_, dialect, sql) => {
+    expect(getClasses(sql, dialect).map((finding) => finding.class)).toEqual(["breaking"]);
   });
 });
 

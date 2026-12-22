@@ -17,20 +17,17 @@ describe("runProcess", () => {
     });
   });
 
-  it("stops a grandchild on timeout and returns quickly", async () => {
-    const started = Date.now();
-    const result = await runProcess({ command: "sleep 30 & wait", shell: true, timeoutMs: 500 });
+  it("stops a grandchild on timeout and returns", async () => {
+    // Waiting for the grandchild would take longer than the test timeout.
+    const result = await runProcess({ command: "sleep 600 & wait", shell: true, timeoutMs: 500 });
     expect(result).toEqual({
       ok: false,
       error: expect.objectContaining({ kind: "timed-out", timeoutMs: 500 }),
     });
-    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   it("returns when the process exits although a background child still holds the pipes", async () => {
-    const started = Date.now();
-    const result = await runProcess({ command: "sleep 30 & echo built", shell: true, timeoutMs: 20_000 });
+    const result = await runProcess({ command: "sleep 600 & echo built", shell: true, timeoutMs: 600_000 });
     expect(result).toEqual({ ok: true, value: { exitCode: 0, stdout: "built\n", stderr: "" } });
-    expect(Date.now() - started).toBeLessThan(5_000);
   });
 });

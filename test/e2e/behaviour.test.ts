@@ -1,10 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/main.js";
 import { runInterruptCleanups } from "../../src/process/interrupt.js";
-import { killAllProcessGroups } from "../../src/process/run-process.js";
+import { killWorkingProcessGroups } from "../../src/process/run-process.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { isProcessAlive } from "../helpers/process-state.js";
 import { passTime, restoreClock, useSteerableClock, waitForLine } from "../helpers/steerable-clock.js";
@@ -240,7 +242,11 @@ describe("behaviour layer", () => {
     });
 
     it("fails the layer in the baseline cycle by the same rule", async () => {
-      const { layer } = await check({ test: { ...TEST, run: `${junit(PASSED)}; exit 3` }, baseline: true });
+      const { layer } = await check({
+        start: START,
+        test: { ...TEST, run: `${junit(PASSED)}; exit 3` },
+        baseline: true,
+      });
       expect(layer.status).toBe("failed");
       expect(layer.error).toContain(
         "baseline: test command at base (2.2.4) exited 3 although no test case in results/*.xml failed, so the run is incomplete",
@@ -248,14 +254,52 @@ describe("behaviour layer", () => {
     });
   });
 
+  it("fails when the background app exited while another process answers on its address", async () => {
+    const other = createServer((_, response) => response.end("ok"));
+    await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+    const { port } = other.address() as AddressInfo;
+    const pidFile = join(scratch, "app.pid");
+    try {
+      const { exitCode, layer } = await check({
+        start: {
+          ...START,
+          run: `echo address in use; echo $$ > '${pidFile}'; exit 1`,
+          ready: `http://127.0.0.1:${port}/`,
+        },
+        // The tests pass against the other process, after the app is gone.
+        test: {
+          ...TEST,
+          run: `until [ -s '${pidFile}' ] && ! kill -0 $(cat '${pidFile}') 2>/dev/null; do sleep 0.05; done; ${junit(PASSED)}`,
+        },
+      });
+      expect(exitCode).toBe(1);
+      expect(layer.status).toBe("failed");
+      expect(layer.error).toContain("the app exited 1");
+    } finally {
+      await new Promise((resolve) => other.close(resolve));
+    }
+  });
+
   describe("skipped test cases", () => {
     it("does not count them as tests that ran, in the check and in the baseline", async () => {
-      const { layer } = await check({ test: { ...TEST, run: junit(PASSED + SKIPPED) }, baseline: true });
+      const { layer } = await check({
+        start: START,
+        test: { ...TEST, run: junit(PASSED + SKIPPED) },
+        baseline: true,
+      });
       expect(layer.status).toBe("ran");
       expect(layer.notes).toContain(
         "1 test(s) from base (2.2.4) ran against the revision (2.3.4) stack, 0 failed, 1 skipped",
       );
       expect(layer.notes).toContain("baseline: all 1 test(s) pass against the 2.2.4 stack, 1 skipped");
+    });
+
+    it("does not take a failed test that a retry skipped for one that passed", async () => {
+      const failedThenSkipped = `if [ -e again ]; then ${junit(FAILED + SKIPPED)}; else touch again; ${junit(PASSED + SKIPPED.replace("<skipped/>", '<failure message="broke"/>'))}; fi; exit 1`;
+      const { exitCode, layer } = await check({ test: { ...TEST, run: failedThenSkipped }, retries: 1 });
+      expect(exitCode).toBe(1);
+      expect(layer.findings.map((finding: { subject: string }) => finding.subject)).toEqual(["A.later"]);
+      expect(layer.notes.join("\n")).not.toContain("passed on a retry");
     });
 
     it("fails the layer when every test case was skipped", async () => {
@@ -299,12 +343,50 @@ describe("behaviour layer", () => {
     );
     await waitForLine(started, "running");
     // What the CLI does on SIGINT or SIGTERM, without ending this process.
-    killAllProcessGroups();
+    killWorkingProcessGroups();
     expect(await runInterruptCleanups(60_000)).toBe(true);
     expect(readFileSync(stopped, "utf8")).toBe("stopped\n");
     const { layer } = await checking;
     expect(layer.status).toBe("failed");
     expect(readFileSync(stopped, "utf8")).toBe("stopped\n");
+  });
+
+  it("lets a stop that already runs finish when the check is interrupted", async () => {
+    const stopping = join(scratch, "stopping");
+    const mayFinish = join(scratch, "may-finish");
+    const stopped = join(scratch, "stopped");
+    const checking = check(
+      {
+        test: { ...TEST, run: junit(PASSED) },
+        stop: {
+          run: 'echo running > "$STOPPING"; until [ -f "$MAY_FINISH" ]; do sleep 0.05; done; echo done > "$STOPPED"',
+        },
+      },
+      { env: { STOPPING: stopping, MAY_FINISH: mayFinish, STOPPED: stopped } },
+    );
+    await waitForLine(stopping, "running");
+    killWorkingProcessGroups();
+    writeFileSync(mayFinish, "");
+    const { layer } = await checking;
+    expect(layer.status).toBe("ran");
+    expect(readFileSync(stopped, "utf8")).toBe("done\n");
+  });
+
+  it("keeps a server that the start script left in the background until stop", async () => {
+    const pidFile = join(scratch, "app.pid");
+    const { layer } = await check(
+      {
+        start: {
+          run: `node app/server.mjs > "$SCRATCH/server.log" 2>&1 & until [ -s "$APP_PID_FILE" ] && node -e "fetch('http://127.0.0.1:{port}/hc').catch(() => process.exit(1))"; do sleep 0.05; done`,
+        },
+        test: TEST,
+        stop: { run: 'kill "$(cat "$APP_PID_FILE")"' },
+      },
+      { revision: "2.3.5", env: { APP_PID_FILE: pidFile, SCRATCH: scratch } },
+    );
+    expect(layer).toMatchObject({ status: "ran", findings: [] });
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    while (isProcessAlive(pid)) await new Promise((done) => setTimeout(done, 20));
   });
 
   it("keeps every line of a failed start in its log and names it in the baseline failure", async () => {

@@ -198,9 +198,9 @@ from the same commit, so the action and the CLI never drift apart.
 | `working-directory` | `.` | the repository directory |
 | `args` | | extra CLI arguments, split on whitespace (`--allow-incomplete --no-download`) |
 | `comment` | `true` | create or update the report comment on pull requests |
-| `comment-key` | `default` | one comment per key, for several checks on one pull request |
+| `comment-key` | `default` | one comment per key, for several checks on one pull request; use letters, digits, `.`, `_` and `-` (it is part of the artifact name) |
 | `artifact` | `true` | upload the JSON report and the command logs (`--log-dir`) as the artifact `softure-compat-report-<comment-key>` |
-| `package` | the released version | npm package spec of the CLI to run instead (a version or a tarball path) |
+| `package` | the released version | the CLI to run instead: a version or dist-tag of `@softure-ai/compat` (`0.14.2`, `next`), a full npm package spec or a tarball path |
 | `node-version` | `22` | Node.js set up for the CLI; empty keeps the job's Node.js |
 | `github-token` | `github.token` | token for the resolvers and the comment; see below |
 
@@ -292,9 +292,26 @@ check` needs no flags once they are set; a base or revision set in neither place
 ### openapi
 
 Compares the OpenAPI spec of each API at both refs with `oasdiff changelog`. oasdiff levels map to classes: error →
-`breaking`, warning → `needs-action`, info → `safe`. Finding ids are oasdiff check ids (for example
-`endpoint-added`, `request-property-became-not-nullable`); see the
-[oasdiff checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md).
+`breaking`, warning → `needs-action`, info → `safe`; the removal of a deprecated operation or parameter and a new
+security requirement are info for oasdiff but `needs-action` here, because a client that still calls it fails (with
+`client-usage` the finding turns `safe` when no live client does). When the refs declare different OpenAPI versions
+(3.0 and 3.1), both are brought to the newer one first (`--auto-upgrade`), so `nullable: true` and `type: [string,
+"null"]` compare as equal; a nullable `$ref` that the two versions wrap differently (`oneOf`) is still reported and
+may need an `accept` entry. A breaking change inside an `allOf` (an inherited DTO, a wrapped reference), which oasdiff
+lowers to a warning, stays `breaking` when it is still there for the operation with every `allOf` merged; a property
+that only moved to a base class is not. Types that a base type names only in `discriminator.mapping` (inheritance as
+.NET generators write it) are compared as if the base type listed them in a `oneOf`; a new such type in a response is
+`needs-action`. This works for JSON specs; for a YAML spec a note says that they were not compared. Parameters
+declared for a whole path count for each of its operations (`--flatten-params`).
+
+Not compared, because oasdiff does not: `servers`, `callbacks`, `style` and `explode`, a parameter described by
+`content`, the header name of an `apiKey` scheme, `additionalProperties` that becomes `false`, an operation that loses
+its own `security: []` under a global requirement, and the removal of an operation whose `x-sunset` date has passed or
+that is marked `x-stability-level: alpha`.
+
+oasdiff also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are
+oasdiff check ids (for example `endpoint-added`, `request-property-became-not-nullable`); see the [oasdiff
+checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md).
 
 ```json
 {
@@ -311,7 +328,7 @@ Compares the OpenAPI spec of each API at both refs with `oasdiff changelog`. oas
       ]
     }
   ],
-  "oasdiff": { "path": "tools/oasdiff", "args": ["--exclude-elements", "description"] }
+  "oasdiff": { "path": "tools/oasdiff", "args": ["--exclude-extensions", "x-internal"] }
 }
 ```
 
@@ -338,6 +355,10 @@ Several APIs built from one solution can share one build per side:
 | `oasdiff.download` | `false` never downloads the pinned oasdiff (default `true`) |
 | `oasdiff.args` | extra arguments for `oasdiff changelog` (not `--format`, `-f`, `--fail-on`, `-o`) |
 
+Every spec has to be an OpenAPI 3.x document, JSON or YAML with a top-level `openapi: 3.x` key; anything else fails
+that API. A Swagger 2.0 document (`swagger: "2.0"`) is refused by name, because oasdiff reads no schema from it and
+would report a breaking change as no change: export OpenAPI 3 or convert it first.
+
 Spec sources:
 
 - `{ "kind": "file", "path": "api/openapi.yaml" }`: a committed spec. A spec present only in the revision is
@@ -347,7 +368,7 @@ Spec sources:
   your working tree). It runs through the shell with that checkout as the working directory and must write `output`,
   relative to the checkout. The environment carries `COMPAT_SIDE` (`base` or `revision`), `COMPAT_REF` and
   `COMPAT_COMMIT`. A committed copy of `output` is deleted before the command runs, so a stale file never passes for a
-  fresh export. The default timeout is 600 seconds (maximum 7200). Use it for specs generated from code (NSwag,
+  fresh export. Every API needs its own `output`, because all exports of a side are written into one checkout. The default timeout is 600 seconds (maximum 7200). Use it for specs generated from code (NSwag,
   Swashbuckle, FastEndpoints), and make sure the command works on a clean checkout (restore dependencies inside it).
 - `{ "kind": "url", "base": "https://dev.example.com/swagger.json", "revision": "https://..." }`: fetched over
   HTTP(S), for example from a DEV environment.
@@ -361,7 +382,7 @@ Spec sources:
 same working directory and environment (`COMPAT_SIDE`, `COMPAT_REF`, `COMPAT_COMMIT`) as a `command` source. Use it
 for a build that every export command shares; the export commands then skip the build (`dotnet run --no-build`).
 The default timeout is 600 seconds (maximum 7200). A failing setup fails the layer with the side, the ref and the
-end of its stderr. The base and revision checkouts are separate, so both sides (setup, then the spec of each API in
+end of its output. The base and revision checkouts are separate, so both sides (setup, then the spec of each API in
 order) run in parallel; set `"concurrency": 1` when one build at a time is all the machine can take.
 
 A `serve` source for an ASP.NET API whose spec sits behind an internal key:
@@ -505,6 +526,10 @@ What changes, per `openapi` finding of the client's API that is not accepted and
 - `request-property-became-required`, `new-required-request-property` or `request-property-became-not-nullable`, and
   every calling ref always sends the property (the typed body parameter is not optional and the property is declared
   without `?`, and also without `null` for the not-nullable rule) → `safe`, with the declarations as evidence.
+  The generated client has to account for every part of that type: an alias (`type PetId = string`), an enum or a class
+  is followed to its declaration, and one that adds `null` or `undefined` (`type Status = ... | null`, as orval writes
+  a nullable enum) counts as such. `any`, an imported type (but the classes of moment, dayjs, luxon and js-joda), an
+  indexed access (`Pet["name"]`), a conditional type, a type parameter and a name declared twice prove nothing.
   `allOf[...]` segments of the property path are skipped (a generated client flattens allOf into one type or an
   intersection `A & B`, whose members the reader merges); under `oneOf[...]` or `anyOf[...]` the class stays.
   A client generated from the base spec declares the property as the base allowed it (`prop?: T`), so with `sources`
@@ -514,17 +539,30 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   a conditional whose branches all qualify, `a ?? b` with `b` qualifying, or a name or `a.b` member whose declared
   type has neither: a primitive, an array, or an object type, enum or union of literals that the sources or the
   generated client declare once. `any`, `unknown`, a type parameter, an alias such as `Maybe<T>` and a type name
-  declared in two places prove nothing, and neither does a name the same file also destructures, catches or
-  imports; a type `z.infer`/`z.output`/`z.input<typeof s>` of a local `s = z.object({ ... })` counts, also
+  declared in two places prove nothing, and neither does a name the same file also destructures, catches, imports or
+  writes to (`days = x`, `delete form.days`). An imported type counts only when the import leads to its declaration in
+  a file of `sources` or in the generated client, by a relative path, an alias of a folder above (`@/api/client`), a
+  package of the repository or a barrel file that was read; a type of an installed package (`User` of `firebase/auth`),
+  of a file outside `sources` or one that is renamed on the way proves nothing, even when a type of that name is known.
+  So let `sources` also match the files that declare the client's own types; a type
+  `z.infer`/`z.output`/`z.input<typeof s>` of a local or imported `s = z.object({ ... })` counts, also
   through `s = base.superRefine(...)` (or `refine`, `strict`, `strip`, `passthrough`, `describe`) of such a schema, its
   members read from the schema: no `.optional()`/`.nullable()`/`.nullish()`, and for `z.input` no `.default()`).
+  The `const` or the parameter that carries the body must reach the call as it is: in its scope the reader allows only
+  the call itself, reads of its members, a shallow copy (`{ ...body }`), a test (`if (!body)`), `console.*` and
+  `JSON.stringify`. A member written or deleted, another name for it, or a call that gets it (`removeEmpty(body)`)
+  keeps the class.
   Then the finding is `safe`, reason `always sent non-null by the call sites of ...`, with the
   literals as evidence. A spread, an argument or value the reader cannot follow, or the client function passed
   around uncalled keeps the class, and the message says where the reader stopped, e.g. `(client-usage: cannot
-  prove data.daysOfWeek non-null at app/pet/[id].tsx:187)`: `no call of <function> in sources`, `<function> is used
+  prove data.daysOfWeek non-null at app/pet/[id].tsx:187)`: `no call of <function> in sources`, `<function> is also
+  called by <hook> of the generated client` (and the sources use that hook or wrapper), `<function> is used
   without a call at <file:line>`, `<function> also occurs in <file> where the reader reads no code` (a template hole, or
   JSX the scanner lost its way in), `cannot follow the body argument at <file:line>`, `cannot follow <param> past
-  <function> (<file:line>)` or `cannot prove <expr> non-null at <file:line>`. That line is added as evidence, and
+  <function> (<file:line>)`, `<name> may be changed at <file:line>`, `cannot prove <expr> non-null at <file:line>` or
+  `cannot read all of the code at <file:line>`
+  (the reader knows no JSX, so a file where JSX text may hide code, as after the apostrophe of `Don't` or a lone bracket,
+  proves nothing). That line is added as evidence, and
   the JSON report carries `reclassifyAttempt: { reason, stoppedAt }`. The generated client is never read as client
   code, even when a `sources` glob matches it (a layer note says so), and a method declared with a return type
   (`name(...): AxiosPromise<T> {`) is never read as a call.
@@ -536,11 +574,18 @@ report carries `reclassified: { from, by, reason }` and evidence with `side: "cl
 
 The TypeScript reader understands NSwag, swaggie, orval, axios or fetch style clients (a path literal plus
 `method: "POST"`, `.post(...)` or `request("post", ...)`) and openapi-typescript `paths`. Template holes, nested
-template literals included (`` `/api/pets/${encodeURIComponent(`${petId}`)}` ``), read as path parameters. It fails
-closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent or
-yields no operation, a URL string (`const url = ...`, `url: ...`) the reader could not turn into an operation, or
-`sources` that match no file fail the layer and refine nothing. A path whose HTTP method cannot be read counts as
-called with every method.
+template literals included (`` `/api/pets/${encodeURIComponent(`${petId}`)}` ``), read as path parameters, and so do
+colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole glued to the end of a path
+(`` `/api/pets${query}` ``, `"/api/pets" + query`) may be a query string, so such a call counts for `/api/pets` too.
+A hole that no parameter of a function fills (`` `/api/${VERSION}/pets` ``) also stands for a literal segment.
+It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent or
+yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
+`axios.get("api/pets")`) the reader could not turn into an operation, or `sources` that match no file fail the layer
+and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
+characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read counts as called with every
+method. A function that only returns a path (`getListPetsUrl` of an orval fetch client) gives it to the functions that
+request it, and counts with every method where `sources` name it; the path in a cache key (`getListPetsQueryKey`) is no
+request.
 
 For a client with `deployedWith: "revision"`, the layer also takes the rollback view. After a rollback the base
 server serves every tab opened since the deploy, so the revision build of the client (its generated client and
@@ -567,18 +612,21 @@ For an `enum-member-exposed-added` finding of an enum exposed through an API wit
   stays and the message says why.
 
 A branch is a `switch` over the property (the last segment of the field, compared case-insensitively) or the enum,
-an equality (`===`, `!==`, `==`, `!=`) with an operand ending in the property or naming the enum, `case Enum.X`,
+an equality (`===`, `!==`, `==`, `!=`) with an operand that reads the property or names the enum, `case Enum.X`,
 `Record<Enum, ...>` or `Record<Dto["property"], ...>`, `[key in Enum]`, or an index access `map[x.property]`.
 Other uses are not branches: `["A", "B"].includes(x.property)`, `map.get(x.property)`, a variable the property was
 copied or destructured into (`const kind = x.property; switch (kind)`), and a schema that lists the values
 (`z.enum([...])`). A
-TypeScript cast (`map[x.property as Kind]`, `x.property!`), parentheses, a call around the operand
-(`String(x.property) === ...`) and a call without arguments on it (`x.property.toLowerCase() === ...`) leave it the
-same operand. A line that looks like a branch and holds the property or enum name where the scanner read no code (inside a template
-literal, after a literal it lost) counts as a branch too, so a scanner miss never reads as "does not branch".
+TypeScript cast (`map[x.property as Kind]`, `x.property!`), parentheses, a call around or on the property
+(`String(x.property) === ...`, `map[x.property.toLowerCase()]`) and a fallback (`map[x.property ?? "Other"]`) leave the
+operand or index a branch; a member read from it at the end (`x.property.length`, `load(x.property).id`) does not. A
+line that looks like a branch and holds the property or enum name where the scanner read no code (inside a template
+literal, after a literal it lost) counts as a branch too, so a scanner miss never reads as "does not branch". So does
+an attribute of a template in a file that is no script (`v-if="x.property === 'Shipped'"` in `.vue`, `*ngIf` in `.html`).
 
 Common property names (`type`, `status`) also appear on unrelated objects, so a comparison with a string literal
-that names no member of the enum (by name or string value, case-insensitively, at either ref) is not a branch:
+that names no member of the enum (by name or string value, at either ref; case, `_` and `-` do not count, so
+`terms_change` names `TermsChange`) is not a branch:
 `event.type === "set"` is ignored, `n.type === "TermsChange"` counts. The same holds for a `switch` over the
 property whose `case` labels are all such literals. A string literal is never read as the property itself
 (`key === "content-type"`). Comparisons with identifiers, template literals with holes, or expressions
@@ -663,7 +711,17 @@ capture nothing at a ref; the `composed` source fails when it builds no code at 
 Classifies the migrations that exist in the revision but not in the base: the ones the deploy will run. A migration
 that the base already had and the revision edits is `migration-modified` (`folder` sources only: EF Core rewrites old
 blocks of its script), one the revision deletes is `migration-removed` (both `needs-action`: production already ran the
-old version).
+old version). An edited repeatable migration of Flyway or Evolve (`R__views.sql`) runs again on the deploy, so what its
+statements do gives findings too, unless the base's version of the file gives the same one.
+
+When the revision moved a folder source, the base's migrations are read from the old folder: one that the revision no
+longer has and that holds a migration with the same path inside it and the same content. When the base holds no
+migration of a source at all (its EF script is committed first in this release, or the moved folder was not found),
+every migration counts as new and a note says so. If some statements are `safe` only because these migrations also
+create what they change, one `base-migrations-missing` (`breaking`) finding says how many and names the first: such a
+statement may drop a column that production has. Check the migrations that production has not run, then accept the
+finding once, with the source's `path` (`.` for the repository root) as `migration`:
+`{ "id": "base-migrations-missing", "migration": "src/Db/Scripts/migrations.sql", "reason": "2.4 checked by hand" }`.
 
 ```json
 {
@@ -690,9 +748,9 @@ old version).
 | --- | --- |
 | `name` | unique source name |
 | `dialect` | `postgres` or `sqlserver` |
-| `kind: "folder"` | every file under `path` matching `include` (default `["**/*.sql"]`) is one migration, identified by its path relative to `path` |
-| `kind: "ef-script"` | `path` is an EF Core idempotent script (`dotnet ef migrations script --idempotent`); each `MigrationId` guard block is one migration. `historyTable` defaults to `__EFMigrationsHistory` |
-| `accept[]` | `{ id, migration, object?, basis?, reason }`; `migration` is the EF migration id or the file path relative to the folder; `object` is `table` or `table.column` as the report shows it; `basis: "migrations-only"` (only for `insert-explicit-id`, below) |
+| `kind: "folder"` | every file under `path` matching `include` (default `["**/*.sql"]`) is one migration, identified by its path relative to `path`. They are read in the order they run: by the version of a Flyway or Evolve name (`V2__a`, `V2.1__b` or `V2_1__b`, `R__c` last), otherwise by path with numbers compared as numbers. In a file with sections, what follows a `-- migrate:down` (dbmate) or `-- +goose Down` (goose) line is not read; keep separate down files (`*.down.sql`) out with `include` |
+| `kind: "ef-script"` | `path` is an EF Core idempotent script (`dotnet ef migrations script --idempotent`); each `MigrationId` (or `migration_id`, with a snake_case naming convention) guard block is one migration. `historyTable` defaults to `__EFMigrationsHistory` |
+| `accept[]` | `{ id, migration, object?, basis?, reason }`; `migration` is the EF migration id or the file path relative to the folder (for `base-migrations-missing`, the source's `path`); `object` is `table` or `table.column` as the report shows it; `basis: "migrations-only"` (only for `insert-explicit-id`, below) |
 | `preconditions` | optional `{ run, timeoutSeconds? }`: a command that answers `insert-explicit-id` with production `max(id)` (below) |
 | `writers[]` | optional `{ table, files, patterns }`: base files matching the `files` globs that contain any of `patterns` (plain text, case-sensitive) write `table` outside the migrations (below) |
 
@@ -703,14 +761,51 @@ Rules and classes:
 | `safe` | `create-schema`, `create-table`, `add-column`, `create-index` |
 | `needs-action` | `add-unique-index`, `add-constraint`, `drop-default`, `update-data`, `delete-data`, `merge-data`, `insert-explicit-id`, `object-redefined`, `unreadable-sql`, `migration-modified`, `migration-removed` |
 | `rollback-risk` | `drop-not-null`, `enum-value-added` |
-| `breaking` | `add-required-column`, `drop-table`, `drop-column`, `drop-object`, `rename-table`, `rename-column`, `move-table`, `change-column-type`, `alter-column`, `set-not-null`, `enum-value-renamed`, `truncate` |
+| `breaking` | `add-required-column`, `drop-table`, `drop-column`, `drop-object`, `rename-table`, `rename-column`, `move-table`, `change-column-type`, `alter-column`, `set-not-null`, `enum-value-renamed`, `truncate`, `base-migrations-missing` |
 
 Dynamic SQL (`EXEC(...)`, `EXEC sp_executesql ...`, `EXECUTE ...` inside a `DO` body) is read like any other statement
 when it is a literal, and as far as its literals show it otherwise (`EXECUTE format('ALTER TABLE %I DROP COLUMN x', t)`
 is a `drop-column`, with `dynamic_part` for what only the database knows). Dynamic SQL that shows no such statement
-(`EXEC(@sql)`) is `unreadable-sql`.
+(`EXEC(@sql)`), or shows it only in part, is `unreadable-sql`.
 
-Statements on a table created by the same set of new migrations are `safe`. `insert-explicit-id` looks at a column
+The body of a function or procedure is not classified. When the same new migrations also run the routine (`SELECT
+migrate()`, `EXEC #Migrate`) or drop it for good, and its body holds a statement that would not be `safe`, that is
+`unreadable-sql`.
+
+A table or column name may hold the placeholder of a migration tool: `${schema}` (Evolve, Flyway), `$schema$.` (DbUp) or
+`$(Schema)` (sqlcmd). It is kept as written, so `accept` entries name it that way too. A statement of a kind the rules
+know whose name still cannot be read (`ALTER TABLE :schema.users ...`, `EXEC sp_rename @old, @new`) is `unreadable-sql`.
+
+Renaming a view, function, procedure, aggregate, type, domain, foreign table or schema, or moving one to another
+schema, is a `drop-object`: the old name is gone. When a later statement gives the old name back, it is
+`object-redefined`. `DROP EXTENSION`, `DETACH PARTITION` and a renamed sequence are `unreadable-sql`, because the script
+does not show whether an old build needs them; so are a renamed column of a view and a renamed, dropped or altered
+attribute of a type.
+
+A view, function, type or other object that the new migrations create with a plain `CREATE` gives no finding when they
+change, rename or drop it later: no old build uses it. With `CREATE OR REPLACE` or behind a condition the object may be
+older, so its drop stays `drop-object`; so does the drop of an object that the base's migrations left behind, of another
+overload of a new Postgres function, and of a name that only the database knows.
+
+`CREATE OR REPLACE`, `CREATE OR ALTER` and `ALTER` of a view, function or procedure give no finding for the new
+definition, unlike a `DROP` followed by a `CREATE`: check by hand that it still gives old builds the columns and
+parameters they expect.
+
+Statements on a table created by the same set of new migrations (`CREATE TABLE` or `SELECT ... INTO`) are `safe`, unless
+the base's migrations already left that table behind (a guarded `CREATE TABLE` then changes nothing) or the new table
+takes the name of an older one. So are dropping, renaming or changing the type of a
+column that these migrations add, unless the column may be older (`ADD COLUMN IF NOT EXISTS`, an add behind a condition,
+or a name that an older column had); making it NOT NULL keeps its class. A column that these migrations add as NOT
+NULL with a default, and whose default they drop later, is `add-required-column`, like one added without a default. In
+T-SQL that is `DROP CONSTRAINT` of the named default, or of a name that the script looks up in
+`sys.default_constraints` by the column's name, as EF Core does before every change of a column. When the script drops a
+constraint without saying whose it is (`EXEC(@sql)`, a `DF__...` name, a lookup by table only), later changes of the
+required columns it adds keep their class.
+
+In T-SQL a statement is recognised after a `;`, a `GO` or at the start of a line, so only the first of several
+statements written on one line without `;` is read.
+
+`INSERT ... ON CONFLICT ... DO UPDATE` is `update-data`. `insert-explicit-id` looks at a column
 named `id` (any case) and at inserts under `SET IDENTITY_INSERT ... ON`; it reports the id range and the precondition (for example "production `max(Id) < 418`"). When the same migration later moves the
 table's identity sequence past those ids (`setval(...)` with `MAX(...)` or a higher literal, `ALTER SEQUENCE ...
 RESTART WITH n`, `ALTER TABLE ... ALTER COLUMN ... RESTART WITH n`), the sequence half of the precondition is
@@ -737,7 +832,9 @@ done <<< "$COMPAT_TABLES"
 
 A max below the first inserted id adds `production max(Id) = 417 < 418 (preconditions command)` and turns the
 finding `safe` when the migration also moves the identity sequence (otherwise it stays `needs-action` for the
-sequence half); a max at or above it turns the finding `breaking` (the insert collides). A table missing from the
+sequence half); a max at or above it turns the finding `breaking` (the insert collides). It stays `needs-action` when
+the insert skips or updates a row that has its id: `ON CONFLICT` without a column list or on the id column, or an
+earlier `IF NOT EXISTS (...)` in the migration that reads the whole table or looks for one of its ids. A table missing from the
 output keeps its class with a note; a failing command adds a note and changes nothing. `timeoutSeconds` defaults
 to 60.
 
@@ -761,7 +858,9 @@ preconditions command turned `breaking` is never accepted by such an entry.
 ### seed
 
 Seed scripts that run on every deploy are compared row by row: per table and row key, across all files of a source.
-The row key is the `ON CONFLICT (...)` target, else the `MERGE ... ON` pairs, else the first column.
+The row key is the `ON CONFLICT (...)` target, else the `MERGE ... ON` pairs, else the first column. A seed that
+empties a table first (`TRUNCATE`, or `DELETE` without `WHERE`) overwrites changed rows and deletes the ones it no
+longer has, like a `MERGE` that deletes missing rows.
 
 ```json
 {
@@ -817,7 +916,7 @@ Enum members stored in the database must stay readable by both builds. The layer
 | Key | Meaning |
 | --- | --- |
 | `sources` | glob or globs of the files that declare enums |
-| `enums[]` `named` | an enum by `name`; `file` pins the declaration when several files declare that name; `exposed` lists where clients receive it (below) |
+| `enums[]` `named` | an enum by `name`; `file` pins the declaration when several files declare that name (when it holds the enum at one ref only, the enum moved, is new or is gone, and a file that declares the name at both refs is never compared with it); `exposed` lists where clients receive it (below) |
 | `enums[]` `discover` | every enum whose name the regex `pattern` captures in `files` (named group `name`, else the first group) |
 | `storage` | `string` (stored by name or string value) or `int` (stored by number) |
 | `accept[]` | `{ id, enum, member?, reason }` |
@@ -829,7 +928,7 @@ Enum members stored in the database must stay readable by both builds. The layer
 | `enum-member-renamed` | `breaking` for string storage; `needs-action` for int storage (the number is unchanged) |
 | `enum-member-renumbered` | `breaking` (int storage: existing rows change meaning) |
 | `enum-member-unresolved` | `needs-action`: the stored number cannot be computed without a compiler |
-| `enum-added` | `safe` |
+| `enum-added` | `safe`; an enum whose base file was outside `sources` and is gone from the revision counts as moved and is compared |
 | `enum-removed` | `needs-action` |
 | `enum-member-exposed-added` | `needs-action`, only for an enum with `exposed` (below) |
 
@@ -880,7 +979,7 @@ Reports configuration keys the revision needs that production may not have.
 | `compose` | `${VAR}` interpolation in compose files (default `files`: `**/{docker-compose,compose}{,.*}.{yml,yaml}`); `${VAR:-x}` has a default, `${VAR}` and `${VAR:?msg}` are required. Block scalars (`\|`, `>`) and multi-line quoted scalars are read, a `#` inside them is text. Pass-through `environment` entries (`- KEY`, `[KEY]`, `KEY:`, `KEY: ~`, also through `*alias` and `<<: *alias`) are required: the host supplies the value |
 | `dotenv` | keys of `.env` examples (default `files`: `**/.env.{example,sample,template,dist}`, `**/{example,sample}.env`); with `valuesAreDefaults: false` (the default) every key is required, with `true` a key with a value has a default |
 | `regex` | your own pattern over `files`: named group `key` and an optional `default`; `flags` from `i`, `m`, `s`, `u`; `comments` `none`, `hash` or `slash` blanks comments first. `key` builds the key from several named groups instead, e.g. `"{section}__{member}"`; a group can also come from `enclosing`, a pattern whose nearest match before the key lends its groups (the settings class around a member). A placeholder nothing fills stays empty |
-| `appsettings` | .NET `appsettings*.json` `files` (comments and trailing commas allowed); each leaf is a key named by its configuration path (`Stripe:SecretKey`, arrays by index: `Stripe:Plans:0:ProductId`). A value matching `placeholder` (case-insensitive regex, default `placeholder\|set-via-env\|changeme\|^$`) or `null` has no default, so a real value replaced by a placeholder is `config-key-default-removed` and a new placeholder key `config-key-added-required`; other values are defaults. `environment` (e.g. `"Production"`) layers the sibling `appsettings.{environment}.json` over each file. `service` names the compose service that runs the app: a key without a default that its `environment` sets (`Stripe__SecretKey=...`) is `safe`, with the compose line as evidence, and one it does not set names the service; the service must exist in `composeFiles` in the revision. `composeFiles` defaults to the `files` of the layer's `compose` sources, so a local-dev compose with the same service name is not read as the deploy; only without a `compose` source does it default to every compose file (`**/{docker-compose,compose}{,.*}.{yml,yaml}`). When the service is in more than one of those files, their entries are merged (the first file in listing order wins per key) and a note names the files |
+| `appsettings` | .NET `appsettings*.json` `files` (comments and trailing commas allowed); each leaf is a key named by its configuration path (`Stripe:SecretKey`, arrays by index: `Stripe:Plans:0:ProductId`). A value matching `placeholder` (case-insensitive regex, default `placeholder\|set-via-env\|changeme\|^$`) or `null` has no default, so a real value replaced by a placeholder is `config-key-default-removed` and a new placeholder key `config-key-added-required`; other values are defaults. `environment` (e.g. `"Production"`) layers the sibling `appsettings.{environment}.json` over each file. `service` names the compose service that runs the app: a key without a default that its `environment` sets (`Stripe__SecretKey=...`, in any case, as .NET reads it) is `safe`, with the compose line as evidence, and one it does not set names the service; the service must exist in `composeFiles` in the revision. `composeFiles` defaults to the `files` of the layer's `compose` sources, so a local-dev compose with the same service name is not read as the deploy; only without a `compose` source does it default to every compose file (`**/{docker-compose,compose}{,.*}.{yml,yaml}`). When the service is in more than one of those files, their entries are merged (the first file in listing order wins per key) and a note names the files. Aliases and merge keys of the `environment` itself (`environment: *env`, `<<: *env`) are followed; a whole service merged with `<<`, `extends` and `env_file` are not |
 
 Upgrading from 0.2.x: the `compose` source now also reads block scalars, multi-line quoted scalars and pass-through
 `environment` entries, so a check that passed before may report keys it missed; record intended ones in `accept`.
@@ -952,7 +1051,7 @@ leaves the findings as they were.
 | Finding id | Class |
 | --- | --- |
 | `config-key-added-required` | `needs-action`: the value must exist in production before the deploy |
-| `config-key-default-removed` | `needs-action` |
+| `config-key-default-removed` | `needs-action`; also when the compose `service` of an `appsettings` source set the key at the base and no longer does |
 | `config-key-added-optional` | `safe` |
 | `config-key-default-changed` | `safe` |
 | `config-key-removed` | `safe` |
@@ -1006,7 +1105,8 @@ the manifest asks for more than the lockfile holds (a stale lockfile). A project
 `Directory.Packages.props` in another folder, still compare by what they declare, so an upgrade there is reported
 even when another project locks the same package. Without a lockfile, or with `lockfiles: false` on a source, a
 range compares by its lower bound (`^1.2.3`, `[1.2,2.0)`). When projects declare several versions of one package, a version that went down anywhere is a
-downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class. The
+downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class;
+deleting a manifest is no change of the versions the others declare. The
 layer fails when no dependency file matches at either ref, a `package.json` is not valid JSON, or a lockfile cannot
 be read or has a version this list does not support (set `lockfiles: false` on the source to skip lockfiles).
 
@@ -1228,8 +1328,8 @@ enums follow the [`persisted-enums`](#persisted-enums) rules under `enumStorage`
 | `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it |
 | `message-property-added` | `safe` when nullable (`T?`) or initialized (`= null!` and `= default` do not count); `rollback-risk` otherwise; `breaking` when `required` or `[JsonRequired]` |
 | `message-property-removed` | `breaking` |
-| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>` and type aliases are normalized first) |
-| `message-property-nullability-changed` | `rollback-risk`: only `?` changed; the message says what a null does to a value type (fails to deserialize or reads as a default), to a reference type (deserializes, then throws where code dereferences it) or, for a type declared outside the sources, both |
+| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases and the namespace of a type the sources declare once are normalized first) |
+| `message-property-nullability-changed` | `rollback-risk`: only `?` changed, on the property or on a reference type inside it (`List<string>` to `List<string?>`; `List<int>` to `List<int?>` is a type change); the message says what a null does to a value type (fails to deserialize or reads as a default), to a reference type (deserializes, then throws where code dereferences it) or, for a type declared outside the sources, both |
 | `message-property-required` | `breaking`: an existing property became `required` or `[JsonRequired]` |
 | `queue-added` | `rollback-risk`: after a rollback nothing consumes it; drain or delete it |
 | `queue-removed` | `needs-action`: drain it before the deploy |
@@ -1278,13 +1378,13 @@ materialized tree of its side.
 
 | Key | Meaning |
 | --- | --- |
-| `start` | `{ side?, run, background?, ready?, timeoutSeconds? }`, optional. `side` is `revision` (default) or `base`. A script runs to completion (default timeout 1800 s, a non-zero exit fails the layer); with `background: true` the command is a long-running app, kept alive during the tests and stopped with its whole process group afterwards, and `ready` (an http(s) URL) is polled until it answers 2xx within `timeoutSeconds` |
-| `verify` | `{ run, expect?, timeoutSeconds? }` or `{ url, expect?, timeoutSeconds? }`, optional: an identity probe that runs after `start` and before the tests in every cycle and proves the stack runs the code of the side `start` ran at. `run` is a command at that side (default timeout 120 s, a non-zero exit fails the layer) whose stdout is checked; `url` is an http(s) URL (`{port}` allowed) fetched once (default timeout 30 s) whose 2xx body is checked. `expect` defaults to `{commit}`; see below |
+| `start` | `{ side?, run, background?, ready?, timeoutSeconds? }`, optional. `side` is `revision` (default) or `base`. A script runs to completion (default timeout 1800 s, a non-zero exit fails the layer); what it leaves in the background (`node server.js > server.log 2>&1 &`, with its output sent to a file) keeps running until `stop`, and is stopped with the script when no `stop` is set; with `background: true` the command is a long-running app, kept alive during the tests and stopped with its whole process group afterwards, and `ready` (an http(s) URL) is polled until it answers 2xx within `timeoutSeconds` |
+| `verify` | `{ run, expect?, timeoutSeconds? }` or `{ url, expect?, timeoutSeconds? }`, optional: an identity probe that runs after `start` and before the tests in every cycle and proves the stack runs the code of the side `start` ran at. `run` is a command at that side (default timeout 120 s, a non-zero exit fails the layer) whose stdout is checked (a full or short commit id, or `git describe` output); `url` is an http(s) URL (`{port}` allowed) fetched once (default timeout 30 s) whose 2xx body is checked. `expect` defaults to `{commit}`; see below |
 | `test` | `{ side?, run, results: { kind, path }, timeoutSeconds? }`. `side` is `base` (default) or `revision`; `kind` is `junit` (JUnit XML) or `trx`; `path` is a glob or list of globs relative to the tree root; default timeout 3600 s |
-| `stop` | `{ side?, run, timeoutSeconds? }`, optional; `side` defaults to `revision`, timeout to 600 s. It always runs, also after a failed `start`, a test timeout or unreadable results; when the CLI is interrupted (SIGINT, SIGTERM) it gets up to 7 seconds before the CLI exits |
+| `stop` | `{ side?, run, timeoutSeconds? }`, optional; `side` defaults to `revision`, timeout to 600 s. It always runs, also after a failed `start`, a test timeout or unreadable results; when the CLI is interrupted (SIGINT, SIGTERM) it, or a `stop` that already runs, gets up to 7 seconds before the CLI exits |
 | `collect` | `{ side?, run, timeoutSeconds? }`, optional: runs after a failed `start`, a failed test command or failing tests and **before** `stop`, so what only the running stack holds (container logs) survives the teardown; `side` defaults to the side `stop` runs at, timeout to 300 s. Its output is saved as a log; a failed `collect` is a note and does not fail the layer |
-| `retries` | 0 (default) to 5: the test command reruns while tests fail; a test that passes in any attempt passes, with a note |
-| `baseline` | `true` runs a whole cycle with every command at the test side first (base tests against the base stack); tests failing there are not reported |
+| `retries` | 0 (default) to 5: the test command reruns while tests fail; a test that passes in any attempt passes, with a note. Use it instead of a retry option of the test runner: a runner that writes both attempts under one name reports a failure |
+| `baseline` | `true` runs a whole cycle with every command at the test side first (base tests against the base stack); tests failing there are not reported. Needs `start`: a stack started outside the tool is the same one in both cycles |
 | `accept[]` | `{ test, reason }`; `test` is the full test name, `*` matches any run of characters |
 
 Every command runs through the shell with `COMPAT_SIDE`, `COMPAT_REF` and `COMPAT_COMMIT` of its own tree and
@@ -1318,7 +1418,8 @@ output in the layer's `outputs`, and the Markdown report shows those lines as a 
 | --- | --- |
 | `base-test-failed` | `breaking`: the base test failed (or errored, or timed out) against the stack; the message holds the first lines of its failure |
 
-The layer fails, keeping its findings, when `start` fails or the app is not ready in time, when `verify` cannot
+The layer fails, keeping its findings, when `start` fails or the app is not ready in time, when a
+`background` app has exited by the end of the tests (something else on its port answered them), when `verify` cannot
 run or the stack reports another identity, when the test command
 times out, cannot start, writes no result file or results without any test case that ran, or exits non-zero
 although no test case failed, when a result file is not valid

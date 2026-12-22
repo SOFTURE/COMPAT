@@ -56,6 +56,25 @@ describe("compareContracts", () => {
     ]);
   });
 
+  it("ignores the namespace written in front of a type the sources declare once", () => {
+    const address = "public record Address(string Street); public interface IEvent { }";
+    const message = (type: string, base = "IEvent") =>
+      `namespace N.Messages; public record Placed(${type} Home, List<${type}> Others) : ${base}; ${address}`;
+    const plain = { "a.cs": message("Address") };
+    expect(compare(plain, { "a.cs": message("N.Messages.Address", "Messages.IEvent") })).toEqual([]);
+    expect(compare({ "a.cs": message("Messages.Address") }, plain)).toEqual([]);
+    expect(compare(plain, { "a.cs": message("Messages.Address?") })[0]).toEqual([
+      "message-property-nullability-changed",
+      "rollback-risk",
+      "N.Messages.Placed.Home",
+    ]);
+    // Another namespace, or a second type of the name, may be another type.
+    expect(compare(plain, { "a.cs": message("Other.Address") })[0]?.[1]).toBe("breaking");
+    const second = { "b.cs": "namespace N.Old; public record Address(string City);" };
+    const both = compare({ ...plain, ...second }, { "a.cs": message("N.Old.Address"), ...second });
+    expect(both.map(([, findingClass]) => findingClass)).toEqual(["breaking", "breaking"]);
+  });
+
   it("pairs a renamed type by its unique wire shape, never by an empty or shared one", () => {
     expect(
       compare(
@@ -129,6 +148,39 @@ describe("compareContracts", () => {
       ["message-property-type-changed", "breaking", "N.C.Count"],
       ["message-property-nullability-changed", "rollback-risk", "N.C.Score"],
     ]);
+  });
+
+  it.each([
+    ["Dictionary<string, object>", "Dictionary<string, object?>", "nullability-changed"],
+    ["List<string>", "List<string?>", "nullability-changed"],
+    ["string[]", "string?[]", "nullability-changed"],
+    ["List<Address>", "List<Address?>?", "nullability-changed"],
+    ["Dictionary<string, List<int[]?>?>", "Dictionary<string, List<int[]>>", "nullability-changed"],
+    ["(string A, int B)", "(string? A, int B)", "nullability-changed"],
+    ["List<int>", "List<int?>", "type-changed"],
+    ["Status[]", "Status?[]", "type-changed"],
+    ["List<Money>", "List<Money?>", "type-changed"],
+    ["List<(int, string)>", "List<(int, string)?>", "type-changed"],
+    ["List<External>", "List<External?>", "type-changed"],
+    ["List<string>", "List<object?>", "type-changed"],
+  ])("reads %s to %s as %s", (before, after, id) => {
+    const declarations =
+      "public enum Status { Open } public struct Money { public int A { get; set; } } public class Address { public int B { get; set; } }";
+    const file = (type: string) => ({
+      "a.cs": `namespace N; ${declarations} public class C { public ${type} P { get; set; } }`,
+    });
+    const kind = id === "type-changed" ? "breaking" : "rollback-risk";
+    expect(compare(file(before), file(after))).toEqual([[`message-property-${id}`, kind, "N.C.P"]]);
+  });
+
+  it("says that a null inside a collection of references deserializes", () => {
+    const type = (inner: string) =>
+      index({ "a.cs": `namespace N; public class C { public ${inner} P { get; set; } }` });
+    const [change] = compareContracts(
+      type("KeyValuePair<string, string>"),
+      type("KeyValuePair<string, string?>"),
+    );
+    expect(change?.message).toMatch(/a null sent by one build still deserializes in the other/);
   });
 
   it("explains a nullability change by the kind of the property type (issue #45)", () => {

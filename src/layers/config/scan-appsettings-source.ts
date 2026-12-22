@@ -5,7 +5,7 @@ import type { KeyIndex, ServiceOverride, SourcedDeclaration } from "./classify.j
 import { readServiceEnvironment } from "./compose-services.js";
 import type { ConfigSource } from "./config.js";
 import type { SourceScan } from "./config-layer.js";
-import type { KeyIdentity } from "./keys.js";
+import { getDeployKeyId, type KeyIdentity } from "./keys.js";
 import { readSettingLeaves, toDeclarations } from "./scan-appsettings.js";
 
 type AppsettingsSource = Extract<ConfigSource, { kind: "appsettings" }>;
@@ -44,7 +44,9 @@ export async function scanAppsettingsSource(
       for (const declaration of toDeclarations(leaves, placeholder)) {
         const key = `${source.prefix ?? ""}${declaration.key}`;
         const override =
-          declaration.default === null ? overrides.get(identify(key.replaceAll(":", "__"))) : undefined;
+          declaration.default === null
+            ? (overrides.get(getDotnetId(key)) ?? overrides.get(identify(key.replaceAll(":", "__"))))
+            : undefined;
         effective.set(identify(key), {
           ...declaration,
           key,
@@ -80,11 +82,14 @@ function getEnvironmentPath(path: string, environment: string): string {
   return posix.join(posix.dirname(path), `${name}.${environment}.json`);
 }
 
+/** The key as .NET compares it (`STRIPE__SECRETKEY` sets `Stripe:SecretKey`); the NUL keeps it apart from a key identity. */
+const getDotnetId = (key: string) => `\0${getDeployKeyId(key)}`;
+
 type ServiceOverrides = { overrides: Map<string, ServiceOverride>; serviceFiles: string[] };
 
 /**
  * The keys the source's compose service sets, by key identity (`Stripe__SecretKey` as
- * `Stripe:SecretKey`), and the compose files that define the service.
+ * `Stripe:SecretKey`) and by the .NET one, and the compose files that define the service.
  */
 async function readOverrides(
   source: AppsettingsSource,
@@ -105,8 +110,9 @@ async function readOverrides(
     if (variables === null) continue;
     serviceFiles.push(path);
     for (const variable of variables) {
-      const id = identify(variable.key.replaceAll(":", "__"));
-      if (!overrides.has(id)) overrides.set(id, { service, path, line: variable.line });
+      for (const id of [identify(variable.key.replaceAll(":", "__")), getDotnetId(variable.key)]) {
+        if (!overrides.has(id)) overrides.set(id, { service, path, line: variable.line });
+      }
     }
   }
   if (serviceFiles.length === 0 && tree.side === "revision") {

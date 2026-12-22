@@ -1,10 +1,11 @@
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { RefTree } from "../../git/ref-tree.js";
 import { err, ok, type Result } from "../../result.js";
 import type { SpecSource } from "./config.js";
 import { redactUrl, resolveInsideTree } from "./safe-path.js";
 import { resolveServeSpec } from "./serve-spec.js";
+import { checkSpecDocument } from "./spec-document.js";
 import { runTreeCommand } from "./tree-command.js";
 
 const URL_TIMEOUT_MS = 30_000;
@@ -18,6 +19,8 @@ export type ResolvedSpec =
       root: string | null;
       /** How the spec is named in the report. */
       displayPath: string;
+      /** The `openapi` version the document declares (`3.0.1`). */
+      version?: string;
     }
   | { status: "absent"; displayPath: string };
 
@@ -29,7 +32,23 @@ type ResolveSpecOptions = {
   env: NodeJS.ProcessEnv;
 };
 
+/** Resolves the spec of one API at one side; a spec that is not an OpenAPI 3.x document is an error. */
 export async function resolveSpec(options: ResolveSpecOptions): Promise<Result<ResolvedSpec>> {
+  const resolved = await resolveSource(options);
+  if (!resolved.ok || resolved.value.status !== "found") return resolved;
+  let text: string;
+  try {
+    text = await readFile(resolved.value.file, "utf8");
+  } catch (error) {
+    return err(`cannot read ${resolved.value.displayPath} (${(error as NodeJS.ErrnoException).code})`);
+  }
+  const checked = checkSpecDocument(text);
+  return checked.ok
+    ? ok({ ...resolved.value, version: checked.value })
+    : err(`${resolved.value.displayPath} ${checked.error}`);
+}
+
+function resolveSource(options: ResolveSpecOptions): Promise<Result<ResolvedSpec>> {
   const { source } = options;
   switch (source.kind) {
     case "file":
@@ -94,14 +113,16 @@ async function resolveServedSpec(
 async function resolveUrlSpec(options: ResolveSpecOptions, url: string): Promise<Result<ResolvedSpec>> {
   const displayPath = redactUrl(url);
   let response: Response;
+  let body: string;
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(URL_TIMEOUT_MS) });
+    body = await response.text();
   } catch (error) {
     const cause = (error as Error).name === "TimeoutError" ? "timed out" : "request failed";
     return err(`cannot fetch ${displayPath}: ${cause}`);
   }
   if (!response.ok) return err(`cannot fetch ${displayPath}: HTTP ${response.status}`);
   const file = join(options.tempDir, `${options.apiName}-${options.tree.side}.spec`);
-  await writeFile(file, await response.text(), "utf8");
+  await writeFile(file, body, "utf8");
   return ok({ status: "found", file, root: null, displayPath });
 }

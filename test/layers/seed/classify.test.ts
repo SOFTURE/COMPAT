@@ -12,6 +12,7 @@ function classify(
 ) {
   return classifySeedSource({
     sourceName: "db",
+    dialect,
     files: [
       {
         path: "db/seed.sql",
@@ -90,6 +91,34 @@ describe("classifySeedFile: rows", () => {
       `MERGE INTO Settings AS tg USING (VALUES ${tuples.join(", ")}) AS s (Id, Name) ON tg.Id = s.Id WHEN MATCHED THEN UPDATE SET Name = s.Name WHEN NOT MATCHED THEN INSERT (Id, Name) VALUES (s.Id, s.Name) WHEN NOT MATCHED BY SOURCE THEN DELETE;`;
     expect(summary(classify(merge("(1, 'a')", "(2, 'b')"), merge("(1, 'a')"), "sqlserver"))).toEqual([
       ["row-deleted", "needs-action", "db/seed.sql: Settings"],
+    ]);
+  });
+
+  it.each(["TRUNCATE t;", "TRUNCATE TABLE t;", "DELETE FROM t;"])(
+    "compares rows that the seed inserts again after %s as overwritten or deleted",
+    (clear) => {
+      const seed = (...tuples: string[]) => `${clear}\nINSERT INTO t (id, name) VALUES ${tuples.join(", ")};`;
+      const findings = classify(
+        seed("(1, 'a')", "(2, 'b')", "(3, 'c')"),
+        seed("(1, 'a')", "(2, 'z')", "(4, 'd')"),
+      );
+      const refill = "a seed that deletes every row and inserts its own again";
+      expect(
+        findings.map(({ finding }) => [finding.id, finding.class, finding.message.split(/[;:]/)[0]]),
+      ).toEqual([
+        ["row-changed", "needs-action", `changes 1 row(s) of t (id 2) in ${refill}`],
+        ["row-added", "safe", `adds 1 row(s) to t (id 4) in ${refill}`],
+        ["row-deleted", "needs-action", `drops 1 row(s) of t (id 3) from ${refill}`],
+      ]);
+      expect(findings[2]?.finding.evidence).toEqual([{ ...revisionTree, path: "db/seed.sql", line: 1 }]);
+    },
+  );
+
+  it("keeps a row removed next to a DELETE of some rows in the database", () => {
+    const seed = (tuples: string) =>
+      `DELETE FROM t WHERE id = 9;\nINSERT INTO t (id) VALUES ${tuples} ON CONFLICT DO NOTHING;`;
+    expect(summary(classify(seed("(1), (2)"), seed("(1)")))).toEqual([
+      ["row-removed", "safe", "db/seed.sql: t"],
     ]);
   });
 
@@ -172,6 +201,64 @@ describe("classifySeedFile: rows", () => {
     ]);
   });
 
+  describe("with a guard on another column than the key", () => {
+    const role = (id: number, code: string, guard = `Code = N'${code}'`) =>
+      `IF NOT EXISTS (SELECT 1 FROM dbo.Roles WHERE ${guard})\n  INSERT INTO dbo.Roles (Id, Code, Kind) VALUES (${id}, '${code}', 1)\n`;
+    it("reports a row whose guard looks in another table as skipped", () => {
+      const other =
+        "IF NOT EXISTS (SELECT 1 FROM dbo.Users WHERE Code = 'b')\n  INSERT INTO dbo.Roles (Id, Code) VALUES (2, 'b')";
+      expect(summary(classify(role(1, "a"), role(1, "a") + other, "sqlserver"))).toEqual([
+        ["row-added-skipped", "needs-action", "db/seed.sql: dbo.Roles"],
+      ]);
+    });
+
+    const added = (guard?: string) =>
+      summary(classify(role(1, "a"), role(1, "a") + role(2, "b", guard), "sqlserver"));
+
+    it("reads a row whose value no base row has as added", () => {
+      expect(added()).toEqual([["row-added", "safe", "db/seed.sql: dbo.Roles"]]);
+      expect(added("Kind = 1 AND Code = 'b'")).toEqual([["row-added", "safe", "db/seed.sql: dbo.Roles"]]);
+    });
+
+    it.each(["Kind = 1", "Code = 'b' OR Kind = 1", "Code = 'c'"])(
+      "reports a row that WHERE %s may keep out as skipped",
+      (guard) => {
+        expect(added(guard)).toEqual([["row-added-skipped", "needs-action", "db/seed.sql: dbo.Roles"]]);
+      },
+    );
+  });
+
+  it("does not speak of duplicate keys for the rows of a T-SQL table variable", () => {
+    const seed = (rows: string) =>
+      `DECLARE @R TABLE (Id int, N nvarchar(9));\nINSERT INTO @R (Id, N) VALUES ${rows};\nMERGE dbo.R AS t USING @R AS s ON t.Id = s.Id\nWHEN NOT MATCHED THEN INSERT (Id, N) VALUES (s.Id, s.N);`;
+    const items = classify(seed("(1, 'a')"), seed("(1, 'a'), (2, 'b')"), "sqlserver");
+    expect(summary(items)).toEqual([["insert-unguarded", "needs-action", "db/seed.sql: @R"]]);
+    expect(items[0]?.finding.message).toBe(
+      "changes or adds 1 row(s) of @R (Id 2), a table only the seed's own session sees: check what the seed does with them in the tables it fills from it",
+    );
+  });
+
+  it.each([
+    ["update-data", "UPDATE #r SET N = 'x'"],
+    ["delete-data", "DELETE FROM #r"],
+    ["truncate", "TRUNCATE TABLE #r"],
+    ["insert-unguarded", "INSERT INTO #r (Id) SELECT Id FROM dbo.R"],
+  ])("does not speak of old builds in the %s finding of a T-SQL temp table", (id, sql) => {
+    const items = classify("PRINT 'x';", `${sql};`, "sqlserver");
+    expect(items.map(({ finding }) => [finding.id, finding.message])).toEqual([
+      [
+        id,
+        "writes #r, a table only the seed's own session sees: check what the seed does with its rows in the tables it fills from it",
+      ],
+    ]);
+  });
+
+  it("reads the key after an array value", () => {
+    const seed = (name: string) =>
+      `INSERT INTO t (tags, id, n) VALUES (ARRAY['a', 'b'], 1, '${name}') ON CONFLICT (id) DO UPDATE SET n = excluded.n;`;
+    expect(classify(seed("x"), seed("y"))[0]?.finding.message).toContain("changes 1 row(s) of t (id 1)");
+  });
+
   it("lists at most 5 keys and 5 evidence lines", () => {
     const tuples = Array.from({ length: 8 }, (_, index) => `(${index + 10}, 'T', 'b')`);
     const findings = classify(upsert("(1, 'A', 'a')"), upsert("(1, 'A', 'a')", ...tuples));
@@ -237,6 +324,7 @@ describe("classifySeedFile: other statements and files", () => {
       `INSERT INTO t (id, body) VALUES (1, '${body}') ON CONFLICT (id) DO UPDATE SET body = EXCLUDED.body;`;
     const findings = classifySeedSource({
       sourceName: "db",
+      dialect: "postgres",
       files: [
         { path: "db/seed.sql", base: readSeedStatements(row("a"), "postgres"), revision: null },
         { path: "db/seeds/01.sql", base: null, revision: readSeedStatements(row("b"), "postgres") },
@@ -298,5 +386,24 @@ describe("classifySeedFile: dynamic SQL", () => {
     expect(summary(classify("SELECT 1;", "SELECT 1;\nCOPY roles FROM STDIN;"))).toEqual([
       ["unreadable-write", "needs-action", "db/seed.sql: statement"],
     ]);
+  });
+});
+
+describe("classifySeedFile: text the reader must step over", () => {
+  it("compares rows whose dollar-quoted text holds an apostrophe or a parenthesis", () => {
+    const seed = upsert("(1, 'A', $$Don't panic :)$$)", "(2, 'B', $b$(see below$b$)");
+    expect(classify(seed, seed)).toEqual([]);
+    const longer = upsert("(1, 'A', $$Don't panic :)$$)", "(2, 'B', $b$(see below$b$)", "(3, 'C', 'c')");
+    expect(summary(classify(seed, longer))).toEqual([["row-added", "safe", "db/seed.sql: Templates"]]);
+    expect(summary(classify(seed, seed.replace("panic", "worry")))).toEqual([
+      ["row-changed", "needs-action", "db/seed.sql: Templates"],
+    ]);
+  });
+
+  it("does not take the body of a T-SQL procedure for writes of the seed", () => {
+    const procedure =
+      "CREATE OR ALTER PROCEDURE dbo.Clean AS\nBEGIN\n  DELETE FROM dbo.Logs WHERE Id < 5\n  INSERT INTO dbo.Audit (Id) VALUES (1)\nEND\nGO\n";
+    const items = classify("SELECT 1", `${procedure}DELETE FROM dbo.Tokens`, "sqlserver");
+    expect(summary(items)).toEqual([["delete-data", "needs-action", "db/seed.sql: dbo.Tokens"]]);
   });
 });

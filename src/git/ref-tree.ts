@@ -79,9 +79,21 @@ async function resolveCommit(repoDir: string, ref: string): Promise<Result<strin
   return ok(result.value.trim());
 }
 
+/** Paths of the files in `git ls-tree -z` output; a submodule (type `commit`) has no content here to read. */
+function listBlobPaths(output: string): string[] {
+  return output.split("\0").flatMap((entry) => {
+    const [attributes = "", path] = entry.split(/\t(.*)/s);
+    return path !== undefined && attributes.split(" ")[1] === "blob" ? [path] : [];
+  });
+}
+
 /** The root of the working tree that contains `dir`. */
 export async function resolveRepoRoot(dir: string): Promise<Result<string>> {
   const result = await runGit(dir, ["rev-parse", "--show-toplevel"]);
+  if (!result.ok && !/not a git repository/i.test(result.error)) {
+    // For example "detected dubious ownership", whose text names the remedy.
+    return err(`git cannot read the repository at ${dir}: ${result.error}`);
+  }
   if (!result.ok || result.value.trim() === "") return err(`${dir} is not inside a git repository`);
   return ok(result.value.trim());
 }
@@ -99,11 +111,8 @@ export async function openRefTree(options: OpenRefTreeOptions): Promise<Result<R
 
   const listAllFiles = (): Promise<Result<Set<string>>> => {
     // `--full-tree` keeps paths relative to the repository root whatever the cwd.
-    allFiles ??= runGit(repoDir, ["ls-tree", "-r", "-z", "--full-tree", "--name-only", commit.value]).then(
-      (result) =>
-        result.ok
-          ? ok(new Set(result.value.split("\0").filter((path) => path !== "")))
-          : err(`git ls-tree failed: ${result.error}`),
+    allFiles ??= runGit(repoDir, ["ls-tree", "-r", "-z", "--full-tree", commit.value]).then((result) =>
+      result.ok ? ok(new Set(listBlobPaths(result.value))) : err(`git ls-tree failed: ${result.error}`),
     );
     return allFiles;
   };

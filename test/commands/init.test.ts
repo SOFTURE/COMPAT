@@ -326,7 +326,9 @@ describe("softure-compat init", () => {
     const repo = repoWith({
       "api/b2c/openapi.yaml": "openapi: 3.0.0\n",
       "api/admin/openapi.yaml": "openapi: 3.0.0\n",
-      "docs/swagger-public.json": "{}",
+      "docs/swagger-public.json": '{"openapi":"3.0.1"}',
+      "docs/swagger-v1.json": '{"swagger":"2.0"}',
+      "openapitools.json": '{"spaces":2}',
       "web/node_modules/pkg/openapi.json": "{}",
       "src/Api/bin/Debug/swagger.json": "{}",
     });
@@ -339,12 +341,21 @@ describe("softure-compat init", () => {
       ],
     });
     expect(stderr).toContain(
-      "openapi enabled: api/admin/openapi.yaml, api/b2c/openapi.yaml, docs/swagger-public.json",
+      "openapi enabled: api/admin/openapi.yaml, api/b2c/openapi.yaml, docs/swagger-public.json; not an OpenAPI 3 document: docs/swagger-v1.json, openapitools.json\n",
     );
   });
 
+  it("proposes no file source when no file with a spec name is an OpenAPI 3 document", async () => {
+    const { written, stderr } = await init(repoWith({ "openapitools.json": '{"spaces":2}' }));
+    expect(written?.layers.openapi).toMatchObject({ enabled: false });
+    expect(stderr).toContain("; not an OpenAPI 3 document: openapitools.json\n");
+  });
+
   it("makes colliding API names unique", async () => {
-    const repo = repoWith({ "a/api/openapi.json": "{}", "b/api/openapi.json": "{}" });
+    const repo = repoWith({
+      "a/api/openapi.json": '{"openapi":"3.1.0"}',
+      "b/api/openapi.json": '{"openapi":"3.1.0"}',
+    });
     const { written } = await init(repo);
     const apis = written?.layers.openapi?.apis as { name: string }[];
     expect(apis.map((api) => api.name)).toEqual(["api", "api-2"]);
@@ -743,6 +754,25 @@ describe("softure-compat init", () => {
         "/deployments/4/statuses?per_page=1",
       ]);
       expect(stderr).toContain('"production" is taken as production');
+    });
+
+    it("does not take an environment named preprod or non-production for production", async () => {
+      const github = createFakeGitHub({
+        [DEPLOYMENTS]: [
+          { id: 2, environment: "prod" },
+          { id: 1, environment: "preprod" },
+        ],
+        "/deployments/2/statuses?per_page=1": success,
+        "/deployments/1/statuses?per_page=1": success,
+      });
+      const { written } = await initWith(repoWith({ "README.md": "" }), {
+        env: GITHUB_ENV,
+        fetch: github.fetch,
+      });
+      expect(written?.check).toMatchObject({
+        base: "github-deployment:prod",
+        revision: "github-deployment:preprod",
+      });
     });
 
     it("takes the less recently deployed environment as the base when no name says production", async () => {

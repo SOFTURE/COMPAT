@@ -1,11 +1,9 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation syntax is the test input
+
 import { describe, expect, it } from "vitest";
+import { getDeployKeyId } from "../../../src/layers/config/keys.js";
 import { readSettingLeaves } from "../../../src/layers/config/scan-appsettings.js";
-import {
-  findLeafKey,
-  getDeployKeyId,
-  getInterpolatedVariables,
-} from "../../../src/layers/outbound/deploy-overrides.js";
+import { findLeafKey, getInterpolatedVariables } from "../../../src/layers/outbound/deploy-overrides.js";
 
 describe("getDeployKeyId", () => {
   it("reads __ as : and ignores case, as .NET configuration does", () => {

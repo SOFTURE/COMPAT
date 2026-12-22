@@ -22,10 +22,14 @@ type RangeKind = "code" | "string" | "identifier" | "comment" | "dollar";
 type Range = { kind: RangeKind; start: number; end: number };
 
 const IDENTIFIER_CHAR = /[A-Za-z0-9_$]/;
+/** DbUp's `$schema$.users`: a placeholder in a qualified name, not a dollar quote. */
+const PLACEHOLDER_QUALIFIER = /\$[A-Za-z_][A-Za-z0-9_]*\$\.[A-Za-z_"]/y;
 const DOLLAR_TAG = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
 const GO_LINE = /^[ \t]*go(?:[ \t]+\d+)?[ \t]*\r?$/gim;
+/** The comment drizzle splits a migration at, so a statement before it needs no `;`. */
+const STATEMENT_BREAKPOINT = /^-->\s*statement-breakpoint\b/;
 /** T-SQL only: these must be alone in their batch, and their body needs no terminator of its own. */
-const WHOLE_BATCH_STATEMENT =
+export const WHOLE_BATCH_STATEMENT =
   /^(?:CREATE(?:\s+OR\s+ALTER)?|ALTER)\s+(?:PROC|PROCEDURE|FUNCTION|TRIGGER|VIEW)\b/i;
 
 function scanLineComment(text: string, start: number): number {
@@ -80,9 +84,12 @@ function isEscapeStringPrefix(text: string, quoteIndex: number): boolean {
   return beforePrefix === undefined || !IDENTIFIER_CHAR.test(beforePrefix);
 }
 
-function scanDollarQuote(text: string, start: number): number | null {
+/** The index after the Postgres dollar quote that opens at `start`, or `null` when none does. */
+export function scanDollarQuote(text: string, start: number): number | null {
   const before = text[start - 1];
   if (before !== undefined && IDENTIFIER_CHAR.test(before)) return null;
+  PLACEHOLDER_QUALIFIER.lastIndex = start;
+  if (PLACEHOLDER_QUALIFIER.test(text)) return null;
   DOLLAR_TAG.lastIndex = start;
   const tag = DOLLAR_TAG.exec(text)?.[0];
   if (tag === undefined) return null;
@@ -158,14 +165,23 @@ function tokenize(text: string, dialect: SqlDialect): Range[] {
   return ranges;
 }
 
-/** The text with every comment replaced by spaces; newlines are kept, so offsets and lines stay true. */
-export function maskComments(text: string, dialect: SqlDialect): string {
+/** The text with every comment replaced by what `mask` gives for it, a text of the same length. */
+function replaceComments(text: string, dialect: SqlDialect, mask: (comment: string) => string): string {
   let masked = "";
   for (const range of tokenize(text, dialect)) {
     const part = text.slice(range.start, range.end);
-    masked += range.kind === "comment" ? part.replace(/[^\n]/g, " ") : part;
+    masked += range.kind === "comment" ? mask(part) : part;
   }
   return masked;
+}
+
+function blank(text: string): string {
+  return text.replace(/[^\n]/g, " ");
+}
+
+/** The text with every comment replaced by spaces; newlines are kept, so offsets and lines stay true. */
+export function maskComments(text: string, dialect: SqlDialect): string {
+  return replaceComments(text, dialect, blank);
 }
 
 /**
@@ -197,11 +213,6 @@ export function createLineIndex(text: string): (offset: number) => number {
     }
     return low + 1;
   };
-}
-
-/** 1-based line number of `offset` in `text`. */
-export function getLineAt(text: string, offset: number): number {
-  return createLineIndex(text)(offset);
 }
 
 /** Sorted offsets of `char` where it is code. */
@@ -259,11 +270,13 @@ function getBatches(masked: string, ranges: Range[], dialect: SqlDialect): [numb
 
 /**
  * Splits a script into statements. `;` ends a statement outside strings, quoted identifiers,
- * comments and dollar quotes. In `sqlserver`, a line holding only `GO` also ends one, and a batch
+ * comments and dollar quotes, and so does drizzle's `--> statement-breakpoint`. In `sqlserver`, a line holding only `GO` also ends one, and a batch
  * that defines a procedure, function, trigger or view stays a single statement.
  */
 export function splitStatements(text: string, dialect: SqlDialect): SqlStatement[] {
-  const masked = maskComments(text, dialect);
+  const masked = replaceComments(text, dialect, (comment) =>
+    STATEMENT_BREAKPOINT.test(comment) ? `;${blank(comment.slice(1))}` : blank(comment),
+  );
   const ranges = tokenize(masked, dialect);
   const lineAt = createLineIndex(text);
   const statements: SqlStatement[] = [];
@@ -305,18 +318,23 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
  */
 const TSQL_LINE_STATEMENT =
   /(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|IF|ELSE|WHILE|BEGIN|END|PRINT|DECLARE|EXEC|EXECUTE|RAISERROR|THROW|RETURN|COMMIT|ROLLBACK|GO|CREATE|(?:ALTER|DROP)\s+(?:TABLE|VIEW|PROC|PROCEDURE|FUNCTION|TRIGGER|TYPE|SCHEMA|SEQUENCE|SYNONYM)|SET\s+(?:@|IDENTITY_INSERT\b|NOCOUNT\b|XACT_ABORT\b|ANSI_\w+|QUOTED_IDENTIFIER\b|ARITHABORT\b|LANGUAGE\b|DATEFORMAT\b|DEADLOCK_PRIORITY\b|LOCK_TIMEOUT\b|TRANSACTION\b)(?!\s*=))\b/iy;
+/** T-SQL `UPDATE STATISTICS <table>` refreshes the query planner's statistics; it changes no rows. */
+export const TSQL_UPDATE_STATISTICS = /^UPDATE\s+STATISTICS\b/i;
 const CASE_WORD = /(?:CASE|END)\b/iy;
 
-/** Whether the code just before `index`, ignoring whitespace, is the word `THEN` (a `MERGE` clause). */
-function isAfterThen(text: string, index: number): boolean {
+/**
+ * Whether the code just before `index`, ignoring whitespace, cannot end a statement: `THEN` (a `MERGE` clause), or a
+ * comma or the first word of a permission list (`GRANT SELECT,\n INSERT`).
+ */
+function isAfterOpenClause(text: string, index: number): boolean {
   let end = index;
   while (end > 0 && /\s/.test(text[end - 1] as string)) end -= 1;
-  return /(?:^|\W)THEN$/i.test(text.slice(Math.max(0, end - 5), end));
+  return /(?:,|(?:^|\W)(?:THEN|GRANT|DENY|REVOKE))$/i.test(text.slice(Math.max(0, end - 7), end));
 }
 
 /**
  * Offset of the next T-SQL statement inside `sql` after `from` (a line starting with a statement word,
- * outside parentheses, quotes and `CASE ... END`, not right after a `MERGE` clause's `THEN`), or -1.
+ * outside parentheses, quotes and `CASE ... END`, not right after a comma or a `MERGE` clause's `THEN`), or -1.
  * `sql` has no comments (`splitStatements` masks them).
  */
 export function findNextTsqlStatement(sql: string, from = 0): number {
@@ -340,7 +358,7 @@ export function findNextTsqlStatement(sql: string, from = 0): number {
     }
     if (isLineStart && depth === 0 && caseDepth === 0) {
       TSQL_LINE_STATEMENT.lastIndex = index;
-      if (TSQL_LINE_STATEMENT.test(sql) && !isAfterThen(sql, index)) return index;
+      if (TSQL_LINE_STATEMENT.test(sql) && !isAfterOpenClause(sql, index)) return index;
     }
     isLineStart = false;
     if (char === "(") depth += 1;
@@ -377,8 +395,8 @@ export function splitTsqlLines(statement: SqlStatement): SqlStatement[] {
 }
 
 /**
- * Splits `text` at `separator` where it is outside parentheses, strings, quoted identifiers,
- * comments and dollar quotes. Used for column lists, `VALUES` tuples and `ALTER TABLE` actions.
+ * Splits `text` at `separator` where it is outside parentheses, the brackets of a Postgres array, strings,
+ * quoted identifiers, comments and dollar quotes. Used for column lists, `VALUES` tuples and `ALTER TABLE` actions.
  */
 export function splitTopLevel(text: string, dialect: SqlDialect, separator = ","): string[] {
   const parts: string[] = [];
@@ -388,8 +406,8 @@ export function splitTopLevel(text: string, dialect: SqlDialect, separator = ","
     if (range.kind !== "code") continue;
     for (let index = range.start; index < range.end; index += 1) {
       const char = text[index];
-      if (char === "(") depth += 1;
-      else if (char === ")") depth -= 1;
+      if (char === "(" || char === "[") depth += 1;
+      else if (char === ")" || char === "]") depth -= 1;
       else if (char === separator && depth === 0) {
         parts.push(text.slice(start, index).trim());
         start = index + 1;

@@ -9,6 +9,44 @@ export const OPENAPI_LAYER = "openapi";
 
 const LEVEL_TO_CLASS: Record<number, FindingClass> = { 3: "breaking", 2: "needs-action", 1: "safe" };
 
+/**
+ * Changes oasdiff calls info because the API owner announced or added them, although a client that is still out
+ * there notices: its call is gone, or starts to need a token.
+ */
+const CLIENT_VISIBLE_INFO_IDS: ReadonlySet<string> = new Set([
+  "api-path-removed-with-deprecation",
+  "api-removed-with-deprecation",
+  "request-parameter-removed-with-deprecation",
+  "api-security-added",
+  "api-global-security-added",
+]);
+
+/**
+ * oasdiff reports a breaking change inside an `allOf` (inherited DTOs, wrapped references) as a warning, because
+ * another branch could make up for it. `settleAllOfChanges` says when none does.
+ */
+const LOWERED_IN_ALL_OF = "all-of-not-flattened";
+
+/** The checks oasdiff 1.33 rates as a warning by themselves (`oasdiff checks changelog`). */
+const WARNING_CHECK =
+  /^(?:request|response)-(?:body|property)-prefix-items-(?:added|removed)$|-wrapped-in-one-of-original-preserved$|-pattern-changed$|^request-parameter-property-type-changed$|^request-(?:parameter|property)-removed$|^response-media-type-name-changed$/;
+
+/** Whether oasdiff would call the change breaking if it were not inside an `allOf`. */
+export function isLoweredBreaking(change: OasdiffChange): boolean {
+  return (
+    change.level === 2 &&
+    change.disclaimers?.includes(LOWERED_IN_ALL_OF) === true &&
+    !WARNING_CHECK.test(change.id)
+  );
+}
+
+function getClass(change: OasdiffChange, isBreak: ClassifyOptions["isBreak"]): FindingClass {
+  const settled = isBreak(change);
+  if (settled !== undefined) return settled ? "breaking" : "needs-action";
+  const byLevel = LEVEL_TO_CLASS[change.level] ?? "breaking";
+  return byLevel === "safe" && CLIENT_VISIBLE_INFO_IDS.has(change.id) ? "needs-action" : byLevel;
+}
+
 type FoundSpec = Extract<ResolvedSpec, { status: "found" }>;
 
 type ClassifyOptions = {
@@ -18,6 +56,8 @@ type ClassifyOptions = {
   revision: RefTree;
   baseSpec: FoundSpec;
   revisionSpec: FoundSpec;
+  /** Whether a change oasdiff cannot judge because of an `allOf` is a break; `undefined` when its level counts. */
+  isBreak: (change: OasdiffChange) => boolean | undefined;
 };
 
 function getOperation(change: OasdiffChange): string | undefined {
@@ -69,7 +109,7 @@ export function classifyChanges(options: ClassifyOptions): ClassifiedChange[] {
       scope: options.apiName,
       id: change.id,
       subject: operation ?? change.section ?? "(spec)",
-      class: LEVEL_TO_CLASS[change.level] ?? "breaking",
+      class: getClass(change, options.isBreak),
       message: change.text,
       evidence,
     };

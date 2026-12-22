@@ -29,6 +29,11 @@ describe("loadConfig", () => {
     expect(!result.ok && result.error).toMatch(new RegExp(`^config ${path} is not valid JSON: `));
   });
 
+  it("reads a config saved with a byte order mark", async () => {
+    const path = writeConfig("bom.json", `\uFEFF${JSON.stringify({ layers: { stub: {} } })}`);
+    expect((await loadConfig(path, layers)).ok).toBe(true);
+  });
+
   it("returns enabled layers in registry order with their config", async () => {
     const path = writeConfig(
       "valid.json",

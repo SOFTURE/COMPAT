@@ -32,7 +32,7 @@ const acceptEntrySchema = z
   .strictObject({
     /** Rule id, for example `drop-column`. */
     id: z.string().min(1),
-    /** Migration id: the EF migration id, or the file path relative to the folder source. */
+    /** The EF migration id, the file path relative to the folder source, or the source's path (`base-migrations-missing`). */
     migration: z.string().min(1),
     /** `table` or `table.column` as the report shows it; without it the entry covers the whole migration. */
     object: z.string().min(1).optional(),

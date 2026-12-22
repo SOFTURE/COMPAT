@@ -1,4 +1,5 @@
 import { compareClass, type Finding } from "../../model/finding.js";
+import { escapeRegExp } from "../text.js";
 import { CONFIG_FINDING_IDS, type KeyIndex, type SourcedDeclaration } from "./classify.js";
 import type { ConfigWatchEntry } from "./config.js";
 import { type KeyMatching, normalizeKey } from "./keys.js";
@@ -17,7 +18,7 @@ export function createKeyMatcher(pattern: string, matching: KeyMatching): (key: 
       if (part === "*") return ".*";
       if (part === "?") return ".";
       const literal = matching === "normalized" ? normalizePatternPart(part) : part;
-      return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return escapeRegExp(literal);
     })
     .join("");
   const regex = new RegExp(`^${source}$`, matching === "normalized" ? "iu" : "u");

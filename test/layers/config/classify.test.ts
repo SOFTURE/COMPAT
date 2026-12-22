@@ -104,6 +104,39 @@ describe("classifyKeys", () => {
     expect(findings[0]?.scope).toBe("compose");
   });
 
+  describe("a key without a default that the compose service sets", () => {
+    const setting = (line: number, deployLine?: number): KeyIndex => {
+      const override =
+        deployLine === undefined
+          ? {}
+          : { override: { service: "api", path: "docker-compose.yml", line: deployLine } };
+      const declaration = { key: "Stripe:SecretKey", line, default: null, service: "api", ...override };
+      return new Map([["STRIPE_SECRET_KEY", [{ ...declaration, source: "app", path: "appsettings.json" }]]]);
+    };
+
+    it("needs action when the deploy no longer sets it", () => {
+      const [finding, ...others] = classify(setting(3, 7), setting(4));
+      expect(others).toEqual([]);
+      expect(finding).toMatchObject({
+        id: "config-key-default-removed",
+        class: "needs-action",
+        message:
+          'the deploy set the key at the base and no longer does, and the revision still reads it without a default; the value must exist in production before the deploy (spelled Stripe:SecretKey); compose service "api" does not set it',
+      });
+      expect(finding?.evidence.map((e) => `${e.side} ${e.path}:${e.line}`)).toEqual([
+        "base appsettings.json:3",
+        "base docker-compose.yml:7",
+        "revision appsettings.json:4",
+      ]);
+    });
+
+    it("gives no finding when the deploy sets it at both refs, at neither, or only in the revision", () => {
+      expect(classify(setting(3, 7), setting(3, 8))).toEqual([]);
+      expect(classify(setting(3), setting(3))).toEqual([]);
+      expect(classify(setting(3), setting(3, 7))).toEqual([]);
+    });
+  });
+
   it("reports a removed default as needs-action with evidence from both refs", () => {
     const findings = classify(
       index({ key: "Logging__Level", line: 4, default: "Information" }),

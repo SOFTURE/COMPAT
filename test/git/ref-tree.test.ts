@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openRefTree, type RefTree } from "../../src/git/ref-tree.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 
@@ -106,6 +106,17 @@ describe("openRefTree", () => {
     expect(result).toEqual({ ok: false, error: `${tempRoot} is not inside a git repository` });
   });
 
+  it("says why git refuses a repository it does see", async () => {
+    vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+    // GitHub-hosted runners trust every directory in the system configuration.
+    vi.stubEnv("GIT_CONFIG_SYSTEM", "/dev/null");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+    const result = await openRefTree({ repoDir: repo.dir, ref: "v1", side: "base", tempRoot });
+    vi.unstubAllEnvs();
+    expect(!result.ok && result.error).toContain(`git cannot read the repository at ${repo.dir}: `);
+    expect(!result.ok && result.error).toContain("safe.directory");
+  });
+
   it("lists files by path and by glob", async () => {
     const tree = await open("v2");
     expect(await tree.listFiles("db/migrations/*.sql")).toEqual({
@@ -116,6 +127,18 @@ describe("openRefTree", () => {
       ok: true,
       value: ["api/openapi.yaml"],
     });
+  });
+
+  it("leaves submodules out of the files, whose content is in another repository", async () => {
+    const withSubmodule = createRepo([{ files: { "a file.txt": "1", "vendor/b.txt": "2" } }]);
+    const commit = withSubmodule.git("rev-parse", "HEAD").trim();
+    withSubmodule.git("update-index", "--add", "--cacheinfo", `160000,${commit},vendor/lib`);
+    withSubmodule.git("commit", "-q", "-m", "add a submodule");
+    const tree = await openRefTree({ repoDir: withSubmodule.dir, ref: "HEAD", side: "base", tempRoot });
+    if (!tree.ok) throw new Error(tree.error);
+    expect(await tree.value.listFiles("**/*")).toEqual({ ok: true, value: ["a file.txt", "vendor/b.txt"] });
+    expect(await tree.value.readFile("vendor/lib")).toEqual({ ok: true, value: null });
+    withSubmodule.cleanup();
   });
 
   it("materializes the commit including export-ignore paths, once", async () => {

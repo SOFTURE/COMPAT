@@ -29,6 +29,7 @@ beforeAll(async () => {
         "src/Dup/B.cs": "enum Twin { One }",
         "web/status.ts": 'export enum Status { Draft = "draft" }',
         "web/readme.md": "enum Fake { X }",
+        "web/kept.ts": "export enum Kept { A }",
         "more/Domain/Kind.cs": "enum Kind { A, Gone }",
         "more/Old/Moved.cs": "enum Moved { A, Gone }",
         "more/Lost.cs": "public enum Lost { A, Gone }",
@@ -46,6 +47,8 @@ beforeAll(async () => {
         "web/status.ts": 'export enum Status { Draft = "draft", Live = "live" }',
         "more/Domain/Kind.cs": "enum Kind\n{\n#if LEGACY\n    Gone,\n#endif\n    A,\n}",
         "more/Ui/Kind.cs": "enum Kind { A }",
+        "web/kept.ts": "export enum Kept { A, B }",
+        "web/old.ts": "/*\nexport enum Kept { A }\nexport enum Gone { A }\n*/\nexport enum Other { A }",
         "more/Old/Moved.cs": null,
         "more/New/Moved.cs": "enum Moved { A }",
         // Invalid C#: the unclosed raw string swallows the rest of the file for the scanner.
@@ -305,6 +308,17 @@ describe("persisted-enums layer", () => {
       });
     });
 
+    it("ignores a commented-out declaration only while the enum is declared elsewhere", async () => {
+      const kept = await run({ sources: "web/*.ts", enums: [named("Kept")] });
+      expect(brief(kept)).toEqual([["enum-member-added", "rollback-risk", "Kept.B"]]);
+      const gone = await run({ sources: "web/*.ts", enums: [named("Gone")] });
+      expect(gone).toMatchObject({
+        status: "failed",
+        error:
+          'enum "Gone": cannot be read at v2: web/old.ts: "enum Gone" at line 3 was not recognised by the parser',
+      });
+    });
+
     it("follows a pinned file that moved between the refs", async () => {
       const result = await run({
         sources: "more/**/*.cs",
@@ -319,6 +333,147 @@ describe("persisted-enums layer", () => {
       expect("error" in result && result.error).toBe(
         'discovery found Color, Shape, Size but none is declared in the sources at either ref; check "sources"',
       );
+    });
+  });
+});
+
+describe("persisted-enums layer with an enum that moved into the sources", () => {
+  const BEFORE = "public enum Status { A, B, C }";
+  const AFTER = "public enum Status { A, C }";
+
+  async function check(
+    before: Record<string, string | Buffer>,
+    after: Record<string, string | null>,
+    file?: string,
+  ) {
+    const other = createRepo([
+      { files: before, tag: "v1" },
+      { files: { "src/Domain/Status.cs": AFTER, ...after }, tag: "v2" },
+    ]);
+    try {
+      const opened = await Promise.all([
+        openRefTree({ repoDir: other.dir, ref: "v1", side: "base", tempRoot }),
+        openRefTree({ repoDir: other.dir, ref: "v2", side: "revision", tempRoot }),
+      ]);
+      if (!opened[0].ok || !opened[1].ok) throw new Error("cannot open refs");
+      const result = await persistedEnumsLayer.run({
+        config: {
+          sources: "src/**/*.cs",
+          enums: [{ kind: "named", name: "Status", storage: "string", ...(file ? { file } : {}) }],
+        },
+        base: opened[0].value,
+        revision: opened[1].value,
+        repoDir: other.dir,
+        tempDir: tempRoot,
+        env: process.env,
+        log: () => {},
+      });
+      return {
+        findings: brief(result),
+        messages: "findings" in result ? result.findings.map(({ message }) => message) : [],
+        notes: "notes" in result ? result.notes : [],
+        error: result.status === "failed" ? result.error : undefined,
+      };
+    } finally {
+      other.cleanup();
+    }
+  }
+
+  it("compares it with the base file that is gone", async () => {
+    const { findings } = await check({ "Domain/Status.cs": BEFORE }, { "Domain/Status.cs": null });
+    expect(findings).toEqual([["enum-member-removed", "breaking", "Status.B"]]);
+  });
+
+  it("does not compare it with another enum of the same name that stays", async () => {
+    const { findings } = await check({ "client/Status.cs": BEFORE }, {});
+    expect(findings).toEqual([["enum-added", "safe", "Status"]]);
+  });
+
+  it("prefers the file of the same name, and says when it cannot choose", async () => {
+    const before = { "Domain/Status.cs": BEFORE, "Dto/Dtos.cs": AFTER };
+    const chosen = await check(before, { "Domain/Status.cs": null, "Dto/Dtos.cs": null });
+    expect(chosen.findings).toEqual([["enum-member-removed", "breaking", "Status.B"]]);
+    const unclear = { "A/Enums.cs": BEFORE, "B/Enums.cs": AFTER };
+    const { findings, notes } = await check(unclear, { "A/Enums.cs": null, "B/Enums.cs": null });
+    expect(findings).toEqual([["enum-added", "safe", "Status"]]);
+    expect(notes).toContain(
+      'enum "Status" is declared at the base outside "sources" (A/Enums.cs, B/Enums.cs); its members are not compared',
+    );
+  });
+
+  it("compares a UTF-16 file, which git takes for a binary one", async () => {
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(BEFORE, "utf16le")]);
+    const { findings } = await check({ "src/Domain/Status.cs": utf16 }, {});
+    expect(findings).toEqual([["enum-member-removed", "breaking", "Status.B"]]);
+  });
+
+  describe("while another enum of the name stays, with a pinned file", () => {
+    const PINNED = "src/Domain/Status.cs";
+    const TWIN = { "src/Contracts/Status.cs": "public enum Status { A, X }" };
+    const REMOVED_B = [["enum-member-removed", "breaking", "Status.B"]];
+
+    it("reports a new enum as added", async () => {
+      const { findings, messages } = await check(TWIN, {}, PINNED);
+      expect(findings).toEqual([["enum-added", "safe", "Status"]]);
+      expect(messages[0]).toBe(
+        "the enum is new in the revision; no row of the base build holds it; not compared with the enum of the same name in src/Contracts/Status.cs",
+      );
+    });
+
+    it.each(["src/Domain/Status.cs", "src/Old/Status.cs"])(
+      "compares an enum that moved, pinned to %s",
+      async (file) => {
+        const { findings } = await check(
+          { ...TWIN, "src/Old/Status.cs": BEFORE },
+          { "src/Old/Status.cs": null },
+          file,
+        );
+        expect(findings).toEqual(REMOVED_B);
+      },
+    );
+
+    it("compares an enum that moved into the sources", async () => {
+      const { findings } = await check(
+        { ...TWIN, "Domain/Status.cs": BEFORE },
+        { "Domain/Status.cs": null },
+        PINNED,
+      );
+      expect(findings).toEqual(REMOVED_B);
+    });
+
+    it("reports a deleted enum as removed", async () => {
+      const { findings } = await check(
+        { ...TWIN, "src/Domain/Status.cs": BEFORE },
+        { "src/Domain/Status.cs": null },
+        PINNED,
+      );
+      expect(findings).toEqual([["enum-removed", "needs-action", "Status"]]);
+    });
+
+    it("follows the file whose path ends alike when both enums moved", async () => {
+      const before = {
+        "src/lib/Contracts/Status.cs": "enum Status { Z }",
+        "src/lib/Domain/Status.cs": BEFORE,
+      };
+      const after = {
+        "src/lib/Contracts/Status.cs": null,
+        "src/lib/Domain/Status.cs": null,
+        "src/Contracts/Status.cs": "enum Status { Z }",
+      };
+      expect((await check(before, after, PINNED)).findings).toEqual(REMOVED_B);
+    });
+
+    it("says what to do when the pinned file does not decide", async () => {
+      const before = { "src/A/Enums.cs": BEFORE, "src/B/Enums.cs": AFTER };
+      const { error } = await check(before, { "src/A/Enums.cs": null, "src/B/Enums.cs": null }, PINNED);
+      expect(error).toBe(
+        'enum "Status": declared more than once at v1 (src/A/Enums.cs, src/B/Enums.cs); "file" (src/Domain/Status.cs) does not say which one is meant; leave the others out of "sources"',
+      );
+    });
+
+    it("still finds the enum by name when the pinned file declares it at neither ref", async () => {
+      const { findings } = await check({ [PINNED]: BEFORE }, {}, "src/Gone/Status.cs");
+      expect(findings).toEqual(REMOVED_B);
     });
   });
 });
