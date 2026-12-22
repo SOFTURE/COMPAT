@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { openRefTree, type RefTree } from "../../../src/git/ref-tree.js";
 import type { ServeSource, SpecSource } from "../../../src/layers/openapi/config.js";
 import { openapiLayer } from "../../../src/layers/openapi/openapi-layer.js";
@@ -17,6 +17,7 @@ import { findFreePort } from "../../../src/process/background-process.js";
 import { createRepo, type TestRepo } from "../../helpers/git-repo.js";
 import { FAKE_OASDIFF } from "../../helpers/oasdiff.js";
 import { isProcessAlive } from "../../helpers/process-state.js";
+import { passTime, restoreClock, useSteerableClock, waitForLine } from "../../helpers/steerable-clock.js";
 
 /** A literal `${NAME}` header placeholder. */
 const variable = (name: string) => `\${${name}}`;
@@ -62,6 +63,39 @@ const serve = (overrides: Partial<ServeSource> = {}): ServeSource => ({
 const resolveAt = (tree: RefTree, source: SpecSource, env: NodeJS.ProcessEnv = {}) =>
   resolveSpec({ source, tree, tempDir: tempRoot, apiName: "b2c", env: { ...process.env, ...env } });
 
+/** The timeout of a source that must time out: far longer than any app start, so only `resolveUntilTimeout` ends it. */
+const LONG_TIMEOUT_SECONDS = 120;
+let requestLogs = 0;
+
+/**
+ * Resolves a source whose URL never becomes ready: waits until the app has given `answer` (`404 /health`), then
+ * moves the clock past the source's timeout. How long the app takes to start does not change the outcome.
+ */
+async function resolveUntilTimeout(
+  tree: RefTree,
+  source: ServeSource,
+  answer: string,
+  env: NodeJS.ProcessEnv = {},
+) {
+  requestLogs += 1;
+  const log = join(tempRoot, `requests-${requestLogs}`);
+  useSteerableClock();
+  try {
+    const resolving = resolveAt(
+      tree,
+      { ...source, timeoutSeconds: LONG_TIMEOUT_SECONDS },
+      { ...env, APP_REQUEST_LOG: log },
+    );
+    await waitForLine(log, answer);
+    passTime(LONG_TIMEOUT_SECONDS * 1000);
+    return await resolving;
+  } finally {
+    restoreClock();
+  }
+}
+
+afterEach(() => restoreClock());
+
 describe("serve spec source", () => {
   it("checks base and revision in parallel, each app on its own port", async () => {
     const log = join(tempRoot, "oasdiff.log");
@@ -104,14 +138,15 @@ describe("serve spec source", () => {
   it("waits for the ready URL before the spec", async () => {
     const result = await resolveAt(base, serve({ ready: "http://127.0.0.1:{port}/hc" }));
     expect(result.ok).toBe(true);
-    const failed = await resolveAt(
+    const failed = await resolveUntilTimeout(
       base,
-      serve({ ready: "http://127.0.0.1:{port}/health", timeoutSeconds: 1 }),
+      serve({ ready: "http://127.0.0.1:{port}/health" }),
+      "404 /health",
     );
     expect(failed).toEqual({
       ok: false,
       error: expect.stringContaining(
-        "serve source at base (v1): http://127.0.0.1:{port}/health not ready after 1 s (last: HTTP 404)",
+        "serve source at base (v1): http://127.0.0.1:{port}/health not ready after 120 s (last: HTTP 404)",
       ),
     });
   });
@@ -119,10 +154,10 @@ describe("serve spec source", () => {
   it("sends interpolated headers and reports HTTP 401 without printing them", async () => {
     const env = { APP_API_KEY: "s3cret-value", INTERNAL_API_KEY: "s3cret-value" };
     const secured = serve({ env: { APP_PORT: "{port}", APP_API_KEY: "s3cret-value" } });
-    const unauthorized = await resolveAt(base, { ...secured, timeoutSeconds: 1 }, env);
+    const unauthorized = await resolveUntilTimeout(base, secured, "401 /swagger/v1/swagger.json", env);
     if (unauthorized.ok) throw new Error("expected a failure");
     expect(unauthorized.error).toMatch(
-      /^serve source at base \(v1\): http:\/\/127\.0\.0\.1:\{port\}\/swagger\/v1\/swagger\.json not ready after 1 s \(last: HTTP 401\); app output: listening on \d+$/,
+      /^serve source at base \(v1\): http:\/\/127\.0\.0\.1:\{port\}\/swagger\/v1\/swagger\.json not ready after 120 s \(last: HTTP 401\); app output: listening on \d+$/,
     );
     expect(unauthorized.error).not.toContain("s3cret-value");
 
@@ -155,19 +190,19 @@ describe("serve spec source", () => {
 
   it("leaves no process behind when the app ignores SIGTERM and the spec never appears", async () => {
     const pidFile = join(tempRoot, "app.pid");
-    const result = await resolveAt(
+    // The 404 proves the app ran and wrote its pid before the timeout.
+    const result = await resolveUntilTimeout(
       base,
       serve({
         url: "http://127.0.0.1:{port}/missing.json",
         env: { APP_PORT: "{port}", APP_IGNORE_TERM: "1", APP_PID_FILE: pidFile },
-        // Long enough for a busy CI runner to boot the app, so the 404 proves it ran and wrote its pid.
-        timeoutSeconds: 3,
       }),
+      "404 /missing.json",
     );
     expect(result).toEqual({
       ok: false,
       error: expect.stringContaining(
-        "http://127.0.0.1:{port}/missing.json not ready after 3 s (last: HTTP 404)",
+        "http://127.0.0.1:{port}/missing.json not ready after 120 s (last: HTTP 404)",
       ),
     });
     expect(isProcessAlive(Number(await readFile(pidFile, "utf8")))).toBe(false);

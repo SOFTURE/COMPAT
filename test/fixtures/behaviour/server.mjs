@@ -1,8 +1,8 @@
 // A tiny API for the behaviour layer tests. It listens on COMPAT_PORT and answers GET /pets/count
 // with the body of pets-count.json next to it, so base and revision differ only in that file.
-// APP_PID_FILE: the process id is written there.
+// APP_PID_FILE: the process id is written there. APP_REQUEST_LOG: every 404 is appended there as `404 <url>`.
 // GET /version answers the commit the app was started at (COMPAT_COMMIT), or STALE_REVISION when it is set.
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 if (process.env.APP_PID_FILE) writeFileSync(process.env.APP_PID_FILE, String(process.pid));
@@ -24,6 +24,7 @@ const server = createServer((request, response) => {
     response.end(body);
     return;
   }
+  if (process.env.APP_REQUEST_LOG) appendFileSync(process.env.APP_REQUEST_LOG, `404 ${request.url}\n`);
   response.writeHead(404);
   response.end();
 });
