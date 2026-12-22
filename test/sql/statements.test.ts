@@ -115,13 +115,12 @@ describe("splitStatements", () => {
 });
 
 describe("splitStatements performance", () => {
-  it("splits a 5 MB SQL Server script with many GO lines in linear time", () => {
+  it("splits a 5 MB SQL Server script with many GO lines", () => {
     const batch =
       "IF NOT EXISTS (SELECT * FROM [h] WHERE [Id] = N'x')\nBEGIN\n    CREATE TABLE [a] ([b] int);\nEND;\nGO\n\n";
     const text = batch.repeat(Math.ceil(5_000_000 / batch.length));
-    const started = performance.now();
+    // A quadratic splitter runs past the test timeout at this size.
     const statements = splitStatements(text, "sqlserver");
-    expect(performance.now() - started).toBeLessThan(5_000);
     expect(statements.length).toBeGreaterThan(50_000);
   });
 });

@@ -277,15 +277,36 @@ describe("readSeedStatements: guards and blocks", () => {
     ]);
   });
 
-  it("reads a 2000-row VALUES list with true lines in linear time", () => {
-    const tuples = Array.from({ length: 2000 }, (_, index) => `  (${index}, 'name ${index}', now())`);
-    const started = performance.now();
+  // Sizes of the next three tests: a quadratic reader runs past the test timeout or the stack, a linear one takes about a second.
+  it("reads a 50,000-row VALUES list with true lines", () => {
+    const tuples = Array.from({ length: 50_000 }, (_, index) => `  (${index}, 'name ${index}', now())`);
     const rows = readRows(
       `INSERT INTO t (id, name, at) VALUES\n${tuples.join(",\n")}\nON CONFLICT (id) DO NOTHING;`,
     );
-    expect(performance.now() - started).toBeLessThan(1000);
-    expect(rows.rows).toHaveLength(2000);
-    expect(rows.rows[1999]).toEqual({ key: "1999", values: "1999, 'name 1999', NOW()", line: 2001 });
+    expect(rows.rows).toHaveLength(50_000);
+    expect(rows.rows[49_999]).toEqual({ key: "49999", values: "49999, 'name 49999', NOW()", line: 50_001 });
+  });
+
+  it("reads 20,000 T-SQL inserts without semicolons", () => {
+    const inserts = Array.from({ length: 20_000 }, (_, index) => `INSERT INTO t (Id) VALUES (${index})`);
+    const statements = readSeedStatements(inserts.join("\n"), "sqlserver");
+    expect(statements).toHaveLength(20_000);
+    expect(statements[19_999]).toMatchObject({ kind: "rows", mode: "none", line: 20_000 });
+  });
+
+  it("keeps the guard of each of 20,000 T-SQL inserts without semicolons", () => {
+    const inserts = Array.from(
+      { length: 20_000 },
+      (_, index) =>
+        `IF NOT EXISTS (SELECT 1 FROM t WHERE Id = ${index})\nINSERT INTO t (Id) VALUES (${index})`,
+    );
+    const statements = readSeedStatements(inserts.join("\n"), "sqlserver");
+    expect(statements).toHaveLength(20_000);
+    expect(statements[19_999]).toMatchObject({
+      mode: "ignore",
+      guard: "(SELECT 1 FROM T WHERE ID = 19999)",
+      line: 40_000,
+    });
   });
 
   it("does not end a Postgres E string at an escaped quote", () => {

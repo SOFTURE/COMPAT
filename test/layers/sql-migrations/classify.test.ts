@@ -415,14 +415,13 @@ describe("classifyMigrations wrappers and order (impl review)", () => {
     expect(items.map(({ finding }) => finding.message)).toEqual([expect.stringContaining("max(Id) < 418")]);
   });
 
-  it("merges 150,000 single-row inserts quickly", () => {
+  it("merges 150,000 single-row inserts", () => {
     const sql = Array.from(
       { length: 150_000 },
       (_, index) => `INSERT INTO "B" ("Id") VALUES (${index + 1});`,
     ).join("\n");
-    const started = performance.now();
+    // Merging that copies the earlier inserts every time runs past the test timeout at this size.
     const items = classify([migration("0002", sql)]);
-    expect(performance.now() - started).toBeLessThan(15_000);
     expect(items.map(({ finding }) => finding.message)).toEqual([
       expect.stringContaining("150000 row(s) into B with explicit Id 1-150000"),
     ]);

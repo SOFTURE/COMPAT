@@ -7,6 +7,7 @@ import {
   unquoteIdentifier,
 } from "../../sql/identifiers.js";
 import {
+  createLineIndex,
   findClosingParen,
   findNextTsqlStatement,
   maskLiterals,
@@ -303,10 +304,11 @@ function buildRows(
   tuples: { values: string[]; offset: number }[],
   keyIndexes: number[],
 ): SeedRow[] {
+  const lineAt = createLineIndex(piece.sql);
   return tuples.map(({ values, offset }) => ({
     key: keyIndexes.map((index) => values[index] ?? "").join(", "),
     values: values.join(", "),
-    line: piece.line + countNewlines(piece.sql.slice(0, offset)),
+    line: piece.line + lineAt(offset) - 1,
   }));
 }
 
@@ -477,73 +479,79 @@ function getGuard(reader: Reader): string | null {
  * T-SQL `IF <condition>`) and reads what follows them.
  */
 function readPiece(reader: Reader, piece: Piece, inlineGuard: string | null = null): void {
+  // A loop: a T-SQL script without semicolons is one piece with thousands of statements.
+  let next: GuardedPiece | null = { piece, inlineGuard };
+  while (next !== null && next.piece.sql !== "") next = readPieceHead(reader, next);
+}
+
+/** A piece and the condition of the `IF NOT EXISTS (...)` right before it, if any. */
+type GuardedPiece = { piece: Piece; inlineGuard: string | null };
+
+/** Reads the first block keyword or statement of a piece and returns the rest, or `null` when nothing is left. */
+function readPieceHead(reader: Reader, { piece, inlineGuard }: GuardedPiece): GuardedPiece | null {
   const { dialect } = reader;
   const { sql } = piece;
-  if (sql === "") return;
+  const continueAfter = (length: number): GuardedPiece => ({
+    piece: getRest(piece, length),
+    inlineGuard: null,
+  });
 
   const end = END_BLOCK[dialect].exec(sql);
   if (end) {
     reader.blocks.pop();
-    readPiece(reader, getRest(piece, end[0].length));
-    return;
+    return continueAfter(end[0].length);
   }
   const begin = BEGIN_BLOCK.exec(sql);
   if (begin) {
     reader.blocks.push({ guard: inlineGuard });
-    readPiece(reader, getRest(piece, begin[0].length));
-    return;
+    return continueAfter(begin[0].length);
   }
   // In PL/pgSQL the IF block is still open at ELSE/ELSIF; in T-SQL the IF block already ended.
   if (dialect === "postgres" && ELSIF.test(sql)) {
     const top = reader.blocks[reader.blocks.length - 1];
     if (top) top.guard = null;
     const then = findTopLevelWord(sql, /^THEN\b/i, dialect);
-    if (then !== -1) readPiece(reader, getRest(piece, then + 4));
-    return;
+    return then === -1 ? null : continueAfter(then + 4);
   }
   const elseMatch = ELSE.exec(sql);
   if (elseMatch) {
     const top = reader.blocks[reader.blocks.length - 1];
     if (top && dialect === "postgres") top.guard = null;
-    readPiece(reader, getRest(piece, elseMatch[0].length));
-    return;
+    return continueAfter(elseMatch[0].length);
   }
   if (/^IF\b/i.test(sql) || (dialect === "sqlserver" && /^WHILE\b/i.test(sql))) {
-    readIf(reader, piece);
-    return;
+    return readIf(reader, piece);
   }
   if (dialect === "postgres" && LOOP_OPENER.test(sql)) {
     const loop = findTopLevelWord(sql, /^LOOP\b/i, dialect);
-    if (loop === -1) return;
+    if (loop === -1) return null;
     reader.blocks.push({ guard: null });
-    readPiece(reader, getRest(piece, loop + 4));
-    return;
+    return continueAfter(loop + 4);
   }
   if (dialect === "postgres") {
     const doBlock = DO_BLOCK.exec(sql);
     if (doBlock) {
       readDoBlock(reader, piece, doBlock);
-      return;
+      return null;
     }
   }
   if (dialect === "sqlserver") {
     const next = findNextTsqlStatement(sql);
     if (next !== -1) {
       readPiece(reader, { sql: sql.slice(0, next).trimEnd(), line: piece.line }, inlineGuard);
-      readPiece(reader, getRest(piece, next));
-      return;
+      return continueAfter(next);
     }
   }
   const guard = inlineGuard ?? getGuard(reader);
   const dynamic = findDynamicSql(sql, dialect, reader.depth > 0);
   if (dynamic) {
     readDynamicSql(reader, piece, dynamic, guard);
-    return;
+    return null;
   }
   if (dialect === "postgres" && /^COPY\b/i.test(sql) && findTopLevelWord(sql, /^FROM\b/i, dialect) !== -1) {
     // `COPY ... FROM` loads rows from a file or the client that the seed layer cannot see.
     pushUnknownWrite(reader, piece);
-    return;
+    return null;
   }
   const write = readWrite(piece, guard, dialect);
   if (write) reader.out.push(write);
@@ -553,6 +561,7 @@ function readPiece(reader: Reader, piece: Piece, inlineGuard: string | null = nu
   ) {
     pushUnknownWrite(reader, piece);
   }
+  return null;
 }
 
 function pushUnknownWrite(reader: Reader, piece: Piece): void {
@@ -579,7 +588,8 @@ function readDynamicSql(reader: Reader, piece: Piece, dynamic: DynamicSql, guard
   readSequence({ ...reader, depth: reader.depth + 1, blocks }, literal.text, line);
 }
 
-function readIf(reader: Reader, piece: Piece): void {
+/** Reads an `IF` or `WHILE` condition and returns what it guards, or `null` when nothing follows. */
+function readIf(reader: Reader, piece: Piece): GuardedPiece | null {
   const { dialect } = reader;
   const { sql } = piece;
   let conditionEnd: number;
@@ -588,8 +598,8 @@ function readIf(reader: Reader, piece: Piece): void {
   const notExists = IF_NOT_EXISTS.exec(sql);
   if (notExists) {
     const open = notExists[0].length - 1;
-    const close = findClosingParen(sql, open, dialect);
-    if (close === -1) return;
+    const close = findTupleClose(sql, open, dialect);
+    if (close === -1) return null;
     conditionEnd = close + 1;
     const after = sql.slice(conditionEnd);
     // Only a bare `IF NOT EXISTS (...)` guards; `IF NOT EXISTS (...) AND ...` is some other condition.
@@ -601,18 +611,17 @@ function readIf(reader: Reader, piece: Piece): void {
   }
   if (dialect === "postgres") {
     const then = findTopLevelWord(sql.slice(conditionEnd), /^THEN\b/i, dialect);
-    if (then === -1) return;
+    if (then === -1) return null;
     reader.blocks.push({ guard });
-    readPiece(reader, getRest(piece, conditionEnd + then + 4));
-    return;
+    return { piece: getRest(piece, conditionEnd + then + 4), inlineGuard: null };
   }
   const start = findTopLevelWord(
     sql.slice(conditionEnd),
     /^(?:BEGIN|INSERT|UPDATE|DELETE|MERGE|TRUNCATE|SET|EXEC|EXECUTE|SELECT|PRINT|THROW|RAISERROR|RETURN|DECLARE)\b/i,
     dialect,
   );
-  if (start === -1) return;
-  readPiece(reader, getRest(piece, conditionEnd + start), guard);
+  if (start === -1) return null;
+  return { piece: getRest(piece, conditionEnd + start), inlineGuard: guard };
 }
 
 function readDoBlock(reader: Reader, piece: Piece, doBlock: RegExpExecArray): void {
