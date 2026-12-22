@@ -15,7 +15,7 @@ import type { LayerResult, Side } from "../model/finding.js";
 import { evaluateGate, type FailOn } from "../model/gate.js";
 import { killAllProcessGroups } from "../process/run-process.js";
 import { renderJson } from "../report/json.js";
-import { renderMarkdown } from "../report/markdown.js";
+import { describeSameCommit, renderMarkdown } from "../report/markdown.js";
 import type { RefInfo, RefSource } from "../report/report.js";
 import type { FetchFn } from "../resolve/github.js";
 import { parseRefSpec } from "../resolve/ref-spec.js";
@@ -151,6 +151,8 @@ export async function runCheck(options: CheckOptions, io: CheckIo): Promise<numb
       io.stderr(`softure-compat: ${revision.error}\n`);
       return EXIT_CANNOT_RUN;
     }
+    const sameCommit = describeSameCommit({ base: base.value.info, revision: revision.value.info });
+    if (sameCommit !== undefined) io.stderr(`softure-compat: warning: ${sameCommit}\n`);
 
     let results: LayerResult[] = [];
     let calls: ClientRefCalls[] | undefined;
