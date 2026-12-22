@@ -45,7 +45,10 @@ export type TestSummary = {
   failed: TestCase[];
   /** Tests that failed first and passed in a retry. */
   flaky: string[];
+  /** Tests that ran in the first attempt: passed or failed, not skipped. */
   total: number;
+  /** Tests the first attempt skipped. */
+  skipped: number;
 };
 
 /** Why a command failed, and what it printed when it printed anything. */
@@ -314,6 +317,7 @@ async function runTests(
   let failing = new Map<string, TestCase>();
   const flaky: string[] = [];
   let total = 0;
+  let skipped = 0;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     if (attempt > 0)
       options.log(`rerunning the tests, ${failing.size} failed (retry ${attempt} of ${retries})`);
@@ -342,10 +346,27 @@ async function runTests(
     const cases = await readTestResults(root, files.value, test.results.kind);
     if (!cases.ok) return err({ error: `${label}: ${cases.error}` });
     const byName = summarizeTests(cases.value);
+    if (attempt === 0 && byName.size === 0) {
+      return err({ error: `${label}: the result files hold no test case` });
+    }
+    const failedNow = [...byName].filter(([, testCase]) => testCase.outcome === "failed");
+    // Failing tests explain a non-zero exit; without one the runner stopped early and its results prove nothing.
+    if (result.value.exitCode !== 0 && failedNow.length === 0) {
+      return err(
+        describeOutput(
+          `${label} exited ${result.value.exitCode} although no test case in ${globs.join(", ")} failed, so the run is incomplete`,
+          joinOutput(result.value.stdout, result.value.stderr),
+          result.value.log,
+        ),
+      );
+    }
     if (attempt === 0) {
-      if (byName.size === 0) return err({ error: `${label}: the result files hold no test case` });
-      total = byName.size;
-      failing = new Map([...byName].filter(([, testCase]) => testCase.outcome === "failed"));
+      skipped = [...byName.values()].filter((testCase) => testCase.outcome === "skipped").length;
+      total = byName.size - skipped;
+      if (total === 0) {
+        return err({ error: `${label}: the result files hold no test case that ran (${skipped} skipped)` });
+      }
+      failing = new Map(failedNow);
     } else {
       for (const name of [...failing.keys()]) {
         const rerun = byName.get(name);
@@ -359,7 +380,7 @@ async function runTests(
     }
     if (failing.size === 0) break;
   }
-  return ok({ failed: [...failing.values()], flaky, total });
+  return ok({ failed: [...failing.values()], flaky, total, skipped });
 }
 
 /** Runs `collect`, before `stop` tears the stack down; returns where its output is, or why it failed. */

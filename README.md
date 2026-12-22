@@ -1275,9 +1275,12 @@ materialized tree of its side.
 
 Every command runs through the shell with `COMPAT_SIDE`, `COMPAT_REF` and `COMPAT_COMMIT` of its own tree and
 `COMPAT_PORT`, a free TCP port picked for the cycle; `{port}` in `run` and `ready` is replaced by it, so tests can
-reach a background app. The exit code of the test command is ignored when result files exist (failing tests exit
-non-zero); files matching `results.path` are deleted before each attempt. A test name is `classname.name` in JUnit
-XML and the full method name in TRX.
+reach a background app. Failing tests explain a non-zero exit of the test command; a non-zero exit with result
+files in which no test case failed means the run did not finish (a crashed test host, a project that did not build)
+and fails the layer, in every attempt and in the `baseline` cycle. Skipped test cases are not counted as tests that
+ran (the note reads `12 test(s) ... ran ..., 0 failed, 3 skipped`), and results in which every test case was
+skipped fail the layer. Files matching `results.path` are deleted before each attempt. A test name is
+`classname.name` in JUnit XML and the full method name in TRX.
 
 A `start` script that builds images under a fixed tag (`:ci`, `:latest`), rebuilds only what it thinks changed or
 reuses a cached image from another tree can leave the base and the revision cycles running the same build, and a
@@ -1303,7 +1306,8 @@ output in the layer's `outputs`, and the Markdown report shows those lines as a 
 
 The layer fails, keeping its findings, when `start` fails or the app is not ready in time, when `verify` cannot
 run or the stack reports another identity, when the test command
-times out, cannot start, writes no result file or results without any test case, when a result file is not valid
+times out, cannot start, writes no result file or results without any test case that ran, or exits non-zero
+although no test case failed, when a result file is not valid
 JUnit XML or TRX, and when `stop` fails (the stack may still be running). `init` writes it disabled with example
 commands: nothing in a repository says how its stack starts. The materialized trees are shared with the other layers of the run.
 

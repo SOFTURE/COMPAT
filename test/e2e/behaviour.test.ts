@@ -25,6 +25,14 @@ const TEST = {
   timeoutSeconds: 30,
 };
 
+/** A shell command that writes these JUnit test cases as the results of a run. */
+const junit = (cases: string) =>
+  `mkdir -p results && printf '%s' '<testsuite name="A">${cases}</testsuite>' > results/junit.xml`;
+const PASSED = '<testcase classname="A" name="works"/>';
+const FAILED = '<testcase classname="A" name="works"><failure message="broke"/></testcase>';
+const SKIPPED = '<testcase classname="A" name="later"><skipped/></testcase>';
+const SKIPPED_TOO = '<testcase classname="A" name="never"><skipped/></testcase>';
+
 beforeAll(() => {
   // Base and revision differ only in the response body: the revision renames `count` to `total`.
   repo = createRepo([
@@ -184,6 +192,68 @@ describe("behaviour layer", () => {
     expect(readFileSync(log, "utf8")).toBe(
       "$ echo cannot build >&2; exit 3\n\n# stdout\n\n\n# stderr\ncannot build\n",
     );
+  });
+
+  describe("a test command that exits non-zero", () => {
+    it("fails the layer when no test case failed, since the run did not finish", async () => {
+      const run = `${junit(PASSED)}; echo test host crashed >&2; exit 3`;
+      const { exitCode, layer } = await check({ test: { ...TEST, run } });
+      expect(exitCode).toBe(1);
+      const log = join(scratch, "logs", "behaviour", "check-test-base.log");
+      const failure =
+        "test command at base (2.2.4) exited 3 although no test case in results/*.xml failed, so the run is incomplete";
+      expect(layer).toMatchObject({
+        status: "failed",
+        error: `${failure}; full output in ${log}`,
+        findings: [],
+        outputs: [{ command: failure, tail: "test host crashed", log }],
+      });
+    });
+
+    it("reports the failed test cases, which explain the exit code", async () => {
+      const { layer } = await check({ test: { ...TEST, run: `${junit(FAILED)}; exit 1` } });
+      expect(layer.status).toBe("ran");
+      expect(layer.findings).toMatchObject([{ subject: "A.works", class: "breaking" }]);
+    });
+
+    it("fails the layer when a retry exits non-zero although none of its test cases failed", async () => {
+      const marker = join(scratch, "second-attempt");
+      const run = `if [ -f "${marker}" ]; then ${junit(PASSED)}; exit 3; else touch "${marker}"; ${junit(FAILED)}; exit 1; fi`;
+      const { layer } = await check({ test: { ...TEST, run }, retries: 1 });
+      expect(layer.status).toBe("failed");
+      expect(layer.error).toContain(
+        "test command at base (2.2.4) exited 3 although no test case in results/*.xml failed, so the run is incomplete",
+      );
+      expect(layer.error).toContain(join(scratch, "logs", "behaviour", "check-test-base-retry1.log"));
+    });
+
+    it("fails the layer in the baseline cycle by the same rule", async () => {
+      const { layer } = await check({ test: { ...TEST, run: `${junit(PASSED)}; exit 3` }, baseline: true });
+      expect(layer.status).toBe("failed");
+      expect(layer.error).toContain(
+        "baseline: test command at base (2.2.4) exited 3 although no test case in results/*.xml failed, so the run is incomplete",
+      );
+    });
+  });
+
+  describe("skipped test cases", () => {
+    it("does not count them as tests that ran, in the check and in the baseline", async () => {
+      const { layer } = await check({ test: { ...TEST, run: junit(PASSED + SKIPPED) }, baseline: true });
+      expect(layer.status).toBe("ran");
+      expect(layer.notes).toContain(
+        "1 test(s) from base (2.2.4) ran against the revision (2.3.4) stack, 0 failed, 1 skipped",
+      );
+      expect(layer.notes).toContain("baseline: all 1 test(s) pass against the 2.2.4 stack, 1 skipped");
+    });
+
+    it("fails the layer when every test case was skipped", async () => {
+      const { exitCode, layer } = await check({ test: { ...TEST, run: junit(SKIPPED + SKIPPED_TOO) } });
+      expect(exitCode).toBe(1);
+      expect(layer).toMatchObject({
+        status: "failed",
+        error: "test command at base (2.2.4): the result files hold no test case that ran (2 skipped)",
+      });
+    });
   });
 
   it("keeps every line of a failed start in its log and names it in the baseline failure", async () => {

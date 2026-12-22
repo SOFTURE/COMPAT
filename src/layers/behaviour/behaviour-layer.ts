@@ -112,7 +112,7 @@ export const behaviourLayer = defineLayer({
     const testTree = materialized[testSide].tree;
     notes.push(
       `${summary.total} test(s) from ${testSide} (${testTree.ref}) ran against the ${stackSide} (${stackTree.ref}) stack, ` +
-        `${summary.failed.length} failed`,
+        `${summary.failed.length} failed${describeSkipped(summary)}`,
     );
     if (summary.flaky.length > 0) {
       notes.push(
@@ -160,9 +160,14 @@ function describeCollected(outcome: StackRunOutcome, prefix: string): string[] {
     : [`${prefix}collect command failed: ${outcome.collected.error}`];
 }
 
+/** `, 2 skipped` when tests were skipped: they did not run, so they are not part of the count before it. */
+function describeSkipped(summary: TestSummary): string {
+  return summary.skipped > 0 ? `, ${summary.skipped} skipped` : "";
+}
+
 function describeBaseline(summary: TestSummary, ref: string): string {
   if (summary.failed.length === 0)
-    return `baseline: all ${summary.total} test(s) pass against the ${ref} stack`;
+    return `baseline: all ${summary.total} test(s) pass against the ${ref} stack${describeSkipped(summary)}`;
   return (
     `baseline: ${summary.failed.length} of ${summary.total} test(s) already fail against the ${ref} stack and ` +
     `are not reported: ${listNames(summary.failed.map((testCase) => testCase.name))}`
