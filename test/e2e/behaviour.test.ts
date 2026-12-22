@@ -326,6 +326,24 @@ describe("behaviour layer", () => {
     });
   });
 
+  it("runs the tests against a stack started outside the tool when only test is configured", async () => {
+    // Nothing listens on the cycle's port, so both tests fail; the layer still runs and names the stack side.
+    const { exitCode, layer } = await check({ test: TEST });
+    expect(exitCode).toBe(1);
+    expect(layer.status).toBe("ran");
+    expect(layer.findings.map((finding: { subject: string }) => finding.subject)).toEqual([
+      "Pets.Api.Tests.returns the pet count",
+      "Pets.Api.Tests.answers the health check",
+    ]);
+    const revision = repo.git("rev-parse", "2.3.4^{commit}").trim().slice(0, 12);
+    expect(layer.notes).toContain(
+      `the stack's code was not verified to be revision (2.3.4, ${revision}); set verify to prove it`,
+    );
+    expect(layer.notes).toContain(
+      "2 test(s) from base (2.2.4) ran against the revision (2.3.4) stack, 2 failed",
+    );
+  });
+
   it("does not run collect when every test passes", async () => {
     const order = join(scratch, "order");
     const { layer } = await check(
