@@ -585,6 +585,8 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   the call itself, reads of its members, a shallow copy (`{ ...body }`), a test (`if (!body)`), `console.*` and
   `JSON.stringify`. A member written or deleted, another name for it, or a call that gets it (`removeEmpty(body)`)
   keeps the class.
+  The bodies that a hook sends itself (`const saveDraft = () => mutation.mutate(draft)`) count like those of its callers.
+  A hook that hands its mutation on (`useAutosave(mutation)`) or returns `mutate` under another name proves nothing.
   Then the finding is `safe`, reason `always sent non-null by the call sites of ...`, with the
   literals as evidence. A spread, an argument or value the reader cannot follow, or the client function passed
   around uncalled keeps the class, and the message says where the reader stopped, e.g. `(client-usage: cannot

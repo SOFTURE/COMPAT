@@ -3,6 +3,7 @@ import type { Token } from "../persisted-enums/tokenize.js";
 import { findInitializer } from "./declarations.js";
 import { type ClientPackages, createNameResolver, type NameResolver } from "./module-names.js";
 import { findPossibleChange, isWritten } from "./name-uses.js";
+import { findOwnMutateCalls, MUTATE } from "./own-mutations.js";
 import {
   findNamedMembers,
   readDeclaredNames,
@@ -86,7 +87,6 @@ type Binding = { position: number; index: number; key?: string };
 /** How many times a body may be passed on through a parameter before the resolver gives up. */
 const MAX_FORWARDING = 1;
 const CONTROL = new Set(["if", "for", "while", "switch", "catch", "with", "return"]);
-const MUTATE = new Set(["mutate", "mutateAsync"]);
 const CHAIN_LINKS = new Set([".", "?."]);
 const DECLARE = new Set(["const", "let", "var"]);
 const VALUE_KEYWORDS = new Set(["function", "class", "enum", "namespace", "module"]);
@@ -686,7 +686,8 @@ function findCallers(
     const hook = findEnclosingFunctions(file, node.open).find((outer) => outer.name !== undefined);
     if (hook?.name === undefined || isImportedOtherwise(context, file, hook)) return undefined;
     const mutations = findMutateCalls(context, hook.name);
-    calls = mutations === undefined ? undefined : ok(mutations);
+    const own = mutations && findCallsInHook(file, hook, node);
+    calls = own && ok([...own, ...mutations]);
   } else {
     if (isImportedOtherwise(context, file, node)) return undefined;
     // `services[name](body)` calls the function by its name in a string.
@@ -709,6 +710,18 @@ function findCallers(
     callers.push(argument);
   }
   return ok(callers);
+}
+
+/** The calls of `mutate` in the hook that holds the mutation; `undefined` when the hook hands it on otherwise. */
+function findCallsInHook(file: File, hook: FunctionNode, mutationFn: FunctionNode): Range[] | undefined {
+  const { s } = file;
+  const member = findNameIndex(file, mutationFn.open);
+  // Code of the hook that the scan does not hold may call it too.
+  const isLost = (name: string) => file.hidden.has(name) || isInAttribute(file, name);
+  if (member === undefined || !isWhollyRead(file)) return undefined;
+  const findFunctions = (index: number) => findEnclosingFunctions(file, index);
+  const found = findOwnMutateCalls({ s, node: hook, findFunctions, isLost }, member);
+  return found?.map((start) => ({ file, start, end: (s.match[start] ?? start) + 1 }));
 }
 
 /** The last part of a module path without its extension; the folder for an `index` file. */
