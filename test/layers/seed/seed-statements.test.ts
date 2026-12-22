@@ -277,6 +277,18 @@ describe("readSeedStatements: guards and blocks", () => {
     ]);
   });
 
+  it("does not split a T-SQL UPDATE at a column named like a session option", () => {
+    const [first, ...others] = readSeedStatements(
+      "SET LANGUAGE us_english\nUPDATE dbo.Users\nSET Language = 'en'\nWHERE Id = 1",
+      "sqlserver",
+    );
+    expect(others).toEqual([]);
+    expect(first).toMatchObject({
+      kind: "update",
+      text: "UPDATE DBO.USERS SET LANGUAGE = 'en' WHERE ID = 1",
+    });
+  });
+
   // Sizes of the next three tests: a quadratic reader runs past the test timeout or the stack, a linear one takes about a second.
   it("reads a 50,000-row VALUES list with true lines", () => {
     const tuples = Array.from({ length: 50_000 }, (_, index) => `  (${index}, 'name ${index}', now())`);

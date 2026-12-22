@@ -164,7 +164,7 @@ const TSQL_STATEMENT_START =
   /^(?:BEGIN|SET|EXEC|EXECUTE|INSERT|UPDATE|DELETE|MERGE|ALTER|CREATE|DROP|TRUNCATE|SELECT|PRINT|THROW|RAISERROR|RETURN|DECLARE)\b/i;
 /** Statements of dynamic SQL that no rule reports, however the unknown parts read. */
 const HARMLESS_DYNAMIC_SQL =
-  /^(?:SELECT|INSERT|CREATE|GRANT|REVOKE|DENY|COMMENT|ANALYZE|VACUUM|REINDEX|REFRESH|(?:ALTER|DROP)\s+(?:INDEX|STATISTICS|TRIGGER|POLICY|ROLE|DATABASE|DEFAULT\s+PRIVILEGES)|ALTER\s+TABLE\s.*\s(?:DROP\s+CONSTRAINT|VALIDATE\s+CONSTRAINT|OWNER\s+TO|ENABLE|DISABLE))\b/is;
+  /^(?:SELECT|INSERT|CREATE|GRANT|REVOKE|DENY|COMMENT|ANALYZE|VACUUM|REINDEX|REFRESH|(?:ALTER|DROP)\s+(?:INDEX|STATISTICS|TRIGGER|POLICY|ROLE|DATABASE|DEFAULT\s+PRIVILEGES)|ALTER\s+TABLE\s.*\s(?:DROP\s+CONSTRAINT|VALIDATE\s+CONSTRAINT|OWNER\s+TO|ENABLE|DISABLE|SET\s*\())\b/is;
 const CONSTRAINT_NAME_PREFIX = /^(?:PK|FK|AK|IX|DF|CK|UQ)_/i;
 
 const ID_COLUMN = "id";
@@ -203,6 +203,8 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
   const isRequired = /\bNOT\s+NULL\b|\bPRIMARY\s+KEY\b/i.test(definition);
   const hasValue =
     /\bDEFAULT\b|\bIDENTITY\b|\bGENERATED\b/i.test(definition) ||
+    // SQL Server fills these itself.
+    (dialect === "sqlserver" && /^(?:rowversion|timestamp)\b/i.test(definition)) ||
     /^(?:small|big)?serial\d?\b/i.test(definition) ||
     /^AS\s*\(/i.test(definition);
   if (isRequired && !hasValue) {
@@ -669,6 +671,19 @@ function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; o
   return wrapper ? { sql: sql.slice(wrapper[0].length), offset: wrapper[0].length } : null;
 }
 
+/** A statement nobody read: dynamic SQL that does not show itself, or one nested too deep. */
+export const UNREADABLE_SQL: RuleMatch = rule(
+  "unreadable-sql",
+  null,
+  "dynamic SQL",
+  "runs SQL built at run time that the script does not show: check by hand what it does to the schema and the data",
+);
+
+/** Whether the name is a `#temp` table or an `@variable` of T-SQL, which only the migration's own session sees. */
+export function isSessionTable(table: SqlName | null, dialect: SqlDialect): boolean {
+  return dialect === "sqlserver" && /^[#@]/.test(table?.parts.at(-1) ?? "");
+}
+
 /**
  * The text of dynamic SQL, matched again. A text built at run time is matched as far as its literals
  * show it; when they do not show a statement the rules know, the finding says that nobody read it.
@@ -682,14 +697,7 @@ function matchDynamicSql(dynamic: DynamicSql, dialect: SqlDialect, context: Matc
   if (sketch !== null && statements.length > 0 && statements.every(({ sql }) => isKnown(sql))) {
     return [{ kind: "nested", sql: sketch, offset: null }];
   }
-  return [
-    rule(
-      "unreadable-sql",
-      null,
-      "dynamic SQL",
-      "runs SQL built at run time that the script does not show: check by hand what it does to the schema and the data",
-    ),
-  ];
+  return [UNREADABLE_SQL];
 }
 
 /**

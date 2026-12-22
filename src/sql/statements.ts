@@ -300,11 +300,11 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
 /**
  * Words that start a T-SQL statement at the start of a line. Semicolons are optional in T-SQL, so
  * a line starting with one of them ends the statement before it. `SET` counts only for session
- * options and variables, so the `SET` clause of an `UPDATE` on its own line does not split it;
+ * options and variables (not `SET Language = ...`, a column), so the `SET` clause of an `UPDATE` on its own line does not split it;
  * `ALTER` and `DROP` count only with an object kind, so an `ALTER TABLE` action on its own line does not.
  */
 const TSQL_LINE_STATEMENT =
-  /(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|IF|ELSE|WHILE|BEGIN|END|PRINT|DECLARE|EXEC|EXECUTE|RAISERROR|THROW|RETURN|COMMIT|ROLLBACK|GO|CREATE|(?:ALTER|DROP)\s+(?:TABLE|VIEW|PROC|PROCEDURE|FUNCTION|TRIGGER|TYPE|SCHEMA|SEQUENCE|SYNONYM)|SET\s+(?:@|IDENTITY_INSERT\b|NOCOUNT\b|XACT_ABORT\b|ANSI_\w+|QUOTED_IDENTIFIER\b|ARITHABORT\b|LANGUAGE\b|DATEFORMAT\b|DEADLOCK_PRIORITY\b|LOCK_TIMEOUT\b|TRANSACTION\b))\b/iy;
+  /(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|IF|ELSE|WHILE|BEGIN|END|PRINT|DECLARE|EXEC|EXECUTE|RAISERROR|THROW|RETURN|COMMIT|ROLLBACK|GO|CREATE|(?:ALTER|DROP)\s+(?:TABLE|VIEW|PROC|PROCEDURE|FUNCTION|TRIGGER|TYPE|SCHEMA|SEQUENCE|SYNONYM)|SET\s+(?:@|IDENTITY_INSERT\b|NOCOUNT\b|XACT_ABORT\b|ANSI_\w+|QUOTED_IDENTIFIER\b|ARITHABORT\b|LANGUAGE\b|DATEFORMAT\b|DEADLOCK_PRIORITY\b|LOCK_TIMEOUT\b|TRANSACTION\b)(?!\s*=))\b/iy;
 const CASE_WORD = /(?:CASE|END)\b/iy;
 
 /** Whether the code just before `index`, ignoring whitespace, is the word `THEN` (a `MERGE` clause). */

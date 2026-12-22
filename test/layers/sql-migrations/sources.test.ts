@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openRefTree, type RefTree } from "../../../src/git/ref-tree.js";
 import { type MigrationSource, sourceSchema } from "../../../src/layers/sql-migrations/config.js";
-import { readSourceChanges } from "../../../src/layers/sql-migrations/sources.js";
+import { compareRunOrder, readSourceChanges } from "../../../src/layers/sql-migrations/sources.js";
 import { createRepo, type TestRepo } from "../../helpers/git-repo.js";
 
 const EF_BLOCK = (id: string, sql: string) =>
@@ -139,5 +139,28 @@ describe("readSourceChanges", () => {
     expect(!changes.ok && changes.error).toMatch(
       /^drizzle\/0003_new\.sql at revision v2: no EF Core migration guard/,
     );
+  });
+});
+
+describe("compareRunOrder", () => {
+  it("compares numbers in file names as numbers", () => {
+    const files = [
+      "V10__b.sql",
+      "V9__a.sql",
+      "1.10/x.sql",
+      "1.9/x.sql",
+      "20261222010101999999_b",
+      "0002_a",
+      "0002",
+    ];
+    expect(files.sort(compareRunOrder)).toEqual([
+      "1.9/x.sql",
+      "1.10/x.sql",
+      "0002",
+      "0002_a",
+      "20261222010101999999_b",
+      "V9__a.sql",
+      "V10__b.sql",
+    ]);
   });
 });
