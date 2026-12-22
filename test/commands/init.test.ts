@@ -756,6 +756,25 @@ describe("softure-compat init", () => {
       expect(stderr).toContain('"production" is taken as production');
     });
 
+    it("does not take an environment named preprod or non-production for production", async () => {
+      const github = createFakeGitHub({
+        [DEPLOYMENTS]: [
+          { id: 2, environment: "prod" },
+          { id: 1, environment: "preprod" },
+        ],
+        "/deployments/2/statuses?per_page=1": success,
+        "/deployments/1/statuses?per_page=1": success,
+      });
+      const { written } = await initWith(repoWith({ "README.md": "" }), {
+        env: GITHUB_ENV,
+        fetch: github.fetch,
+      });
+      expect(written?.check).toMatchObject({
+        base: "github-deployment:prod",
+        revision: "github-deployment:preprod",
+      });
+    });
+
     it("takes the less recently deployed environment as the base when no name says production", async () => {
       const github = createFakeGitHub({
         [DEPLOYMENTS]: [

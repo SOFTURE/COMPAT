@@ -157,6 +157,13 @@ describe("github-workflow", () => {
 });
 
 describe("latest-tag", () => {
+  it("runs git with the environment of the check", async () => {
+    const other = createRepo([{ files: { "a.txt": "1" }, tag: "v9.0.0" }]);
+    const { result } = resolve("latest-tag:v*", {}, { ...GITHUB_ENV, GIT_DIR: `${other.dir}/.git` });
+    expect(await result).toMatchObject({ value: { ref: "v9.0.0" } });
+    other.cleanup();
+  });
+
   it("picks the newest tag in version order", async () => {
     const { result } = resolve("latest-tag:v*", {});
     expect(await result).toEqual({ ok: true, value: { ref: "v2.0.0", resolver: "latest-tag:v*" } });

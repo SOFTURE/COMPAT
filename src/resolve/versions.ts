@@ -1,10 +1,15 @@
 import { err, ok, type Result } from "../result.js";
 
 const VERSION_PATTERN = /(\d+(?:\.\d+)*)/;
+/** A version that starts a word, with or without `v`, so the `2` of `b2c-1.4.0` is not one. */
+const STANDALONE_VERSION_PATTERN = /(?<![A-Za-z0-9.])v?(\d+(?:\.\d+)*)/i;
 
-/** The numeric segments of the first version in a tag (`v2.1.0-rc1` → [2, 1, 0]), or `undefined`. */
+/**
+ * The numeric segments of the first version in a tag (`v2.1.0-rc1` → [2, 1, 0]), or `undefined`. A number inside a
+ * word counts only when no other number is there (`release2.0`).
+ */
 export function parseVersion(text: string): number[] | undefined {
-  const match = VERSION_PATTERN.exec(text);
+  const match = STANDALONE_VERSION_PATTERN.exec(text) ?? VERSION_PATTERN.exec(text);
   return match?.[1]?.split(".").map(Number);
 }
 

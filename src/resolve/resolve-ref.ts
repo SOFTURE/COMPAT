@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { runProcess } from "../process/run-process.js";
 import { err, ok, type Result } from "../result.js";
+import { isDeploymentLive } from "./deployments.js";
 import { type FetchFn, type GitHubContext, getGitHubContext, getRepoJson } from "./github.js";
 import { formatRefSpec, type RefSpec } from "./ref-spec.js";
 import { selectTags } from "./versions.js";
@@ -20,7 +21,6 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const GIT_TIMEOUT_MS = 60_000;
 
 const deploymentsSchema = z.array(z.object({ id: z.number(), sha: z.string(), ref: z.string() }));
-const statusesSchema = z.array(z.object({ state: z.string() }));
 const workflowRunsSchema = z.object({
   workflow_runs: z.array(z.object({ head_sha: z.string(), head_branch: z.string().nullable() })),
 });
@@ -35,15 +35,11 @@ async function resolveDeployment(
     deploymentsSchema,
   );
   if (!deployments.ok) return deployments;
-  // Newest first. A superseded deployment is marked `inactive`, so the newest `success` is what runs now.
+  // Newest first, so the first live one is what runs now.
   for (const deployment of deployments.value) {
-    const statuses = await getRepoJson(
-      context,
-      `/deployments/${deployment.id}/statuses?per_page=1`,
-      statusesSchema,
-    );
-    if (!statuses.ok) return statuses;
-    if (statuses.value[0]?.state === "success") return ok({ ref: deployment.ref, commit: deployment.sha });
+    const live = await isDeploymentLive(context, deployment.id);
+    if (!live.ok) return live;
+    if (live.value) return ok({ ref: deployment.ref, commit: deployment.sha });
   }
   return ok({
     nothingFound:
@@ -73,7 +69,7 @@ async function resolveWorkflow(
 }
 
 async function resolveLatestTag(
-  repoDir: string,
+  { repoDir, env }: ResolveRefOptions,
   glob: string | undefined,
 ): Promise<Result<ResolvedRef | NothingFound>> {
   const result = await runProcess({
@@ -90,6 +86,7 @@ async function resolveLatestTag(
       ...(glob === undefined ? [] : [glob]),
     ],
     cwd: repoDir,
+    env,
     timeoutMs: GIT_TIMEOUT_MS,
   });
   if (!result.ok || result.value.exitCode !== 0) return err(`git tag --list failed in ${repoDir}`);
@@ -137,7 +134,7 @@ async function resolveWith(
 ): Promise<Result<ResolvedRef | NothingFound>> {
   if (spec.kind === "latest-tag") {
     if (spec.glob === "") return err("a tag glob is required after the colon");
-    return resolveLatestTag(options.repoDir, spec.glob);
+    return resolveLatestTag(options, spec.glob);
   }
   const name = spec.kind === "github-deployment" ? spec.environment : spec.workflow;
   if (name === "") {

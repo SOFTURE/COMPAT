@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { globSchema } from "../../git/glob.js";
 import { portUrl } from "../port-url.js";
+import { escapeRegExp } from "../text.js";
 
 export const RESULTS_KINDS = ["junit", "trx"] as const;
 
@@ -113,9 +114,6 @@ export type BehaviourConfig = z.infer<typeof behaviourConfigSchema>;
 
 /** Whether a full test name matches an accept pattern, where `*` matches any run of characters. */
 export function matchesTestPattern(name: string, pattern: string): boolean {
-  const source = pattern
-    .split("*")
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join(".*");
+  const source = pattern.split("*").map(escapeRegExp).join(".*");
   return new RegExp(`^${source}$`).test(name);
 }
