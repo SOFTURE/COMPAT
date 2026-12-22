@@ -161,7 +161,7 @@ const TOP = "(?:TOP\\s*\\([^)]*\\)\\s+)?";
 const pattern = (source: string) => new RegExp(source, "is");
 
 const CREATE_SCHEMA = pattern(`^CREATE\\s+SCHEMA\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${IDENT})`);
-const CREATE_TABLE = pattern(
+export const CREATE_TABLE = pattern(
   `^CREATE\\s+(?:(?:GLOBAL|LOCAL)\\s+)?(?:(?:TEMP|TEMPORARY|UNLOGGED)\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${NAME})`,
 );
 const CREATE_INDEX = pattern(
@@ -227,7 +227,7 @@ const ALTER_COLUMN_RESTART = pattern(
   `^ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?(${NAME})\\s+ALTER\\s+(?:COLUMN\\s+)?(${IDENT})\\s.*?\\bRESTART\\b(?:\\s+WITH)?(?:\\s+(\\d+))?\\s*$`,
 );
 /** `CONSTRAINT <name> DEFAULT` in a T-SQL column definition. */
-const NAMED_DEFAULT = pattern(`\\bCONSTRAINT\\s+(${IDENT})\\s+DEFAULT\\b`);
+export const NAMED_DEFAULT = pattern(`\\bCONSTRAINT\\s+(${IDENT})\\s+DEFAULT\\b`);
 const DO_BLOCK = pattern("^DO\\s+(?:LANGUAGE\\s+\\w+\\s+)?(\\$\\w*\\$)(.*)\\1(?:\\s+LANGUAGE\\s+\\w+)?$");
 const DEFINED_OBJECT = pattern(
   `^CREATE\\s+(?:OR\\s+(?:REPLACE|ALTER)\\s+)?(${OBJECT_KIND})\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${NAME})`,

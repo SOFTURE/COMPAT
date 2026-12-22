@@ -1,6 +1,6 @@
 import { IDENTIFIER_PATTERN, parseName, type SqlName, unquoteIdentifier } from "../../sql/identifiers.js";
-import { type SqlDialect, splitTopLevel } from "../../sql/statements.js";
-import { ALTER_TABLE } from "./rules.js";
+import { findClosingParen, type SqlDialect, splitTopLevel } from "../../sql/statements.js";
+import { ALTER_TABLE, CREATE_TABLE, NAMED_DEFAULT } from "./rules.js";
 
 /**
  * A default that an `ALTER TABLE` sets or drops without a finding of its own. T-SQL names a default by
@@ -23,6 +23,25 @@ const ADD_DEFAULT = pattern(
 );
 const LISTED_CONSTRAINT = pattern(`^(?:IF\\s+EXISTS\\s+)?(${IDENTIFIER_PATTERN})(?:\\s|$)`);
 const LISTED_KIND = /^(?:DROP\s+)?(CONSTRAINT|COLUMN)\b\s*/i;
+
+const COLUMN_NAME = pattern(`^(${IDENTIFIER_PATTERN})\\s`);
+
+/** The columns of a T-SQL `CREATE TABLE` whose default is a named constraint. */
+export function matchTableDefaults(
+  sql: string,
+  dialect: SqlDialect,
+): { constraint: string; column: string }[] {
+  const open = CREATE_TABLE.exec(sql)?.[0].length ?? sql.length;
+  const list = sql.slice(open).trimStart();
+  const close = list.startsWith("(") ? findClosingParen(list, 0, dialect) : -1;
+  if (close === -1) return [];
+  return splitTopLevel(list.slice(1, close), dialect).flatMap((item) => {
+    const column = COLUMN_NAME.exec(item)?.[1];
+    const constraint = NAMED_DEFAULT.exec(item)?.[1];
+    if (column === undefined || constraint === undefined) return [];
+    return [{ constraint: unquoteIdentifier(constraint), column: unquoteIdentifier(column) }];
+  });
+}
 
 /** The defaults an `ALTER TABLE` statement sets and the constraints it drops; empty for any other statement. */
 export function matchDefaultChanges(sql: string, dialect: SqlDialect): DefaultChange[] {

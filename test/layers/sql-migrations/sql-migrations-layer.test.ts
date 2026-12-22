@@ -235,6 +235,17 @@ describe("sql-migrations layer without migrations at the base path", () => {
     ]);
   });
 
+  it("knows the T-SQL defaults that the base defines", async () => {
+    const { findings } = await check(
+      {
+        "api/db/0001.sql": "CREATE TABLE dbo.Orders (Status int NOT NULL CONSTRAINT Zero DEFAULT (0))\nGO\n",
+      },
+      { "api/db/0002.sql": "ALTER TABLE [dbo].[Orders] DROP CONSTRAINT [Zero];\nGO\n" },
+      { ...FOLDER, dialect: "sqlserver" },
+    );
+    expect(findings).toEqual(["drop-default needs-action 0002.sql: dbo.Orders.Status"]);
+  });
+
   describe("with an edited repeatable migration", () => {
     const V1 = "CREATE TABLE users (id int PRIMARY KEY, legacy text);";
     const VIEWS =

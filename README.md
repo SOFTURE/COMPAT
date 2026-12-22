@@ -847,6 +847,11 @@ T-SQL that is `DROP CONSTRAINT` of the named default, or of a name that the scri
 constraint without saying whose it is (`EXEC(@sql)`, a `DF__...` name, a lookup by table only), later changes of the
 required columns it adds keep their class.
 
+T-SQL drops a default by the name of its constraint. For a column that production already has, that is `drop-default`
+when the base's migrations define the constraint as a default, or its name starts with `DF_`. It gives no finding when
+the same migrations set a new default for the column, or alter, rename or drop it (which has a finding of its own), or
+when the script does not show the name of the constraint.
+
 In T-SQL a statement is recognised after a `;`, a `GO` or at the start of a line (a `SELECT` there only after a `SET`,
 `DECLARE` or `PRINT`), so only the first of several statements written on one line without `;` is read.
 
