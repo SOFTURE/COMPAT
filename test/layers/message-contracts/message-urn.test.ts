@@ -44,6 +44,22 @@ describe("the identity of a message", () => {
     expect(compare(RECORD, `[MessageUrn("Placed")] ${RECORD}`)).toEqual([]);
   });
 
+  it("depends on useDefaultPrefix, unless the text holds the prefix itself", () => {
+    const placedAs = (args: string) => inOrders(`[MessageUrn(${args})] ${RECORD}`);
+    const renamed = ["breaking message-renamed Acme.Orders.Placed -> Acme.Orders.Placed"];
+    expect(compare(placedAs('"placed"'), placedAs('"placed", useDefaultPrefix: false'))).toEqual(renamed);
+    expect(compare(placedAs('"placed", false'), placedAs('"placed", true'))).toEqual(renamed);
+    expect(compare(placedAs('"placed", false'), placedAs('"placed", useDefaultPrefix: false'))).toEqual([]);
+    expect(compare(placedAs('"placed"'), placedAs('"placed", true'))).toEqual([]);
+    expect(compare(placedAs('"placed"'), placedAs('"urn:message:placed", false'))).toEqual([]);
+  });
+
+  it("reports what a contract loses once when the one whose URN it takes goes", () => {
+    const next = inShared(`[MessageUrn("Acme.Orders:Placed")] [EntityName("Acme.Orders:Placed")] ${RECORD}`);
+    const lost = "breaking message-property-removed Acme.Shared.Placed.X";
+    expect(compare(`${inOrders(RECORD)} ${next}`, next.replace("int X", ""))).toEqual([lost]);
+  });
+
   it("is written with a + for a nested type", () => {
     const moved = inShared(`[MessageUrn("Acme.Orders:Orders+Placed")] ${RECORD}`);
     expect(compare(inOrders(NESTED("")), moved)).toEqual([]);

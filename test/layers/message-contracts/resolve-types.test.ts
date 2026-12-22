@@ -114,7 +114,7 @@ describe("a type name that several types of the sources have", () => {
 
   it("reports a base type and a property type that a changed using replaces", async () => {
     const types = (namespace: string) =>
-      `namespace ${namespace};\npublic interface IEvent { }\npublic record Address(string Street);\npublic enum Kind { A }`;
+      `namespace ${namespace};\npublic interface IEvent { }\npublic record Address(string Street);\npublic enum Kind { ${namespace.at(-1)} }`;
     const placed = (namespace: string) =>
       `using ${namespace};\nnamespace Acme.Orders;\npublic record Placed(List<Address> To, Kind Kind) : IEvent;`;
     const base = { "A.cs": types("Acme.A"), "B.cs": types("Acme.B"), "Placed.cs": placed("Acme.A") };
@@ -123,7 +123,7 @@ describe("a type name that several types of the sources have", () => {
       "breaking message-base-removed Acme.Orders.Placed : IEvent",
       "safe message-base-added Acme.Orders.Placed : IEvent",
       "breaking message-property-type-changed Acme.Orders.Placed.To",
-      "breaking message-property-type-changed Acme.Orders.Placed.Kind",
+      "breaking enum-member-renamed Acme.B.Kind.A -> Acme.B.Kind.B",
     ]);
     expect(messages[2]).toContain("List<Acme.A.Address> -> List<Acme.B.Address>");
   });

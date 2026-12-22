@@ -1404,8 +1404,8 @@ failed, the layer fails without consumer findings and names the consumer source,
 
 What counts: every public, non-static `class`, `record`, `record struct`, `struct` and `interface` (nested ones too),
 identified by its message URN: the one its full name gives (`Acme.Orders:Outer+Placed` for `Acme.Orders.Outer+Placed`,
-generic arity as `` `1 ``) or its `[MessageUrn]`, with or without `useDefaultPrefix` and a leading `urn:message:`. So a
-type that moves to another namespace with `[MessageUrn("Acme.Orders:Placed")]` keeps its identity. Its wire
+generic arity as `` `1 ``) or its `[MessageUrn]`, whose text gets `urn:message:` in front unless it holds it or
+`useDefaultPrefix` is `false`. So a type that moves to another namespace with `[MessageUrn("Acme.Orders:Placed")]` keeps its identity. Its wire
 properties are the public instance properties with a public getter and the positional parameters of a record; fields,
 static and computed (`=>`) properties, methods and `[JsonIgnore]` members are not. `[JsonPropertyName]` sets the wire
 name; names are compared case-insensitively. Properties of base types declared in the sources are inherited, but for a
@@ -1432,12 +1432,12 @@ as the other ref tells which one it is. Public enums follow the [`persisted-enum
 | `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it; not when the message still derives from it through another type of the sources, and not for `IEquatable<T>`, `IComparable`, `ICloneable`, `IFormattable`, `IDisposable` and `IAsyncDisposable` of .NET |
 | `message-property-added` | `safe` when nullable (`T?`) or initialized (`= null!` and `= default` do not count); `rollback-risk` otherwise; `breaking` when `required` or `[JsonRequired]` |
 | `message-property-removed` | `breaking`; `needs-action` when only a base type of several meanings (see below) may still have it |
-| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters, and a namespace that is written or that a `using` gives, are normalized first; also when the type of that name became an object where it was an enum, or the other way round) |
+| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters, and a namespace that is written or that a `using` gives, are normalized first; also when the type of that name became an object where it was an enum, or the other way round); not for one enum in place of another, whose members are compared |
 | `message-property-nullability-changed` | `rollback-risk`: only `?` changed, on the property or on a reference type inside it (`List<string>` to `List<string?>`; `List<int>` to `List<int?>` is a type change); the message says what a null does to a value type (fails to deserialize or reads as a default), to a reference type (deserializes, then throws where code dereferences it) or, for a type declared outside the sources, both |
 | `message-property-required` | `breaking`: an existing property became `required` or `[JsonRequired]` |
 | `queue-added` | `rollback-risk`: after a rollback nothing consumes it; drain or delete it |
 | `queue-removed` | `needs-action`: drain it before the deploy |
-| `enum-member-added`, `enum-member-removed`, `enum-member-renamed`, `enum-member-renumbered`, `enum-member-unresolved`, `enum-added`, `enum-removed` | as in `persisted-enums`; one that moved to another namespace or out of a type, and that a property still names, is `enum-removed` and `enum-added`, and its members are compared all the same |
+| `enum-member-added`, `enum-member-removed`, `enum-member-renamed`, `enum-member-renumbered`, `enum-member-unresolved`, `enum-added`, `enum-removed` | as in `persisted-enums`; one that a property names in another way in the revision (moved, renamed, merged with another enum or split from it) is `enum-removed`, if it is gone, and `enum-added`, if the other is new, and its members are compared all the same |
 
 A new message is checked for deploy order in the revision's C# code. A project (the nearest folder with a `.csproj`)
 publishes it through `Publish<T>`, `Send<T>`, `Publish(new T ...)`, `Send(new T ...)` or `IRequestClient<T>`, and
