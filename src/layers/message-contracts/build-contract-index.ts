@@ -16,6 +16,8 @@ export type LocatedType = {
   source: string;
   path: string;
   type: ContractType;
+  /** The declarations of a partial type: a name in one means what the `using` directives of its file say. */
+  parts?: ContractType[];
   /** Every base type and interface, also through others the sources declare; set by `buildContractIndex`. */
   bases?: Bases;
   /** Members (by wire key) that the message has only if a base type of several meanings is one of these types. */
@@ -91,6 +93,7 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     }
     merged.set(fullName, {
       ...first,
+      parts: declarations.map((located) => located.type),
       type: {
         ...first.type,
         urn: declarations.find((located) => located.type.urn !== null)?.type.urn ?? null,
@@ -100,6 +103,8 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
         offWire: {
           names: ignored,
           explicit: declarations.flatMap((located) => located.type.offWire.explicit),
+          computed: declarations.flatMap((located) => located.type.offWire.computed),
+          parameters: declarations.flatMap((located) => located.type.offWire.parameters),
         },
       },
     });
@@ -149,11 +154,13 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     if (known !== undefined) return known;
     const cutsBefore = cuts;
     visiting.add(located.type.fullName);
+    const { type: own, parts = [own] } = located;
+    const findPart = (isIn: (part: ContractType) => boolean) => parts.find(isIn) ?? own;
     const properties = new Map(
-      located.type.properties.map((property) => [
-        getWireKey(property),
-        { ...property, fullType: writeInFull(property.type, located.type) },
-      ]),
+      own.properties.map((property) => {
+        const part = findPart((candidate) => candidate.properties.includes(property));
+        return [getWireKey(property), { ...property, fullType: writeInFull(property.type, part) }];
+      }),
     );
     const hidden = {
       all: new Set([...located.type.properties.map(({ name }) => name), ...located.type.offWire.names]),
@@ -166,22 +173,53 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     const unsure = new Map<string, Set<string>>();
     const addUnsure = (key: string, meanings: Iterable<string>) =>
       unsure.set(key, new Set([...(unsure.get(key) ?? []), ...meanings]));
+    const computed = new Map(
+      own.offWire.computed.map(({ name, type }) => {
+        const part = findPart(({ offWire }) => offWire.computed.some((member) => member.name === name));
+        return [name, writeInFull(type, part)];
+      }),
+    );
     // What the derived type does with a member decides its place on the wire, also under another wire name.
-    const isHidden = ({ name }: ContractProperty, isInterface: boolean) =>
-      hidden.all.has(name) || (isInterface && hidden.ofInterfaces.has(name));
+    const isHidden = ({ name, type, fullType = type }: ContractProperty, isInterface: boolean) =>
+      hidden.all.has(name) ||
+      // Next to `string IKeyed.Id`, the public `Guid Id => ...` still stands for the `Guid Id` of another interface.
+      (isInterface && hidden.ofInterfaces.has(name) && computed.get(name) !== fullType);
+    /**
+     * `record Placed(Guid Id) : Event(Id)` where `Event` has an `Id`: C# gives the parameter no member of its own, so
+     * the attributes of `Event` say where `Id` is on the wire.
+     */
+    const passOn = (above: Flattened) => {
+      const parameters = [...properties.values()].filter(({ isParameter }) => isParameter);
+      const names = new Set([...parameters.map(({ name }) => name), ...own.offWire.parameters]);
+      const members = new Map(above.type.properties.map((property) => [property.name, property]));
+      for (const name of names) {
+        const member = members.get(name);
+        if (member?.isAbstract || (member === undefined && !above.hidden.all.has(name))) continue;
+        const parameter = parameters.find((candidate) => candidate.name === name);
+        if (member === undefined) {
+          if (parameter !== undefined) properties.delete(getWireKey(parameter));
+        } else if (parameter === undefined) hidden.all.delete(name);
+        else if (getWireKey(parameter) !== getWireKey(member)) {
+          properties.delete(getWireKey(parameter));
+          properties.set(getWireKey(member), { ...parameter, wireName: member.wireName });
+        }
+      }
+    };
     const inherit = (base: LocatedType, baseType: string, fullBase: string) => {
       const isInterface = base.type.kind === "interface";
       const fill = createTypeFiller(base.type.typeParameters, baseType);
       const fillInFull = createTypeFiller(base.type.typeParameters, fullBase);
-      const { type, bases, hidden: above, unsure: unsureAbove } = flatten(base, visiting);
+      const flat = flatten(base, visiting);
+      const { type, bases, hidden: above, unsure: unsureAbove } = flat;
+      if (!isInterface) passOn(flat);
       for (const name of bases.all) all.add(fillInFull(name));
       for (const name of bases.declared) declared.add(name);
       for (const [key, meanings] of unsureAbove) addUnsure(key, meanings);
       for (const inherited of type.properties) {
-        if (isHidden(inherited, isInterface)) continue;
         const { fullType = inherited.type } = inherited;
         const property = { ...inherited, type: fill(inherited.type), fullType: fillInFull(fullType) };
-        if (!properties.has(getWireKey(property))) properties.set(getWireKey(property), property);
+        if (!isHidden(property, isInterface) && !properties.has(getWireKey(property)))
+          properties.set(getWireKey(property), property);
       }
       if (isInterface) return;
       // A base class implements the interfaces next to it in the list.
@@ -191,10 +229,11 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     const interfaces: [LocatedType, string, string][] = [];
     const doubtful: LocatedType[] = [];
     for (const writtenBase of located.type.baseTypes) {
-      const fullBase = writeInFull(writtenBase, located.type);
+      const part = findPart(({ baseTypes }) => baseTypes.includes(writtenBase));
+      const fullBase = writeInFull(writtenBase, part);
       direct.push(fullBase);
       all.add(fullBase);
-      const { baseType, meaning } = resolveBase(writtenBase, located.type);
+      const { baseType, meaning } = resolveBase(writtenBase, part);
       if (meaning === undefined || "written" in meaning) continue;
       if ("ambiguous" in meaning) {
         doubtful.push(...meaning.ambiguous.flatMap((fullName) => merged.get(fullName) ?? []));

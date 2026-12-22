@@ -42,6 +42,10 @@ type Verdict = { id: DependencyFindingId; class: FindingClass; message: string }
 const uniqueVersions = (declarations: Declaration[]) =>
   [...new Set(declarations.map((declaration) => declaration.version))].sort();
 
+/** The versions a review of a change names: those that conditions leave open, not the property that holds them. */
+const listReviewedVersions = (declarations: Declaration[]) =>
+  [...new Set(declarations.flatMap(({ version, versions }) => versions ?? [version]))].sort();
+
 const listVersions = (declarations: Declaration[]) => uniqueVersions(declarations).join(", ");
 
 /** The values of the properties that conditions leave open in the declared versions, as one comparable text. */
@@ -275,8 +279,8 @@ export function classifyPackages(options: ClassifyOptions): Classified {
     };
     findings.push(finding);
     transitions.set(finding, {
-      before: uniqueVersions(before?.declarations ?? []),
-      after: uniqueVersions(after?.declarations ?? []),
+      before: listReviewedVersions(before?.declarations ?? []),
+      after: listReviewedVersions(after?.declarations ?? []),
     });
   }
   return { findings, transitions, ignoredCount };

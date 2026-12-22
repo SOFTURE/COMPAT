@@ -26,6 +26,7 @@ import {
 } from "./config.js";
 import { compareConsumers } from "./consumers.js";
 import { parseContracts } from "./parse-contracts.js";
+import { createProjectFinder } from "./projects.js";
 import type { Using } from "./resolve-types.js";
 
 const MESSAGE_CONTRACTS_LAYER = "message-contracts";
@@ -256,12 +257,12 @@ async function scanSource(source: ContractSource, tree: RefTree): Promise<Result
   const files = await readFiles(tree, source.files);
   if (!files.ok) return files;
   const scan: SourceScan = { files: [], types: [], enums: [], failures: [] };
-  const globalUsings: Using[] = [];
+  const globalUsings: { path: string; usings: Using[] }[] = [];
   for (const [path, text] of files.value) {
     if (!path.toLowerCase().endsWith(".cs")) continue;
     scan.files.push(path);
     const parsed = parseContracts(text);
-    globalUsings.push(...parsed.globalUsings);
+    if (parsed.globalUsings.length > 0) globalUsings.push({ path, usings: parsed.globalUsings });
     scan.types.push(...parsed.types.map((type) => ({ source: source.name, path, type })));
     scan.enums.push(
       ...parsed.enums.map((contract) => ({
@@ -273,7 +274,17 @@ async function scanSource(source: ContractSource, tree: RefTree): Promise<Result
     );
     scan.failures.push(...parsed.failures.map((failure) => `${path}: ${failure.error}`));
   }
-  for (const { type } of scan.types) type.usings = [...type.usings, ...globalUsings];
+  if (globalUsings.length === 0) return ok(scan);
+  const projects = await tree.listFiles("**/*.csproj");
+  if (!projects.ok) return err(`cannot list projects at ${tree.ref}: ${projects.error}`);
+  const findProject = createProjectFinder(projects.value);
+  for (const { path, type } of scan.types) {
+    // One in a file outside every project may be compiled into any of them.
+    const reaching = globalUsings.filter(({ path: from }) =>
+      [undefined, findProject(path)].includes(findProject(from)),
+    );
+    type.usings = [...type.usings, ...reaching.flatMap(({ usings }) => usings)];
+  }
   return ok(scan);
 }
 

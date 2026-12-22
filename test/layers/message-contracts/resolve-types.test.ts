@@ -140,6 +140,73 @@ describe("a type name that several types of the sources have", () => {
   });
 });
 
+describe("the usings that reach a type", () => {
+  const contracts = {
+    "Common/Event.cs": event("Acme.Common"),
+    "Orders/Orders.csproj": '<Project><ItemGroup><Using Include="Acme.Common" /></ItemGroup></Project>',
+    "Orders/Placed.cs": "namespace Acme.Orders;\npublic record Placed(int X) : IntegrationEvent;",
+  };
+  const billing = {
+    "Billing/Billing.csproj": "<Project />",
+    "Billing/Event.cs": event("Acme.Billing.Common"),
+    "Billing/GlobalUsings.cs": "global using Acme.Billing.Common;",
+    "Billing/Paid.cs": "namespace Acme.Billing;\npublic record Paid(int X) : IntegrationEvent;",
+  };
+  const added = [
+    "safe message-added Acme.Billing.Common.IntegrationEvent",
+    "safe message-added Acme.Billing.Paid",
+  ];
+
+  it("are no global using of another project", async () => {
+    const { findings, notes } = await run(contracts, billing);
+    expect(findings).toEqual(added);
+    expect(notes).toEqual([expect.stringContaining("in 1 place(s)")]);
+  });
+
+  it("are a global using of a file outside every project", async () => {
+    const shared = { "GlobalUsings.cs": "global using Acme.Common;" };
+    const own = { ...billing, "Billing/GlobalUsings.cs": "namespace Acme;" };
+    const { findings, notes } = await run({ ...contracts, ...shared }, own);
+    expect(findings).toEqual(added);
+    expect(notes).toEqual([]);
+  });
+
+  it("are first those of the file itself", async () => {
+    const own = {
+      "Event.cs": event("Acme.Common"),
+      "Placed.cs": `using Acme.Common;\n${contracts["Orders/Placed.cs"]}`,
+    };
+    const { findings, notes } = await run(own, {
+      "GlobalUsings.cs": "global using Acme.Billing;",
+      "Billing.cs": event("Acme.Billing"),
+    });
+    expect(findings).toEqual(["safe message-added Acme.Billing.IntegrationEvent"]);
+    expect(notes).toEqual([]);
+  });
+
+  it("are for each part of a partial type those of its own file", async () => {
+    const base = {
+      "Billing.cs": event("Acme.Billing"),
+      "Common.cs": event("Acme.Common", TENANT),
+      "0-Placed.cs":
+        "using Acme.Billing;\nnamespace Acme.Orders;\npublic partial record Placed { public int X { get; set; } }",
+      "1-Placed.cs":
+        "using Acme.Common;\nnamespace Acme.Orders;\npublic partial record Placed : IntegrationEvent { public IntegrationEvent? Last { get; set; } }",
+    };
+    const { findings } = await run(base, { "Common.cs": event("Acme.Common", "") });
+    expect(findings).toEqual([
+      "breaking message-property-removed Acme.Orders.Placed.Tenant",
+      "breaking message-property-removed Acme.Common.IntegrationEvent.Tenant",
+    ]);
+    const { findings: moved } = await run(base, {
+      "1-Placed.cs": (base["1-Placed.cs"] as string)
+        .replace(": IntegrationEvent", "")
+        .replace("using Acme.Common;", "using Acme.Billing;"),
+    });
+    expect(moved).toContain("breaking message-property-type-changed Acme.Orders.Placed.Last");
+  });
+});
+
 describe("a type name whose using is not in the sources", () => {
   const placed = (members = "", base = "IntegrationEvent") => ({
     "Placed.cs": `namespace Acme.Orders;\npublic record Placed(int X) : ${base} { ${members} }`,

@@ -4,6 +4,7 @@ import { stripComments } from "../config/comments.js";
 import { CSHARP_NAME, CSHARP_NAME_PART } from "../persisted-enums/tokenize.js";
 import { createLineLocator } from "../text.js";
 import type { Site } from "./build-contract-index.js";
+import { createProjectFinder } from "./projects.js";
 
 /** Generic broker APIs whose type arguments name messages: MassTransit's consumers, contexts and clients. */
 export const BROKER_GENERIC = /\b(IConsumer|ConsumeContext|IRequestClient|Publish|Send)\s*</g;
@@ -32,7 +33,6 @@ export function readTypeArguments(text: string, open: number): string {
 export type MessageUsage = { publishers: Map<string, Site>; consumers: Map<string, Site> };
 
 const getProjectName = (csproj: string) => (csproj.split("/").at(-1) ?? csproj).replace(/\.csproj$/i, "");
-const getFolder = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".");
 
 /**
  * Where the C# code of one ref publishes (`Publish`, `Send`, `IRequestClient`) and consumes
@@ -48,13 +48,10 @@ export async function findBrokerUsage(
   const listed = await tree.listFiles(["**/*.csproj", "**/*.cs"]);
   if (!listed.ok) return listed;
   const paths = listed.value.filter((path) => !path.split("/").some((part) => IGNORED_SEGMENTS.has(part)));
-  const projects = new Map(
-    paths.filter((path) => path.toLowerCase().endsWith(".csproj")).map((path) => [getFolder(path), path]),
-  );
-  const folders = [...projects.keys()].sort((a, b) => b.length - a.length);
+  const findProject = createProjectFinder(paths);
   const getProject = (path: string) => {
-    const folder = folders.find((candidate) => candidate === "." || path.startsWith(`${candidate}/`));
-    return folder === undefined ? undefined : getProjectName(projects.get(folder) as string);
+    const project = findProject(path);
+    return project === undefined ? undefined : getProjectName(project);
   };
   const record = (name: string, role: keyof MessageUsage, project: string, site: Site) => {
     if (!simpleNames.has(name)) return;

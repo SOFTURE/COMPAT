@@ -29,6 +29,8 @@ const BASES = {
   "abstract class": "public abstract class IPlaced { public abstract string Id { get; set; } }",
   "virtual class": "public class IPlaced { public virtual string Id { get; set; } }",
   record: "public abstract record IPlaced { public string Id { get; init; } }",
+  "abstract member of a record":
+    "public abstract record IPlaced { public abstract string Id { get; init; } }",
   "level above": "public interface IRoot { string Id { get; } } public interface IPlaced : IRoot { }",
   "class above":
     "public abstract class Root { public virtual string Id { get; set; } } public abstract class IPlaced : Root { }",
@@ -48,7 +50,7 @@ const FORMS: Record<string, { bases: Base[]; write: (attribute: string) => strin
       `public record Placed(int X) : IPlaced { ${attribute} public string Id { get; init; } }`,
   },
   "positional parameter": {
-    bases: ["interface", "level above", "record"],
+    bases: ["interface", "level above", "abstract member of a record"],
     write: (attribute) =>
       `public record Placed(${attribute.replace("[", "[property: ")} string Id, int X) : IPlaced;`,
   },
@@ -149,6 +151,55 @@ describe("a member that a base type declares too", () => {
     expect(
       wireNames(`${generic} public class Placed : IOf<int> { int IOf<int>.Get() { return 1; } }`),
     ).toEqual(["Id"]);
+  });
+
+  it.each([
+    ["IKeyed, IOf<Guid>", "string IKeyed.Id => Key;"],
+    ["IOf<Guid>, IKeyed", "string N.IKeyed.Id => Key;"],
+    ["IOf<Guid>", "Guid IOther.Id => Guid.Empty;"],
+  ])("keeps the computed member of `%s` next to `%s`", (bases, explicit) => {
+    const declared =
+      "public interface IKeyed { string Id { get; } } public interface IOf<T> { T Id { get; } } ";
+    const placed = (list: string, member: string) =>
+      `${declared} public class Placed : ${list} { public string Key { get; set; } public Guid Id => Read(); ${member} }`;
+    expect(wireNames(placed(bases, explicit))).toEqual(["Id", "Key"]);
+    expect(
+      compare(placed("IOf<Guid>", ""), placed(bases, explicit)).filter(
+        (change) => !change.startsWith("safe"),
+      ),
+    ).toEqual([]);
+    // Nothing public stands for the member of an interface with another type.
+    expect(wireNames(placed("IKeyed", explicit.replace("N.", "")))).toEqual(["Key"]);
+  });
+
+  const EVENT_ID = '[property: JsonPropertyName("event_id")]';
+  it.each([
+    ["positional", (attribute: string) => `public abstract record Event(${attribute} Guid Id);`],
+    [
+      "declared",
+      (attribute: string) =>
+        `public abstract record Event { ${attribute.replace("property: ", "")} public Guid Id { get; init; } }`,
+    ],
+    [
+      "inherited",
+      (attribute: string) =>
+        `public abstract record Root(${attribute} Guid Id); public abstract record Event(Guid Id) : Root(Id);`,
+    ],
+  ])("takes the wire name of a %s member that a positional parameter only passes on", (_, event) => {
+    const passed = (attribute: string, parameter = "Guid Id, ") =>
+      `${event(attribute)} public record Placed(${parameter}int X) : Event(Read());`;
+    expect(wireNames(passed(""))).toEqual(["Id", "X"]);
+    expect(wireNames(passed(EVENT_ID))).toEqual(["X", "event_id"]);
+    expect(wireNames(passed("[property: JsonIgnore]"))).toEqual(["X"]);
+    // An attribute of the parameter has no member to stand on.
+    expect(wireNames(passed("", `${EVENT_ID} Guid Id, `))).toEqual(["Id", "X"]);
+    expect(wireNames(passed("", "[property: JsonIgnore] Guid Id, "))).toEqual(["Id", "X"]);
+    for (const attribute of ["", EVENT_ID, "[property: JsonIgnore]"]) {
+      expect(
+        compare(passed(attribute), passed(attribute, "")).filter((c) => c.startsWith("breaking")),
+      ).toEqual([]);
+    }
+    expect(compare(passed(""), passed(EVENT_ID))).toContain("breaking message-property-removed N.Placed.Id");
   });
 
   it("keeps the public member of a base class next to an explicit one", () => {

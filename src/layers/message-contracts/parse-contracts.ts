@@ -20,6 +20,9 @@ export type ContractProperty = {
   hasDefault: boolean;
   /** Declared `required` or `[JsonRequired]`: a message without it fails to deserialize. */
   isRequired: boolean;
+  /** A positional parameter: no member of its own where a base class declares one of the name that is not abstract. */
+  isParameter?: true;
+  isAbstract?: true;
   line: number;
 };
 
@@ -52,6 +55,10 @@ export type OffWireMembers = {
   names: string[];
   /** `Id` of `Guid IEvent.Id { get; }`: it stands for the member of the interface, so no public one does. */
   explicit: string[];
+  /** Public computed members (`=>`), with their types. */
+  computed: { name: string; type: string }[];
+  /** Of `names`, positional parameters. */
+  parameters: string[];
 };
 
 export type ContractEnum = { fullName: string; declaration: EnumDeclaration };
@@ -181,7 +188,8 @@ export function parseContracts(text: string): ParsedContracts {
       if (scope.outer === null && token.kind === "identifier" && (isGlobal || token.text === "using")) {
         const directive = readUsing(isGlobal ? index + 2 : index + 1, end);
         if (directive !== undefined) {
-          (isGlobal ? result.globalUsings : usings).push({ scope: namespace, ...directive });
+          if (isGlobal) result.globalUsings.push({ scope: namespace, ...directive, isGlobal: true });
+          else usings.push({ scope: namespace, ...directive });
         }
       }
       if (scope.outer === null && token.kind === "identifier" && token.text === "namespace") {
@@ -360,6 +368,7 @@ export function parseContracts(text: string): ParsedContracts {
       return false;
     }
     if (after?.text === "=>" && isPublic && !modifiers.has("static")) {
+      sink.offWire.computed.push({ name: nameToken.text, type: formatType(tokens.slice(index, typeEnd)) });
       const wire = readWireAttributes(attributes, false);
       if (wire.isIgnored || (wire.name !== null && wire.name !== nameToken.text)) {
         sink.offWire.names.push(nameToken.text);
@@ -396,6 +405,7 @@ export function parseContracts(text: string): ParsedContracts {
       type: formatType(tokens.slice(index, typeEnd)),
       hasDefault: hasInitializer && isRealDefault(tokens.slice(close + 2, end).filter((t) => t.text !== ";")),
       isRequired: modifiers.has("required") || wire.isRequired,
+      ...(modifiers.has("abstract") ? { isAbstract: true as const } : {}),
       line: nameToken.line,
     });
     return false;
@@ -516,7 +526,11 @@ export function parseContracts(text: string): ParsedContracts {
     }
     while (index < end && tokens[index]?.text !== "{" && tokens[index]?.text !== ";") index++;
 
-    const sink: MemberSink = { properties: [], offWire: { names: [], explicit: [] }, errors: [] };
+    const sink: MemberSink = {
+      properties: [],
+      offWire: { names: [], explicit: [], computed: [], parameters: [] },
+      errors: [],
+    };
     const isRecord = kind === "record" || kind === "record struct";
     if (parameters !== null && isRecord) {
       readPositionalParameters(parameters.start + 1, parameters.end, sink);
@@ -557,8 +571,9 @@ export function parseContracts(text: string): ParsedContracts {
       baseTypes,
       properties: [...byName.values()],
       offWire: {
+        ...sink.offWire,
         names: sink.offWire.names.filter((name) => !byName.has(name)),
-        explicit: sink.offWire.explicit,
+        parameters: sink.offWire.parameters.filter((name) => !byName.has(name)),
       },
     });
     return false;
@@ -585,6 +600,7 @@ export function parseContracts(text: string): ParsedContracts {
       }
       if (wire.isIgnored) {
         sink.offWire.names.push(nameToken.text);
+        sink.offWire.parameters.push(nameToken.text);
         continue;
       }
       sink.properties.push({
@@ -593,6 +609,7 @@ export function parseContracts(text: string): ParsedContracts {
         type: formatType(tokens.slice(index, typeEnd)),
         hasDefault: isDefaulted && isRealDefault(tokens.slice(typeEnd + 2, segmentEnd)),
         isRequired: wire.isRequired,
+        isParameter: true,
         line: nameToken.line,
       });
     }

@@ -119,7 +119,7 @@ function describeUnresolved(declarations: Declaration[], side: string): string[]
   const more =
     unresolved.length > MAX_UNRESOLVED_NOTED ? ` and ${unresolved.length - MAX_UNRESOLVED_NOTED} more` : "";
   return [
-    `${unresolved.length} NuGet version(s) keep an undefined MSBuild property at ${side}: ${listed.join(", ")}${more}`,
+    `${unresolved.length} NuGet version(s) keep an MSBuild property that is undefined or has several values at ${side}: ${listed.join(", ")}${more}`,
   ];
 }
 

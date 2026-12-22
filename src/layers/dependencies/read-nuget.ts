@@ -32,10 +32,11 @@ function readItems(source: string): Item[] {
 }
 const PROPERTY_REFERENCE = /\$\(([\w.-]+)\)/g;
 
-function readChild(body: string | undefined, name: string): string | undefined {
-  if (body === undefined) return undefined;
-  const match = new RegExp(`<${name}\\b[^>]*>([^<]*)</${name}\\s*>`, "i").exec(body);
-  return match === null ? undefined : decodeEntities(match[1] as string).trim();
+/** The values of the child elements of that name; several, each under a condition, give one per target framework. */
+function readChildren(body: string | undefined, name: string): string[] {
+  if (body === undefined) return [];
+  const matches = body.matchAll(new RegExp(`<${name}\\b[^>]*>([^<]*)</${name}\\s*>`, "gi"));
+  return [...new Set([...matches].map((match) => decodeEntities(match[1] as string).trim()))];
 }
 
 /** Expands `$(Name)` from the evaluated properties once; unknown and ambiguous names stay as written. */
@@ -54,6 +55,15 @@ function listValues(version: string, { ambiguous }: EvaluatedProperties): string
     return values === undefined ? [] : [`$(${name})=${[...values].sort().join(" | ")}`];
   });
   return listed.length === 0 ? undefined : listed.sort().join("; ");
+}
+
+/** The versions that the values of a property leave open; the listed values where the version holds several of these. */
+function listVersions(version: string, values: string, { ambiguous }: EvaluatedProperties): string[] {
+  const names = [...version.matchAll(PROPERTY_REFERENCE)].map((match) => (match[1] as string).toLowerCase());
+  const options = new Set(names).size === 1 ? ambiguous.get(names[0] as string) : undefined;
+  return options === undefined
+    ? [`${version} (${values})`]
+    : options.map((option) => version.replace(PROPERTY_REFERENCE, () => option));
 }
 
 /** Why a version still holds `$(...)` after expansion. */
@@ -95,26 +105,31 @@ export function readNuget(text: string, path: string, evaluated?: EvaluatedPrope
     const attributes = readAttributes(item.attributes);
     const name = attributes.get("include") ?? attributes.get("update");
     if (name === undefined || name === "" || name.includes("$(")) continue;
-    const version =
-      attributes.get("versionoverride") ??
-      readChild(item.body, "VersionOverride") ??
-      attributes.get("version") ??
-      readChild(item.body, "Version");
-    if (version === undefined || version === "") continue;
-    const expanded = expandProperties(version, properties);
-    const declaration: Declaration = {
-      ecosystem: "nuget",
-      name,
-      version: expanded,
-      path,
-      line: getLine(item.index),
+    const read = (name: string) => {
+      const attribute = attributes.get(name.toLowerCase());
+      return attribute === undefined ? readChildren(item.body, name) : [attribute];
     };
-    if (expanded.includes("$(")) {
-      declaration.unresolved = describeUnresolved(expanded, path, properties);
-      const values = listValues(expanded, properties);
-      if (values !== undefined) declaration.values = values;
+    const overrides = read("VersionOverride");
+    for (const version of overrides.length > 0 ? overrides : read("Version")) {
+      if (version === "") continue;
+      const expanded = expandProperties(version, properties);
+      const declaration: Declaration = {
+        ecosystem: "nuget",
+        name,
+        version: expanded,
+        path,
+        line: getLine(item.index),
+      };
+      if (expanded.includes("$(")) {
+        declaration.unresolved = describeUnresolved(expanded, path, properties);
+        const values = listValues(expanded, properties);
+        if (values !== undefined) {
+          declaration.values = values;
+          declaration.versions = listVersions(expanded, values, properties);
+        }
+      }
+      declarations.push(declaration);
     }
-    declarations.push(declaration);
   }
   return declarations;
 }

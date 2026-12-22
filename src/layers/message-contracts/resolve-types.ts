@@ -7,6 +7,8 @@ export type Using = {
   /** A namespace; for an alias a type or a namespace, normalized like property types (`Dictionary<string, int>`). */
   target: string;
   alias?: string;
+  /** Of another file of the project: what the file itself says comes first. */
+  isGlobal?: true;
 };
 
 /** The place a type name is written at: inside a type, below the `using` directives that reach it. */
@@ -91,16 +93,18 @@ export function createTypeResolver(fullNames: Iterable<string>): TypeResolver {
       const isGeneric = arity > 0 && rest.length === 0;
       const alias = isGeneric ? undefined : visible.find((directive) => directive.alias === head);
       if (alias !== undefined) return readAlias(alias, rest, arity);
-      const imported = new Set(
-        visible.flatMap((directive) =>
-          directive.alias === undefined
-            ? (findFrom(directive.scope, `${directive.target}.${name}`, arity) ?? [])
-            : [],
-        ),
-      );
-      if (imported.size > 1) return { ambiguous: [...imported].sort() };
-      const [only] = imported;
-      if (only !== undefined) return { fullName: only };
+      for (const isGlobal of [undefined, true]) {
+        const imported = new Set(
+          visible.flatMap((directive) =>
+            directive.alias === undefined && directive.isGlobal === isGlobal
+              ? (findFrom(directive.scope, `${directive.target}.${name}`, arity) ?? [])
+              : [],
+          ),
+        );
+        if (imported.size > 1) return { ambiguous: [...imported].sort() };
+        const [only] = imported;
+        if (only !== undefined) return { fullName: only };
+      }
     }
     const candidates = bySimpleName.get(getKey(name.slice(name.lastIndexOf(".") + 1), arity)) ?? [];
     const named = candidates.filter((candidate) => `.${toDottedName(candidate)}`.endsWith(`.${name}`));

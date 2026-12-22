@@ -230,7 +230,7 @@ describe("dependencies layer with MSBuild properties (CMP-9)", () => {
       "src/Api/Api.csproj:3",
     ]);
     expect(layer.notes).toContain(
-      "1 NuGet version(s) keep an undefined MSBuild property at the revision: " +
+      "1 NuGet version(s) keep an MSBuild property that is undefined or has several values at the revision: " +
         "Serilog $(SerilogVersion) (src/Api/Api.csproj:5)",
     );
   });

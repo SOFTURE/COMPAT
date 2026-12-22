@@ -1138,13 +1138,14 @@ change (a new retry policy in a messaging client, a new default in an ORM).
 A NuGet `$(Property)` resolves from the nearest `Directory.Build.props`, the nearest `Directory.Packages.props`, the
 file itself with its `<Import>`s in document order and the nearest `Directory.Build.targets`; the last definition wins,
 as in MSBuild. Only the nearest `Directory.Build.props` is read, as MSBuild does; a parent one counts when the child
-imports it (`$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))`). Import
-paths may be relative or start with `$(MSBuildThisFileDirectory)` or `$(MSBuildProjectDirectory)`. An import with
-another property or a wildcard in its path, outside the repository, or missing without a `Condition` is not followed
-and is named in the finding of a version that stays unresolved. Properties are expanded where they are defined and
-properties inside a `<Target>` are ignored, as in MSBuild. Of `Condition`, only `'$(Name)' == ''` and `!= ''` are
-decided; a property that other conditions or a `<Choose>` give different values (per target framework, per configuration) stays
-unresolved: a change of one of its values is a `dependency-changed` that lists the values of both refs. Versions that keep an undefined property are listed in the layer notes.
+imports it (`$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))`). Import paths
+may be relative or start with `$(MSBuildThisFileDirectory)` or `$(MSBuildProjectDirectory)`. An import with another
+property or a wildcard in its path, outside the repository, or missing without a `Condition` is not followed and is
+named in the finding of a version that stays unresolved. Properties are expanded where they are defined and properties
+inside a `<Target>` are ignored, as in MSBuild. Of `Condition`, only `'$(Name)' == ''` and `!= ''` are decided; a
+property that other conditions or a `<Choose>` give different values (per target framework, per configuration) stays
+unresolved: a change of one of its values is a `dependency-changed` that lists the values of both refs. Versions that
+keep a property that is undefined or has several values are listed in the layer notes.
 
 `sources` defaults to both kinds; files under `node_modules`, `bin` and `obj` are skipped. Packages are compared by
 name over all files of a ref (NuGet names case-insensitively). With a lockfile, a direct dependency compares by the
@@ -1164,13 +1165,14 @@ deleting a manifest is no change of the versions the others declare. The
 layer fails when no dependency file matches at either ref, a `package.json` is not valid JSON, or a lockfile cannot
 be read or has a version this list does not support (set `lockfiles: false` on the source to skip lockfiles).
 
-`watch[]` entries are `{ name, class?, releaseNotes? }`: every finding of a matching package gets at least `class`,
-and `releaseNotes` is printed with it (nothing is fetched). `ignore[]` lists packages that produce no finding.
-Names in both are globs (`*`, `?`, `{a,b}`) matched case-insensitively. `accept[]` entries are
-`{ id, name, from?, to?, reason }`. With `from` and/or `to` an entry accepts only that transition (`"from": "0.4.0",
-"to": "1.2.0"`; `^1.2.0` in a manifest matches `1.2.0`), so a reason written for one reviewed upgrade is not reused
-for the next one: when the versions moved on, the finding stays unaccepted and a note names the new transition. An
-entry without versions that accepts a `needs-action` upgrade gets a note asking to add them.
+`watch[]` entries are `{ name, class?, releaseNotes? }`: every finding of a matching package gets at least `class`, and
+`releaseNotes` is printed with it (nothing is fetched). `ignore[]` lists packages that produce no finding. Names in both
+are globs (`*`, `?`, `{a,b}`) matched case-insensitively. `accept[]` entries are `{ id, name, from?, to?, reason }`.
+With `from` and/or `to` an entry accepts only that transition (`"from": "0.4.0", "to": "1.2.0"`; `^1.2.0` in a manifest
+matches `1.2.0`), so a reason written for one reviewed upgrade is not reused for the next one (of a property with
+several values, name the values: `"from": "9.0.0", "to": "10.0.0"`): when the versions moved on, the finding stays
+unaccepted and a note names the new transition. An entry without versions that accepts a `needs-action` upgrade gets a
+note asking to add them.
 
 | Finding id | Class |
 | --- | --- |
@@ -1370,17 +1372,19 @@ What counts: every public, non-static `class`, `record`, `record struct`, `struc
 identified by its full name (`Namespace.Outer+Inner`, generic arity as `` `1 ``) or its `[MessageUrn]`. Its wire
 properties are the public instance properties with a public getter and the positional parameters of a record; fields,
 static and computed (`=>`) properties, methods and `[JsonIgnore]` members are not. `[JsonPropertyName]` sets the wire
-name; names are compared case-insensitively. Properties of base types declared in the sources are inherited, but
-for a member that the message or a base class of it declares itself: `[JsonPropertyName]` or `[JsonIgnore]` on it, or an
-explicit implementation (`Guid IEvent.Id`), decides, not what the interface says. When the sources declare several types
-of one name, a name means the one the compiler finds: from the enclosing types and namespaces outwards, at each through
-the `using` directives of the file, aliases (`using ShippingAddress = Acme.Shipping.Address;`) and `global using`
-directives in any file of the source included. An alias of a type outside the sources (`using OrderId = System.Guid;`)
-reads as that type. A `using` that is in no
-such file (a `<Using>` of the project file, a `GlobalUsings.cs` outside `files`) leaves the name open; a note then lists
-its meanings, and the members such a base type may give are compared only as far as the other ref tells which one it is.
-Public
-enums follow the [`persisted-enums`](#persisted-enums) rules under `enumStorage`.
+name; names are compared case-insensitively. Properties of base types declared in the sources are inherited, but for a
+member that the message or a base class of it declares itself: `[JsonPropertyName]` or `[JsonIgnore]` on it, or an
+explicit implementation (`Guid IEvent.Id`), decides, not what the interface says. A positional parameter that only
+passes a member on to the base record (`record Placed(Guid Id) : Event(Id)`) is that member, with the wire name `Event`
+gives it. When the sources declare several types of one name, a name means the one the compiler finds: from the
+enclosing types and namespaces outwards, at each through the `using` directives of the file, aliases (`using
+ShippingAddress = Acme.Shipping.Address;`) and the `global using` directives of the source included, which reach the
+files of their own project (the nearest folder with a `.csproj`; in a file outside every project they reach all) and
+come after those of the file itself. An alias of a type outside the sources (`using OrderId = System.Guid;`) reads as
+that type. A `using` that is in no such file (a `<Using>` of the project file, a `GlobalUsings.cs` outside `files`)
+leaves the name open; a note then lists its meanings, and the members such a base type may give are compared only as far
+as the other ref tells which one it is. Public enums follow the [`persisted-enums`](#persisted-enums) rules under
+`enumStorage`.
 
 | Finding id | Class |
 | --- | --- |
