@@ -300,4 +300,18 @@ describe("parseEnums with literals that hide comment or string openers (impl rev
   it("treats a string initializer in C# as unknown", () => {
     expect(summary(parse('enum E { A = "a" }', "csharp")[0])).toEqual([["A", null]]);
   });
+
+  it.each([
+    ["a multi-line query with quoted names", '@"SELECT ""Id"",\n ""Name""\nFROM ""Orders"" ORDER BY ""Id"""'],
+    ["a filter that starts with a quoted name", '@"""IsDeleted"" = false"'],
+    ["only a quote", '@""""'],
+    ["a path that ends with a backslash", '@"C:\\temp\\"'],
+    ["an interpolated query", '$@"""{table}"" WHERE ""Id"" = 1"'],
+  ])("reads the enum after a verbatim string with %s", (_name, literal) => {
+    const [declaration] = parse(`const string S = ${literal};\npublic enum Status { A, B }`, "csharp");
+    expect(summary(declaration)).toEqual([
+      ["A", "0"],
+      ["B", "1"],
+    ]);
+  });
 });

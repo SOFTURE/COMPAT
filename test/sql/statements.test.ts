@@ -166,6 +166,23 @@ describe("maskComments", () => {
   });
 });
 
+describe("splitStatements at drizzle breakpoints", () => {
+  it("ends a statement without a semicolon", () => {
+    const sql =
+      "UPDATE a SET x = 1\n--> statement-breakpoint\nDROP TABLE b;--> statement-breakpoint\nDROP TABLE c";
+    expect(splitStatements(sql, "postgres").map(({ sql: text, line }) => [text, line])).toEqual([
+      ["UPDATE a SET x = 1", 1],
+      ["DROP TABLE b", 3],
+      ["DROP TABLE c", 4],
+    ]);
+  });
+
+  it("reads the marker only as a comment, and other arrows as part of the statement", () => {
+    const sql = "SELECT '\n--> statement-breakpoint\n' --> see below\nFROM t";
+    expect(splitStatements(sql, "postgres")).toHaveLength(1);
+  });
+});
+
 describe("splitTopLevel", () => {
   it("splits outside parentheses, strings and quoted identifiers", () => {
     expect(splitTopLevel("(1, 'a,b'), (2, f(3, 4)), (\"x,y\", N'it''s, ok')", "sqlserver")).toEqual([

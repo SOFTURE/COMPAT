@@ -573,4 +573,11 @@ describe("normalizeSql", () => {
       "VALUES ($$Pay  within 14 days$$,$t$a $$ b$t$,A$B)",
     );
   });
+
+  it("reads DbUp's $schema$ qualifier as a name, not as a dollar quote", () => {
+    expect(normalizeSql("select  a from $schema$.t", "postgres")).toBe("SELECT A FROM $SCHEMA$.T");
+    const sql =
+      "DO $x$ BEGIN IF NOT EXISTS (SELECT 1 FROM $schema$.t) THEN INSERT INTO $schema$.t (a) VALUES (1); END IF; END $x$;";
+    expect(readRows(sql)).toMatchObject({ mode: "ignore", rows: [{ values: "1" }] });
+  });
 });

@@ -55,7 +55,7 @@ export function skipQuoted(text: string, index: number, dialect: SqlDialect): nu
 }
 
 /** The tag of a Postgres dollar quote that opens at `index` (`$$`, `$body$`), or `null`. */
-export function findDollarTag(text: string, index: number): string | null {
+function findDollarTag(text: string, index: number): string | null {
   if (/[\w$]/.test(text[index - 1] ?? " ")) return null;
   DOLLAR_QUOTE.lastIndex = index;
   return DOLLAR_QUOTE.exec(text)?.[0] ?? null;

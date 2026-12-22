@@ -373,3 +373,22 @@ describe("classifySeedFile: dynamic SQL", () => {
     ]);
   });
 });
+
+describe("classifySeedFile: text the reader must step over", () => {
+  it("compares rows whose dollar-quoted text holds an apostrophe or a parenthesis", () => {
+    const seed = upsert("(1, 'A', $$Don't panic :)$$)", "(2, 'B', $b$(see below$b$)");
+    expect(classify(seed, seed)).toEqual([]);
+    const longer = upsert("(1, 'A', $$Don't panic :)$$)", "(2, 'B', $b$(see below$b$)", "(3, 'C', 'c')");
+    expect(summary(classify(seed, longer))).toEqual([["row-added", "safe", "db/seed.sql: Templates"]]);
+    expect(summary(classify(seed, seed.replace("panic", "worry")))).toEqual([
+      ["row-changed", "needs-action", "db/seed.sql: Templates"],
+    ]);
+  });
+
+  it("does not take the body of a T-SQL procedure for writes of the seed", () => {
+    const procedure =
+      "CREATE OR ALTER PROCEDURE dbo.Clean AS\nBEGIN\n  DELETE FROM dbo.Logs WHERE Id < 5\n  INSERT INTO dbo.Audit (Id) VALUES (1)\nEND\nGO\n";
+    const items = classify("SELECT 1", `${procedure}DELETE FROM dbo.Tokens`, "sqlserver");
+    expect(summary(items)).toEqual([["delete-data", "needs-action", "db/seed.sql: dbo.Tokens"]]);
+  });
+});

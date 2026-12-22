@@ -1,4 +1,4 @@
-import { type DynamicSql, findDollarTag, findDynamicSql, skipQuoted } from "../../sql/dynamic-sql.js";
+import { type DynamicSql, findDynamicSql, skipQuoted } from "../../sql/dynamic-sql.js";
 import {
   IDENTIFIER_PATTERN,
   NAME_PATTERN,
@@ -13,9 +13,11 @@ import {
   maskComments,
   maskLiterals,
   type SqlDialect,
+  scanDollarQuote,
   splitStatements,
   splitTopLevel,
   TSQL_UPDATE_STATISTICS,
+  WHOLE_BATCH_STATEMENT,
 } from "../../sql/statements.js";
 
 /**
@@ -155,11 +157,9 @@ export function normalizeSql(text: string, dialect: SqlDialect): string {
       index = end + 1;
       continue;
     }
-    const tag = dialect === "postgres" && char === "$" ? findDollarTag(text, index) : null;
-    if (tag !== null) {
-      const tagEnd = text.indexOf(tag, index + tag.length);
-      const quotedEnd = tagEnd === -1 ? text.length : tagEnd + tag.length;
-      flushSpace(tag);
+    const quotedEnd = dialect === "postgres" && char === "$" ? scanDollarQuote(text, index) : null;
+    if (quotedEnd !== null) {
+      flushSpace(char);
       result += text.slice(index, quotedEnd);
       index = quotedEnd;
       continue;
@@ -193,12 +193,18 @@ function getRest(piece: Piece, prefixLength: number): Piece {
   };
 }
 
+/** When a string, a quoted identifier or a Postgres dollar quote starts at `index`, the index just after it; otherwise -1. */
+function skipLiteral(text: string, index: number, dialect: SqlDialect): number {
+  const dollarEnd = dialect === "postgres" && text[index] === "$" ? scanDollarQuote(text, index) : null;
+  return dollarEnd ?? skipQuoted(text, index, dialect);
+}
+
 /** Index of the `)` closing the `(` at `open`, scanning only from `open` (linear for long `VALUES` lists); -1 when unclosed. */
 function findTupleClose(text: string, open: number, dialect: SqlDialect): number {
   let depth = 0;
   let index = open;
   while (index < text.length) {
-    const quotedEnd = skipQuoted(text, index, dialect);
+    const quotedEnd = skipLiteral(text, index, dialect);
     if (quotedEnd !== -1) {
       index = quotedEnd;
       continue;
@@ -222,7 +228,7 @@ function findTopLevelWord(text: string, word: RegExp, dialect: SqlDialect): numb
   let index = 0;
   while (index < text.length) {
     const char = text[index] as string;
-    const quotedEnd = skipQuoted(text, index, dialect);
+    const quotedEnd = skipLiteral(text, index, dialect);
     if (quotedEnd !== -1) {
       index = quotedEnd;
       continue;
@@ -252,7 +258,7 @@ function getDoBody(source: string, dialect: SqlDialect): { text: string; offset:
   let depth = 1;
   let index = start;
   while (index < body.length) {
-    const quotedEnd = skipQuoted(body, index, dialect);
+    const quotedEnd = skipLiteral(body, index, dialect);
     if (quotedEnd !== -1) {
       index = quotedEnd;
       continue;
@@ -548,6 +554,8 @@ function readPieceHead(reader: Reader, { piece, inlineGuard }: GuardedPiece): Gu
     }
   }
   if (dialect === "sqlserver") {
+    // The statements of a procedure, function or trigger run when it does, not when the seed defines it.
+    if (WHOLE_BATCH_STATEMENT.test(sql)) return null;
     const next = findNextTsqlStatement(sql);
     if (next !== -1) {
       readPiece(reader, { sql: sql.slice(0, next).trimEnd(), line: piece.line }, inlineGuard);

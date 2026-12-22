@@ -773,6 +773,10 @@ change, rename or drop it later: no old build uses it. With `CREATE OR REPLACE` 
 older, so its drop stays `drop-object`; so does the drop of an object that the base's migrations left behind, of another
 overload of a new Postgres function, and of a name that only the database knows.
 
+`CREATE OR REPLACE`, `CREATE OR ALTER` and `ALTER` of a view, function or procedure give no finding for the new
+definition, unlike a `DROP` followed by a `CREATE`: check by hand that it still gives old builds the columns and
+parameters they expect.
+
 Statements on a table created by the same set of new migrations (`CREATE TABLE` or `SELECT ... INTO`) are `safe`, unless
 the base's migrations already left that table behind (a guarded `CREATE TABLE` then changes nothing) or the new table
 takes the name of an older one. So are dropping, renaming or changing the type of a

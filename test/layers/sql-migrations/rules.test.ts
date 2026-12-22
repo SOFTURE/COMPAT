@@ -23,6 +23,23 @@ function summarize(matches: StatementMatch[]): string[] {
 const match = (sql: string, dialect: SqlDialect = "postgres", context = NO_CONTEXT) =>
   summarize(matchStatement(sql, dialect, context));
 
+describe("matchStatement T-SQL targets and computed columns", () => {
+  it.each([
+    ["UPDATE o SET a = 1, b = 2 FROM dbo.Orders o", "update-data needs-action dbo.Orders"],
+    [
+      "UPDATE [o] SET a = 1 FROM dbo.Users AS u INNER JOIN dbo.Orders AS [o] ON u.Id = o.UserId",
+      "update-data needs-action dbo.Orders",
+    ],
+    ["DELETE FROM o FROM dbo.Orders o", "delete-data needs-action dbo.Orders"],
+    ["DELETE o FROM dbo.Users u, dbo.Orders o", "delete-data needs-action dbo.Orders"],
+    ["UPDATE Orders SET a = 1 FROM Orders INNER JOIN Users ON 1 = 1", "update-data needs-action Orders"],
+    ["ALTER TABLE Emp ADD Name AS First + N' ' + Last PERSISTED NOT NULL", "add-column safe Emp.Name"],
+    ["ALTER TABLE Emp ADD AsOf date NOT NULL", "add-required-column breaking Emp.AsOf"],
+  ])("reads %s", (sql, expected) => {
+    expect(match(sql, "sqlserver")).toEqual([expected]);
+  });
+});
+
 describe("matchStatement rules", () => {
   const cases: [SqlDialect, string, string[]][] = [
     ["postgres", "CREATE SCHEMA IF NOT EXISTS system", ["create-schema safe system"]],

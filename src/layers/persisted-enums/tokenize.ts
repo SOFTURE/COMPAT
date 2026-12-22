@@ -101,14 +101,16 @@ export function tokenize(
     const startLine = line;
     advance(1);
     let content = "";
-    while (index < text.length && text[index] !== quote) {
-      if (allowEscapes && text[index] === "\\" && index + 1 < text.length) {
-        content += text[index + 1];
+    while (index < text.length) {
+      if (text[index] === quote) {
+        // A verbatim string writes its quote twice.
+        if (allowEscapes || text[index + 1] !== quote) break;
+        content += quote;
         advance(2);
         continue;
       }
-      if (!allowEscapes && text[index] === quote && text[index + 1] === quote) {
-        content += quote;
+      if (allowEscapes && text[index] === "\\" && index + 1 < text.length) {
+        content += text[index + 1];
         advance(2);
         continue;
       }
@@ -287,7 +289,8 @@ export function tokenize(
     }
     let quotes = 0;
     while (text[index + quotes] === '"') quotes++;
-    if (quotes >= 3) {
+    // `@"""Id"" = 1"` is a verbatim string that starts with a quote.
+    if (quotes >= 3 && !isVerbatim) {
       // Raw string literal: as many quotes close it as opened it.
       const delimiter = '"'.repeat(quotes);
       const end = text.indexOf(delimiter, index + quotes);

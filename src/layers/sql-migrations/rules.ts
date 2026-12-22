@@ -316,7 +316,8 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
     // SQL Server fills these itself.
     (dialect === "sqlserver" && /^(?:rowversion|timestamp)\b/i.test(definition)) ||
     /^(?:small|big)?serial\d?\b/i.test(definition) ||
-    /^AS\s*\(/i.test(definition);
+    // A computed column; its expression needs no parentheses.
+    (dialect === "sqlserver" && /^AS\b/i.test(definition));
   if (isRequired && !hasValue) {
     return [
       {
@@ -926,6 +927,22 @@ function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; o
   return wrapper ? { sql: sql.slice(wrapper[0].length), offset: wrapper[0].length } : null;
 }
 
+/** A table of a T-SQL `FROM` clause (group 1) with its alias (group 2). */
+const ALIASED_TABLE = new RegExp(
+  `(?:\\b(?:FROM|JOIN)\\s+|,\\s*)(${NAME})(?=\\s+(?:AS\\s+)?(${IDENT}))`,
+  "gi",
+);
+
+/** The table behind the target of a T-SQL `UPDATE o ... FROM dbo.Orders o` or `DELETE o FROM dbo.Orders o`. */
+function resolveAlias(target: SqlName, sql: string, dialect: SqlDialect): SqlName {
+  if (dialect !== "sqlserver" || target.parts.length !== 1) return target;
+  const alias = target.display.toLowerCase();
+  const source = [...sql.matchAll(ALIASED_TABLE)].find(
+    (match) => unquoteIdentifier(match[2] as string).toLowerCase() === alias,
+  );
+  return source ? parseName(source[1] as string, dialect) : target;
+}
+
 /** The table that `SELECT ... INTO <table>` creates (group 1); in PL/pgSQL `INTO` fills a variable instead. */
 function matchSelectInto(sql: string, dialect: SqlDialect, context: MatchContext): RegExpExecArray | null {
   if (!/^SELECT\b/i.test(sql) || (dialect === "postgres" && context.isNested)) return null;
@@ -1097,7 +1114,7 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   if (dialect === "sqlserver" && TSQL_UPDATE_STATISTICS.test(sql)) return [];
   const update = UPDATE.exec(sql);
   if (update) {
-    const name = parseName(update[1] as string, dialect);
+    const name = resolveAlias(parseName(update[1] as string, dialect), sql, dialect);
     return [
       rule(
         "update-data",
@@ -1109,7 +1126,7 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   }
   const remove = DELETE.exec(sql);
   if (remove) {
-    const name = parseName(remove[1] as string, dialect);
+    const name = resolveAlias(parseName(remove[1] as string, dialect), sql, dialect);
     return [
       rule(
         "delete-data",
