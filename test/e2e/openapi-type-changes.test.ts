@@ -451,6 +451,38 @@ components:
       expect(await getBreaks(base, yaml("string", nullable))).toEqual(["response-property-became-nullable"]);
     });
 
+    describe("of version 3.0 against one of version 3.1", () => {
+      const use = ref("Address");
+      const nullable = toYaml(toSpec("request", { nullable: true, allOf: [use] }));
+      const newer = (side: Side, value: Schema) => toYaml(toSpec(side, value, { version: "3.1.0" }));
+
+      it.each([
+        ["an allOf", { nullable: true, allOf: [use] }],
+        ["a oneOf", { nullable: true, oneOf: [use] }],
+      ])("is equal when both allow null: %s", async (_, value) => {
+        for (const side of ["request", "response"] as const) {
+          const spec = newer(side, { oneOf: [use, { type: "null" }] });
+          expect((await compare(toYaml(toSpec(side, value)), spec)).findings).toEqual([]);
+        }
+      });
+
+      it("has a break when null is no longer allowed", async () => {
+        expect(await getBreaks(nullable, newer("request", use))).toEqual([
+          "request-property-became-not-nullable",
+        ]);
+      });
+    });
+
+    it("may use the word nullable for anything", async () => {
+      const spec = (type: string, version?: string) => {
+        const value = object({ nullable: { type, description: 'a "nullable": word' } }, ["nullable"]);
+        return toYaml(toSpec("response", value, version === undefined ? {} : { version }));
+      };
+      expect((await compare(spec("string"), spec("string", "3.1.0"))).findings).toEqual([]);
+      const { findings } = await compare(spec("string"), spec("integer"));
+      expect(findings.map(({ message }) => message)).toEqual([expect.stringContaining("`value/nullable`")]);
+    });
+
     it("shows the lines of a change inside a wrapped reference", async () => {
       const revision = base.replace("street: { type: string }", "street: { type: integer }");
       const { findings } = await compare(base, revision);
