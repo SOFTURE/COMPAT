@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "../../result.js";
-import { getTemplateParts } from "../text.js";
+import { fillTemplate, getTemplateParts } from "../text.js";
 import type { Site } from "./compare-contracts.js";
 import { type ComposedQueueSource, getPartSource } from "./config.js";
 
@@ -71,10 +71,7 @@ function* combine(
   const pick = new Map<string, PartValue>();
   function* walk(depth: number): Generator<Composed> {
     if (depth === order.length) {
-      const name = template.replace(
-        /\{([A-Za-z0-9_-]+)\}/g,
-        (_, part: string) => pick.get(part)?.value ?? "",
-      );
+      const name = fillTemplate(template, (part) => pick.get(part)?.value ?? "");
       // The last part in template order that came from a source is the most specific one, usually the group.
       const site = [...placeholders].reverse().find((part) => pick.get(part)?.site !== undefined);
       yield {

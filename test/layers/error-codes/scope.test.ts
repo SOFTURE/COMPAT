@@ -256,6 +256,34 @@ describe("scopeErrorCodes operation paths", () => {
     expect(scope("POST /api/carts/{cartId}", "/api/carts/{}{}")?.class).toBe("needs-action");
   });
 
+  it("does not take a call for one of an added operation the entry does not name", () => {
+    const run = (operations: string) =>
+      scopeErrorCodes(cart === undefined ? [] : [cart], {
+        returnedBy: [{ codes: ["Shop.*"], api: "b2c", operations: [operations] }],
+        clients,
+        calls: [
+          { client: "mobile", api: "b2c", ref: "2.0.1", operations: [{ method: "post", path: "/carts" }] },
+        ],
+        results: [
+          {
+            layer: "openapi",
+            status: "ran",
+            notes: [],
+            findings: [
+              createFinding("safe", {
+                layer: "openapi",
+                scope: "b2c",
+                id: "endpoint-added",
+                subject: "POST /api/v2/carts",
+              }),
+            ],
+          },
+        ],
+      }).findings[0]?.class;
+    expect(run("POST /api/v1/carts")).toBe("needs-action");
+    expect(run("POST /api/v2/carts")).toBe("safe");
+  });
+
   it("does not drop a path parameter of the glob to match another resource", () => {
     expect(scope("POST /api/carts/{cartId}/items", "/wishlist/items")?.class).toBe("safe");
     expect(scope("POST /api/carts/{cartId}/items", "/carts/{}/items")?.class).toBe("needs-action");

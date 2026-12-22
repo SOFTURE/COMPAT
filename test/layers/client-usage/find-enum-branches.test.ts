@@ -217,6 +217,19 @@ describe("findEnumBranches", () => {
       expect(lines("if (event.type === 'set') {}")).toEqual([1]);
     });
 
+    it("counts a comparison with a member as a naming policy writes it on the wire", () => {
+      const withValues = { ...target, values: ["TermsChange", "OrderShipped"] };
+      for (const text of [
+        'n.type === "terms_change"',
+        'n.type === "terms-change"',
+        'n.type === "TERMS_CHANGE"',
+        'switch (n.type) { case "terms_change": return 1; case "order_shipped": return 2; }',
+      ]) {
+        expect([text, findEnumBranches(text, withValues)]).toEqual([text, [1]]);
+      }
+      expect(findEnumBranches('n.type === "terms"', withValues)).toEqual([]);
+    });
+
     it("ignores a switch whose case labels are all strings that are not members", () => {
       expect(
         scan("switch (event.type) {", "  case 'set': break;", "  case 'dismissed': break;", "}"),

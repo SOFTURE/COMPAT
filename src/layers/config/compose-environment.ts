@@ -22,9 +22,10 @@ type Context = {
   emit: (entry: EnvironmentEntry) => void;
 };
 
-// A key and a value each end at their last character that is no blank, so a long run of blanks is read once.
+// A key and a value each end at their last character that is no blank, so a long run of blanks is read once. A `:`
+// with no blank after it is a part of the key (`Stripe:SecretKey: x`).
 const KEY_LINE =
-  /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"](?:[^:#]*[^ \t:#])?))[ \t]*:(?:[ \t]+((?:[^\n]*[^ \t\r])?))?[ \t\r]*$/;
+  /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"](?:(?:[^:#]|:(?=[^\s]))*[^ \t:#])?))[ \t]*:(?:[ \t]+((?:[^\n]*[^ \t\r])?))?[ \t\r]*$/;
 const NULL_VALUE = /^(?:~|null|Null|NULL)?$/;
 const MAX_ALIAS_DEPTH = 8;
 
@@ -194,7 +195,7 @@ function readFlowEntries(context: Context, { line, rest }: NodeStart, depth: num
 
 /** `KEY: value`, `KEY:` or `KEY` in a flow mapping. */
 function emitFlowMember(context: Context, { text, line, depth }: EntryText): void {
-  const match = /^\s*("[^"]*"|'[^']*'|[^:]+?)\s*(?::(?:\s+(.*?))?)?\s*$/.exec(text);
+  const match = /^\s*("[^"]*"|'[^']*'|(?:[^:]|:(?=\S))+?)\s*(?::(?:\s+(.*?))?)?\s*$/.exec(text);
   if (match === null) return;
   const value = match[2] ?? "";
   context.emit({

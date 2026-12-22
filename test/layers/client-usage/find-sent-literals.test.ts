@@ -990,6 +990,35 @@ export const submit = async (form: Form) => {
     });
   });
 
+  it.each([
+    ["imported under another name", 'import { useCreate as useSave } from "./hook";', false],
+    ["given another name", 'import { useCreate } from "./hook";\nconst useSave = useCreate;', false],
+    ["passed on under another name", 'export { useCreate as useSave } from "./hook";', false],
+    ["imported under its name", 'import { useCreate } from "./hook";', true],
+    ["passed on under its name", 'export { useCreate } from "./hook";', true],
+    ["named in a type", "type Create = ReturnType<typeof useCreate>;", true],
+  ])("follows a hook only while it keeps its name: %s", (_, text, isProven) => {
+    const hook = source(
+      "export const useCreate = () => useMutation({ mutationFn: (body: AddMedication) => client.postMedication(body) });",
+      "app/hook.ts",
+    );
+    const proven = source("const create = useCreate();\ncreate.mutate({ daysOfWeek: [] });", "app/a.ts");
+    const other = source(`${text}\nconst save = useSave();\nsave.mutate({});`, "app/b.ts");
+    expect(find(hook, proven, other).ok).toBe(isProven);
+  });
+
+  it.each([
+    ['import useSave from "./hook";', false],
+    ['import useCreate from "./hook";', true],
+  ])("follows a hook exported as the default by its name past %s", (text, isProven) => {
+    const hook = source(
+      "const useCreate = () => useMutation({ mutationFn: (body: AddMedication) => client.postMedication(body) });\nexport default useCreate;",
+      "app/hook.ts",
+    );
+    const proven = source("const create = useCreate();\ncreate.mutate({ daysOfWeek: [] });", "app/a.ts");
+    expect(find(hook, proven, source(text, "app/b.ts")).ok).toBe(isProven);
+  });
+
   it("stops when the client function is also called by its name as a string", () => {
     const proven = source("client.postMedication({ daysOfWeek: [] });");
     const named = source('client["postMedication"]({});', "app/named.ts");

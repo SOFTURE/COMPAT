@@ -108,8 +108,12 @@ export function scopeErrorCodes(
       for (const ref of refs.filter(({ api }) => api === entry.api)) {
         for (const call of ref.operations) {
           if (!entry.operations.some((glob) => matchesOperation(call, glob))) continue;
+          // An added operation the entry does not name says nothing about the ones that return the code.
           const isNew = (added.get(entry.api) ?? []).some(
-            (operation) => operation.method === call.method && isSamePath(call.path, operation.path),
+            (operation) =>
+              operation.method === call.method &&
+              isSamePath(call.path, operation.path) &&
+              entry.operations.some((glob) => matchesOperation(operation, glob)),
           );
           if (isNew) {
             callsNew = true;

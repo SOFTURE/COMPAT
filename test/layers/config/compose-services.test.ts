@@ -56,6 +56,20 @@ describe("readServiceEnvironment", () => {
     ]);
   });
 
+  it("reads a key with a colon in it", () => {
+    const block =
+      "services:\n  api:\n    environment:\n      Stripe:SecretKey: ${KEY}\n      Shop:Url: http://shop:80/a\n";
+    expect(readServiceEnvironment(block, "api")).toEqual([
+      { key: "Stripe:SecretKey", line: 4, value: "${KEY}" },
+      { key: "Shop:Url", line: 5, value: "http://shop:80/a" },
+    ]);
+    const flow = "services:\n  api:\n    environment: { Stripe:SecretKey: x, B: http://b:80 }\n";
+    expect(readServiceEnvironment(flow, "api")).toEqual([
+      { key: "Stripe:SecretKey", line: 3, value: "x" },
+      { key: "B", line: 3, value: "http://b:80" },
+    ]);
+  });
+
   it("reads an environment with an anchor, an alias and merge keys, its own entries first", () => {
     const text = [
       "x-shared: &shared",

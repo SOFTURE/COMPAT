@@ -32,3 +32,11 @@ export function normalizeKey(key: string): string {
 export function getKeyIdentity(matching: KeyMatching): KeyIdentity {
   return matching === "normalized" ? normalizeKey : (key) => key;
 }
+
+/**
+ * The identity .NET configuration gives a key: case-insensitive, with `__` read as `:`, so the compose
+ * entry `Shop__BaseUrl` overrides the appsettings path `Shop:BaseUrl`.
+ */
+export function getDeployKeyId(key: string): string {
+  return key.replaceAll("__", ":").toLowerCase();
+}

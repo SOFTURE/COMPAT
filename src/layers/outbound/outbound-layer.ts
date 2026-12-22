@@ -2,11 +2,12 @@ import type { RefTree } from "../../git/ref-tree.js";
 import type { LayerResult } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { DEFAULT_COMPOSE_FILES } from "../config/config.js";
+import { getDeployKeyId } from "../config/keys.js";
 import { readSettingLeaves, type SettingLeaf } from "../config/scan-appsettings.js";
 import { defineLayer } from "../layer.js";
 import { applyOutboundAccept, classifyOutbound, type TargetDeclaration } from "./classify.js";
 import { compileTargetPattern, OUTBOUND_LAYER, outboundConfigSchema, type TargetSource } from "./config.js";
-import { type DeployOverride, findLeafKey, getDeployKeyId, readDeployOverrides } from "./deploy-overrides.js";
+import { type DeployOverride, findLeafKey, readDeployOverrides } from "./deploy-overrides.js";
 import { readTargets, type TargetOccurrence } from "./read-targets.js";
 
 type TargetSides = { base: Map<string, TargetDeclaration>; revision: Map<string, TargetDeclaration> };

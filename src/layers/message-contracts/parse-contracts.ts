@@ -731,7 +731,8 @@ function formatType(tokens: Token[]): string {
       const last = segments.at(-1) as string;
       const isSystem = segments[0] === "System" && segments.length > 1;
       const name = isSystem || segments.length === 1 ? (SYSTEM_ALIASES[last] ?? last) : segments.join(".");
-      if (parts.length > 0 && /[\w]$/.test(parts.at(-1) as string)) parts.push(" ");
+      // `string? A` and `List<int> A` of a tuple.
+      if (parts.length > 0 && /[\w?>\]]$/.test(parts.at(-1) as string)) parts.push(" ");
       parts.push(name);
       index++;
       continue;

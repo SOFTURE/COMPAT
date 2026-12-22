@@ -730,15 +730,28 @@ function getModuleName(path: string): string {
   return (segments.at(-1) === "index" ? segments.at(-2) : segments.at(-1)) ?? "";
 }
 
+/** Whether the file exports the function whose name is at `nameIndex` as its default, in place or by its name. */
+function isDefaultExport({ s: { tokens } }: File, nameIndex: number): boolean {
+  if (isIdentifier(tokens[nameIndex - 1], "function")) {
+    const isAsync = isIdentifier(tokens[nameIndex - 2], "async");
+    if (isIdentifier(tokens[nameIndex - (isAsync ? 3 : 2)], "default")) return true;
+  }
+  const name = tokens[nameIndex]?.text;
+  return tokens.some(
+    (token, index) =>
+      isIdentifier(token, name) &&
+      isIdentifier(tokens[index - 1], "default") &&
+      isIdentifier(tokens[index - 2], "export"),
+  );
+}
+
 /**
- * Whether a function is `export default function name(...)` and another file may import it under a name of its own
+ * Whether a function is the default export of its file (`export default function name(...)`) and another file may import it under a name of its own
  * (`import submit from "./save"`), whose calls are never looked for.
  */
 function isImportedOtherwise(context: Context, file: File, node: FunctionNode): boolean {
   const nameIndex = findNameIndex(file, node.open);
-  if (nameIndex === undefined || !isIdentifier(file.s.tokens[nameIndex - 1], "function")) return false;
-  const isAsync = isIdentifier(file.s.tokens[nameIndex - 2], "async");
-  if (!isIdentifier(file.s.tokens[nameIndex - (isAsync ? 3 : 2)], "default")) return false;
+  if (nameIndex === undefined || !isDefaultExport(file, nameIndex)) return false;
   const moduleName = getModuleName(file.path);
   return context.files.some(({ s: { tokens } }) =>
     tokens.some((token, index) => {
@@ -767,6 +780,21 @@ function findNameIndex(file: File, open: number): number | undefined {
 }
 
 /**
+ * Whether the identifier at `index`, which is no call, only declares the function or passes it on under its own name:
+ * `const useSave = ...`, an item of an `import` or `export` list, `export default useSave`, `typeof useSave`. Under
+ * another name (`useSave as useStore`, `const run = useSave`) its calls are never looked for.
+ */
+function isNameOnly(file: File, index: number): boolean {
+  const { tokens, block } = file.s;
+  const before = tokens[index - 1];
+  if (isIdentifier(tokens[index + 1], "as")) return false;
+  const isDeclared = before?.kind === "identifier" && [...DECLARE, "typeof", "default"].includes(before.text);
+  if (isDeclared || isImported(file, index)) return true;
+  const list = tokens[(block[index] ?? -1) - 1];
+  return isIdentifier(list, "export") && ["{", ","].includes(before?.text ?? "");
+}
+
+/**
  * The `(` of every `v.mutate(...)` / `v.mutateAsync(...)` where `const v = hook(...)`, and of every
  * `mutate(...)` destructured as `const { mutate } = hook(...)`. `undefined` when a mutate function is
  * used other than called, or the hook's result is used in a way the resolver does not read.
@@ -775,9 +803,13 @@ function findMutateCalls(context: Context, hook: string): Range[] | undefined {
   const calls: Range[] = [];
   for (const file of context.files) {
     const { tokens, match } = file.s;
-    if (file.hidden.has(hook)) return undefined;
+    if (file.hidden.has(hook) || file.named.has(hook)) return undefined;
     for (let index = 0; index < tokens.length; index++) {
-      if (!isIdentifier(tokens[index], hook) || !isPunctuation(tokens[index + 1], "(")) continue;
+      if (!isIdentifier(tokens[index], hook)) continue;
+      if (!isPunctuation(tokens[index + 1], "(")) {
+        if (isNameOnly(file, index)) continue;
+        return undefined;
+      }
       if (!isPunctuation(tokens[index - 1], "=")) {
         if (isImported(file, index) || readFunctionName(file, index + 1) === hook) continue;
         return undefined;

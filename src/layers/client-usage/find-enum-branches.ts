@@ -26,6 +26,9 @@ const BEFORE_ARRAY = new Set([
   ..."return typeof case do else in of new delete void throw yield await const let var default".split(" "),
 ]);
 
+/** A member as a naming policy may write it on the wire: `TermsChange`, `terms_change` and `TERMS-CHANGE` are one. */
+const toComparable = (value: string) => value.replace(/[_-]/g, "").toLowerCase();
+
 /** Matches any of the words as a whole identifier, `$` included. */
 function createWordPattern(words: string[], flags: string): RegExp {
   const alternatives = words.map(escapeRegExp).join("|");
@@ -131,7 +134,7 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
     token?.kind === "identifier" && properties.has(token.text.toLowerCase());
   const isEnum = (token: Token | undefined) => token?.kind === "identifier" && token.text === target.enumName;
   const isWatched = (token: Token | undefined) => isProperty(token) || isEnum(token);
-  const values = target.values && new Set(target.values.map((value) => value.toLowerCase()));
+  const values = target.values && new Set(target.values.map(toComparable));
   const binds = (token: Token | undefined, binding: Set<string>) =>
     token !== undefined && token.kind !== "string" && binding.has(token.text);
   /** A string literal, holes excluded, or a number that names no member of the enum. */
@@ -139,7 +142,7 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
     values !== undefined &&
     (token?.kind === "string" || token?.kind === "number") &&
     token.isInterpolated !== true &&
-    !values.has(token.text.toLowerCase());
+    !values.has(toComparable(token.text));
   /** The right operand of an equality starting at `start` is a foreign string literal and nothing more. */
   const isForeignAfter = (start: number) =>
     isForeign(tokens[start]) && !binds(tokens[start + 1], BINDS_AFTER);

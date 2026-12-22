@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "../../result.js";
-import { getTemplateParts } from "../text.js";
+import { fillTemplate, getTemplateParts } from "../text.js";
 import type { CodeDeclaration, CodeSet } from "./classify.js";
 import type { ComposedCodeSource } from "./config.js";
 
@@ -25,10 +25,7 @@ export function composeCodes(
   const last = order.indexOf(placeholders[placeholders.length - 1] as string);
   const walk = (depth: number, picked: [string, CodeDeclaration][]): void => {
     if (depth === order.length) {
-      const code = source.template.replace(
-        /\{([A-Za-z0-9_-]+)\}/g,
-        (_, part: string) => picked[order.indexOf(part)]?.[0] ?? "",
-      );
+      const code = fillTemplate(source.template, (part) => picked[order.indexOf(part)]?.[0] ?? "");
       const evidence = (picked[last] as [string, CodeDeclaration])[1].evidence;
       if (!codes.has(code)) codes.set(code, { source: source.name, evidence });
       return;

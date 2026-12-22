@@ -154,6 +154,13 @@ describe("parseContracts", () => {
     ]);
   });
 
+  it("separates the types and names of a tuple", () => {
+    const text = "namespace N; public record C((string? Left, List<int> Right, int[] Rest) D);";
+    expect(byName(parseClean(text), "N.C")?.properties[0]?.type).toBe(
+      "(string? Left, List<int> Right, int[] Rest)",
+    );
+  });
+
   it("does not count compiler-silencing initializers as defaults and reads [JsonRequired]", () => {
     const text = [
       "namespace N;",

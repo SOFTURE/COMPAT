@@ -56,6 +56,25 @@ describe("compareContracts", () => {
     ]);
   });
 
+  it("ignores the namespace written in front of a type the sources declare once", () => {
+    const address = "public record Address(string Street); public interface IEvent { }";
+    const message = (type: string, base = "IEvent") =>
+      `namespace N.Messages; public record Placed(${type} Home, List<${type}> Others) : ${base}; ${address}`;
+    const plain = { "a.cs": message("Address") };
+    expect(compare(plain, { "a.cs": message("N.Messages.Address", "Messages.IEvent") })).toEqual([]);
+    expect(compare({ "a.cs": message("Messages.Address") }, plain)).toEqual([]);
+    expect(compare(plain, { "a.cs": message("Messages.Address?") })[0]).toEqual([
+      "message-property-nullability-changed",
+      "rollback-risk",
+      "N.Messages.Placed.Home",
+    ]);
+    // Another namespace, or a second type of the name, may be another type.
+    expect(compare(plain, { "a.cs": message("Other.Address") })[0]?.[1]).toBe("breaking");
+    const second = { "b.cs": "namespace N.Old; public record Address(string City);" };
+    const both = compare({ ...plain, ...second }, { "a.cs": message("N.Old.Address"), ...second });
+    expect(both.map(([, findingClass]) => findingClass)).toEqual(["breaking", "breaking"]);
+  });
+
   it("pairs a renamed type by its unique wire shape, never by an empty or shared one", () => {
     expect(
       compare(
