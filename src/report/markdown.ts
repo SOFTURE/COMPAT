@@ -193,6 +193,12 @@ function formatInactiveStatus(layer: InactiveLayer): string {
   return layer.status === "disabled" ? "disabled" : "not configured";
 }
 
+/** Said under the header and on stderr when both refs are one commit: every layer then sees no change. */
+export function describeSameCommit(report: Pick<Report, "base" | "revision">): string | undefined {
+  if (report.base.commit !== report.revision.commit) return undefined;
+  return `base and revision are the same commit (${shortCommit(report.base.commit)}), so nothing was compared; check that the base is what production runs`;
+}
+
 export function renderMarkdown(report: Report): string {
   const lines: string[] = [];
   lines.push(
@@ -201,6 +207,8 @@ export function renderMarkdown(report: Report): string {
     `Base ${formatRefInfo(report.base, "base")}, revision ${formatRefInfo(report.revision, "revision")}, fail on \`${report.failOn}\`${formatRequired(report.required)}${report.allowIncomplete ? ", incomplete layers allowed" : ""}.`,
     "",
   );
+  const sameCommit = describeSameCommit(report);
+  if (sameCommit !== undefined) lines.push(`**Warning:** ${sameCommit}.`, "");
   lines.push(report.gate.passed ? "**Gate: PASS**" : "**Gate: FAIL**");
   for (const reason of report.gate.reasons) lines.push(`- ${escapeMarkdown(reason)}`);
   if (report.inactive.length > 0) {

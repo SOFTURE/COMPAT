@@ -133,6 +133,11 @@ must be in the clone, so fetch the full history. The report header names both an
 carries `"source": "config"` or `"flag"`. A branch literally named `latest-tag` has to be passed as
 `refs/heads/latest-tag`.
 
+When base and revision resolve to the same commit there is nothing to compare, for example `latest-tag` against
+`HEAD` on a commit that was just tagged. The check runs and its exit code does not change, but the Markdown report
+says so under its header ("**Warning:** base and revision are the same commit ...") and `stderr` carries the same
+warning; in the JSON report both `commit` values are equal.
+
 ### Classes and the gate
 
 Every finding has one class, from least to most severe:

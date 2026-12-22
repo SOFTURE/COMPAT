@@ -185,6 +185,18 @@ describe("renderMarkdown", () => {
     );
   });
 
+  it("warns under the header when base and revision are the same commit", () => {
+    const report = buildReport([{ layer: "openapi", status: "ran", findings: [], notes: [] }]);
+    report.revision = { ref: "HEAD", commit: "a".repeat(40), source: "config" };
+    expect(renderMarkdown(report).split("\n").slice(2, 7)).toEqual([
+      "Base `aaaaaaaaaaaa` (--base), revision `aaaaaaaaaaaa` (config), fail on `breaking`.",
+      "",
+      "**Warning:** base and revision are the same commit (aaaaaaaaaaaa), so nothing was compared; check that the base is what production runs.",
+      "",
+      "**Gate: PASS**",
+    ]);
+  });
+
   it("names the resolver, what it resolved to and where each ref was set in the header", () => {
     const report = buildReport([]);
     report.base = {

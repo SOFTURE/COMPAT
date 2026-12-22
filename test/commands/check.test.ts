@@ -208,6 +208,21 @@ describe("runCheck with ref resolvers", () => {
     expect(run.stdout()).toMatch(/revision latest-tag:v\* → v2 `[0-9a-f]{12}`/);
   });
 
+  it("warns in the report and on stderr, with the same exit code, when both refs are one commit", async () => {
+    const run = createIo(repo.dir, [createStubLayer()]);
+    const sameCommit = options({ base: "latest-tag:v*", revision: "v2", configPath: "safe.json" });
+    expect(await runCheck(sameCommit, run.io)).toBe(0);
+    const short = repo.git("rev-parse", "v2").trim().slice(0, 12);
+    const warning = `base and revision are the same commit (${short}), so nothing was compared; check that the base is what production runs`;
+    expect(run.stdout()).toContain(`**Warning:** ${warning}.\n\n**Gate: PASS**`);
+    expect(run.stderr()).toContain(`softure-compat: warning: ${warning}\n`);
+
+    const different = createIo(repo.dir, [createStubLayer()]);
+    expect(await runCheck(options({ configPath: "safe.json" }), different.io)).toBe(0);
+    expect(different.stdout()).not.toContain("Warning");
+    expect(different.stderr()).not.toContain("warning");
+  });
+
   it("compares the commit of the latest successful deployment", async () => {
     const v1 = repo.git("rev-parse", "v1").trim();
     const github = createFakeGitHub({
