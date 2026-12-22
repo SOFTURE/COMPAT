@@ -15,20 +15,21 @@ export async function listGoneFiles({ base, revision }: Trees): Promise<Result<s
   return ok(atBase.value.filter((path) => !kept.has(path)));
 }
 
+/** How many parts two paths share from their end: 2 for `src/Old/Orders/Paid.cs` and `src/New/Orders/Paid.cs`. */
+export function countSharedEnd(path: string, other: string): number {
+  const others = other.split("/").reverse();
+  const parts = path.split("/").reverse();
+  const end = parts.findIndex((part, index) => part !== others[index]);
+  return end === -1 ? parts.length : end;
+}
+
 /**
  * The base file that the revision moved to `path`: one of the same name that the revision no longer has. Of several,
  * the one whose folders match best; `null` when none or no single one does.
  */
 function findMovedFile(path: string, gone: readonly string[]): string | null {
-  const parts = path.split("/").reverse();
   const candidates = gone
-    .map((candidate) => {
-      const end = candidate
-        .split("/")
-        .reverse()
-        .findIndex((part, index) => part !== parts[index]);
-      return { candidate, score: end === -1 ? parts.length : end };
-    })
+    .map((candidate) => ({ candidate, score: countSharedEnd(path, candidate) }))
     .filter(({ score }) => score > 0)
     .sort((a, b) => b.score - a.score);
   const [best, second] = candidates;

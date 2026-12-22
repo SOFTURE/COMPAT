@@ -49,7 +49,7 @@ export type ContractIndex = {
 };
 
 /** `Acme.Orders:Outer+Placed` for `Acme.Orders.Outer+Placed`, as MassTransit writes the URN of a type. */
-const getDefaultIdentity = ({ namespace, fullName }: ContractType) =>
+export const getDefaultIdentity = ({ namespace, fullName }: ContractType) =>
   namespace === "" ? fullName : `${namespace}:${fullName.slice(namespace.length + 1)}`;
 
 /** The exchange RabbitMQ gets for a type without `[EntityName]`; `null` for a generic type, whose arguments it holds. */

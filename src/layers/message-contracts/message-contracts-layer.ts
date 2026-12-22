@@ -6,13 +6,7 @@ import { defineLayer } from "../layer.js";
 import { describeUnmatchedBase } from "../moved-files.js";
 import { createLineLocator } from "../text.js";
 import { findBrokerUsage, type MessageUsage } from "./broker-usage.js";
-import {
-  buildContractIndex,
-  type ContractIndex,
-  type LocatedEnum,
-  type LocatedType,
-  type Site,
-} from "./build-contract-index.js";
+import { buildContractIndex, type ContractIndex, type Site } from "./build-contract-index.js";
 import { type ContractChange, compareContracts } from "./compare-contracts.js";
 import { type ComposedQueueNames, composeQueueParts, type QueueNames } from "./compose-queues.js";
 import {
@@ -26,19 +20,12 @@ import {
   type RegexQueueSource,
 } from "./config.js";
 import { compareConsumers } from "./consumers.js";
-import { findMovedContracts } from "./moved-contracts.js";
-import { parseContracts } from "./parse-contracts.js";
-import { createProjectFinder } from "./projects.js";
-import type { Using } from "./resolve-types.js";
+import { findMovedContracts, type ScannedSource } from "./moved-contracts.js";
+import { readFiles, type SourceScan, scanSource } from "./scan-contracts.js";
 
 const MESSAGE_CONTRACTS_LAYER = "message-contracts";
 
-const READ_CONCURRENCY = 16;
-
 type Sides = Record<Side, RefTree>;
-
-/** What one source holds at one ref. */
-type SourceScan = { files: string[]; types: LocatedType[]; enums: LocatedEnum[]; failures: string[] };
 
 /** Queue names of one queue source at one ref, each with the first place it appears when there is one. */
 type QueueScan = { files: string[]; queues: Map<string, Site | undefined> };
@@ -55,30 +42,33 @@ export const messageContractsLayer = defineLayer({
     const changes: ContractChange[] = [];
 
     const scans: Record<Side, SourceScan[]> = { base: [], revision: [] };
-    const moved = await findMovedContracts(context.config.sources, sides);
-    if (!moved.ok) errors.push(`moved files: ${moved.error}`);
+    const scanned: ScannedSource[] = [];
     for (const source of context.config.sources) {
+      const scan = await scanSourceAtBothRefs(source, sides);
+      if (scan.ok) scanned.push({ source, base: scan.value[0], revision: scan.value[1] });
+      else errors.push(`source "${source.name}": ${scan.error}`);
+    }
+    const moved = await findMovedContracts(scanned, sides);
+    if (!moved.ok) errors.push(`moved files: ${moved.error}`);
+    for (const { source, base, revision } of scanned) {
       const movedFrom = moved.ok ? moved.value.get(source.name) : undefined;
       notes.push(...(movedFrom?.notes ?? []));
-      const scanned = await scanSourceAtBothRefs(source, sides, movedFrom?.paths ?? []);
-      if (!scanned.ok) {
-        errors.push(`source "${source.name}": ${scanned.error}`);
-        continue;
-      }
-      const [atBase, atRevision] = scanned.value;
-      errors.push(...checkSourceCoverage(source, atBase, atRevision));
+      const atBase = movedFrom?.scan ?? base;
+      errors.push(...checkSourceCoverage(source, atBase, revision));
       for (const [side, scan] of [
         ["base", atBase],
-        ["revision", atRevision],
+        ["revision", revision],
       ] as const) {
         scans[side].push(scan);
         errors.push(
-          ...scan.failures.map((failure) => `source "${source.name}" at ${sides[side].ref}: ${failure}`),
+          ...scan.failures.map(
+            ({ path, error }) => `source "${source.name}" at ${sides[side].ref}: ${path}: ${error}`,
+          ),
         );
       }
       notes.push(
         `source "${source.name}": ${atBase.types.length} type(s) and ${atBase.enums.length} enum(s) in ${atBase.files.length} file(s) at the base, ` +
-          `${atRevision.types.length} type(s) and ${atRevision.enums.length} enum(s) in ${atRevision.files.length} file(s) in the revision`,
+          `${revision.types.length} type(s) and ${revision.enums.length} enum(s) in ${revision.files.length} file(s) in the revision`,
       );
     }
     const indexes = {
@@ -97,7 +87,7 @@ export const messageContractsLayer = defineLayer({
     }
     // A type the parser could not read at one ref must not read as added or removed.
     const unreadable = new Set(
-      [...scans.base, ...scans.revision].flatMap((scan) => scan.failures.map(getFailureName)),
+      [...scans.base, ...scans.revision].flatMap((scan) => scan.failures.map(({ name }) => name)),
     );
     const compared = compareContracts(
       withoutNames(indexes.base, unreadable),
@@ -210,11 +200,6 @@ function getSharedMessageNames(base: ContractIndex, revision: ContractIndex): Se
   return new Set([...names(base)].filter((name) => atRevision.has(name)));
 }
 
-/** Failures are prefixed with the path and carry the quoted name the parser gave them. */
-function getFailureName(failure: string): string {
-  return /"([^"]+)"/.exec(failure)?.[1] ?? failure;
-}
-
 function withoutNames(index: ContractIndex, names: Set<string>): ContractIndex {
   if (names.size === 0) return index;
   const isUnreadable = (fullName: string) => {
@@ -228,89 +213,14 @@ function withoutNames(index: ContractIndex, names: Set<string>): ContractIndex {
   };
 }
 
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  limit: number,
-  map: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await map(items[index] as T);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
-
-/** Lists and reads the files matched by `globs`; `null` content (absent) is skipped. */
-async function readFiles(tree: RefTree, globs: string | string[]): Promise<Result<[string, string][]>> {
-  const listed = await tree.listFiles(globs);
-  if (!listed.ok) return err(`cannot list files at ${tree.ref}: ${listed.error}`);
-  return readPaths(tree, listed.value);
-}
-
-async function readPaths(tree: RefTree, paths: string[]): Promise<Result<[string, string][]>> {
-  const contents = await mapWithConcurrency(paths, READ_CONCURRENCY, (path) => tree.readFile(path));
-  const files: [string, string][] = [];
-  for (const [position, path] of paths.entries()) {
-    const content = contents[position] as Result<string | null>;
-    if (!content.ok) return err(content.error);
-    if (content.value !== null) files.push([path, content.value]);
-  }
-  return ok(files);
-}
-
-/** `paths` replace the globs of the source when it has any: the files that the revision moved into them. */
-async function scanSource(
-  source: ContractSource,
-  tree: RefTree,
-  paths: string[] = [],
-): Promise<Result<SourceScan>> {
-  const files = await (paths.length > 0 ? readPaths(tree, paths) : readFiles(tree, source.files));
-  if (!files.ok) return files;
-  const scan: SourceScan = { files: [], types: [], enums: [], failures: [] };
-  const globalUsings: { path: string; usings: Using[] }[] = [];
-  for (const [path, text] of files.value) {
-    if (!path.toLowerCase().endsWith(".cs")) continue;
-    scan.files.push(path);
-    const parsed = parseContracts(text);
-    if (parsed.globalUsings.length > 0) globalUsings.push({ path, usings: parsed.globalUsings });
-    scan.types.push(...parsed.types.map((type) => ({ source: source.name, path, type })));
-    scan.enums.push(
-      ...parsed.enums.map((contract) => ({
-        source: source.name,
-        path,
-        storage: source.enumStorage,
-        contract,
-      })),
-    );
-    scan.failures.push(...parsed.failures.map((failure) => `${path}: ${failure.error}`));
-  }
-  if (globalUsings.length === 0) return ok(scan);
-  const projects = await tree.listFiles("**/*.csproj");
-  if (!projects.ok) return err(`cannot list projects at ${tree.ref}: ${projects.error}`);
-  const findProject = createProjectFinder(projects.value);
-  for (const { path, type } of scan.types) {
-    // One in a file outside every project may be compiled into any of them.
-    const reaching = globalUsings.filter(({ path: from }) =>
-      [undefined, findProject(path)].includes(findProject(from)),
-    );
-    type.usings = [...type.usings, ...reaching.flatMap(({ usings }) => usings)];
-  }
-  return ok(scan);
-}
-
 async function scanSourceAtBothRefs(
   source: ContractSource,
   sides: Sides,
-  movedFrom: string[],
 ): Promise<Result<[SourceScan, SourceScan]>> {
-  const base = await scanSource(source, sides.base, movedFrom);
+  const base = await scanSource(source, sides.base);
   if (!base.ok) return base;
-  const revision = await scanSource(source, sides.revision);
+  const hasMoved = base.value.files.length === 0;
+  const revision = await scanSource(source, sides.revision, { withProjectUsings: hasMoved });
   if (!revision.ok) return revision;
   return ok([base.value, revision.value]);
 }
