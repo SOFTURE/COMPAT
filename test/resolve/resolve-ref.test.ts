@@ -194,6 +194,22 @@ describe("latest-tag", () => {
   });
 });
 
+describe("latest-tag among mixed tags", () => {
+  it.each([
+    [["1.0.0", "1.1.0", "stable", "nightly-20261222"], "1.1.0"],
+    [["v0.9.0", "1.0.0", "1.1.0-rc1", "1.1.0"], "1.1.0"],
+    [["app-1.9.0", "app-1.10.0"], "app-1.10.0"],
+  ])("picks the newest version of %j", async (tags, expected) => {
+    const mixed = createRepo(tags.map((tag, index) => ({ files: { "a.txt": `${index}` }, tag })));
+    try {
+      const found = await resolveRefSpec(parseRefSpec("latest-tag"), { repoDir: mixed.dir, env: GITHUB_ENV });
+      expect(found).toMatchObject({ ok: true, value: { ref: expected } });
+    } finally {
+      mixed.cleanup();
+    }
+  });
+});
+
 describe("latest-tag with prerelease tags", () => {
   let tagged: TestRepo;
   const latest = (value: string) =>

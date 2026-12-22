@@ -171,7 +171,7 @@ describe("the action's check step", () => {
     dir = mkdtempSync(join(tmpdir(), "compat-action-check-"));
     writeFileSync(
       join(dir, "npx"),
-      '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$FAKE_NPX_LOG"\nexit "$FAKE_NPX_EXIT"\n',
+      '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$FAKE_NPX_LOG"\nif [ -n "$FAKE_NPX_REPORT" ]; then while [ "$1" != --output ]; do shift; done; echo report > "$2"; fi\nexit "$FAKE_NPX_EXIT"\n',
     );
     chmodSync(join(dir, "npx"), 0o755);
   });
@@ -196,6 +196,7 @@ describe("the action's check step", () => {
         COMPAT_CONFIG: "",
         COMPAT_ARGS: "",
         COMPAT_PACKAGE: "",
+        FAKE_NPX_REPORT: "",
         ...inputs,
         FAKE_NPX_LOG: join(dir, "npx.log"),
         FAKE_NPX_EXIT: String(exitCode),
@@ -225,7 +226,20 @@ describe("the action's check step", () => {
   });
 
   it("keeps the exit code of the CLI for the gate step", () => {
-    expect(check({}, 1).output).toContain("exit-code=1\n");
+    expect(check({ FAKE_NPX_REPORT: "1" }, 1).output).toContain("exit-code=1\n");
+  });
+
+  it("does not call a CLI that never ran a failed gate", () => {
+    expect(check({}, 1).output).toContain("exit-code=2\n");
+  });
+
+  it("keeps the reports of two checks in one job apart", () => {
+    const getReport = () => /^report=(.+)$/m.exec(check({ FAKE_NPX_REPORT: "1" }).output)?.[1] ?? "";
+    const first = getReport();
+    rmSync(join(dir, "output"));
+    const second = getReport();
+    expect(second).not.toBe(first);
+    expect(existsSync(first) && existsSync(second)).toBe(true);
   });
 
   const { version } = JSON.parse(read("../package.json")) as { version: string };

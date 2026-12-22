@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -172,6 +172,18 @@ describe("result files", () => {
       ok: true,
       value: ["a/TestResults/x.trx", "b/TestResults/y.trx"],
     });
+  });
+
+  // Root reads every folder, so there the folder is not unreadable.
+  it.skipIf(process.getuid?.() === 0)("passes over an unreadable folder no glob names", async () => {
+    mkdirSync(join(root, ".data/db"), { recursive: true });
+    chmodSync(join(root, ".data/db"), 0o000);
+    try {
+      expect(await findResultFiles(root, ["a/TestResults/*.trx"])).toMatchObject({ ok: true });
+      expect(await findResultFiles(root, [".data/**/*.trx"])).toMatchObject({ ok: false });
+    } finally {
+      chmodSync(join(root, ".data/db"), 0o755);
+    }
   });
 
   it("removes only the matching files", async () => {

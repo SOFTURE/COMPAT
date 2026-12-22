@@ -185,6 +185,23 @@ describe("renderMarkdown", () => {
     );
   });
 
+  it("ends a line at a lone carriage return, as Markdown does", () => {
+    expect(escapeMarkdown("a\rb\r\nc\nd")).toBe("a b c d");
+    const markdown = renderMarkdown(
+      buildReport([
+        {
+          layer: "behaviour",
+          status: "failed",
+          error: "start failed",
+          findings: [],
+          notes: [],
+          outputs: [{ command: "start", tail: "10%\r20%\r\nfailed" }],
+        },
+      ]),
+    );
+    expect(markdown).toContain("  ```text\n  10%\n  20%\n  failed\n  ```");
+  });
+
   it("starts no workflow command with a line a command printed", () => {
     const failed = (tail: string) =>
       renderMarkdown(

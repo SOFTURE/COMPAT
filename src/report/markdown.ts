@@ -25,7 +25,7 @@ export function escapeMarkdown(text: string): string {
     .replace(/\[/g, "\\[")
     .replace(/<(?=[A-Za-z!/?])/g, "\\<")
     .replace(/(^|[^\w])@(?=[\w-])/g, "$1@\u200b")
-    .replace(/\r?\n/g, " ");
+    .replace(/\r\n|\r|\n/g, " ");
 }
 
 function shortCommit(commit: string): string {
@@ -189,7 +189,8 @@ function formatCommandOutput(output: CommandOutput): string[] {
   const fence = "`".repeat(Math.max(3, longest + 1));
   // The report may go to a CI job log, where a line that starts with `::` is a workflow command.
   const body = output.tail
-    .split("\n")
+    // Markdown ends a line at a lone carriage return too (a progress meter prints them).
+    .split(/\r\n|\r|\n/)
     .map((line) => `  ${line.replace(/^(\s*):(?=:)/, "$1:\u200b")}`.trimEnd());
   return ["", heading, "", `  ${fence}text`, ...body, `  ${fence}`];
 }

@@ -99,10 +99,11 @@ runs:
           # A bare version or dist-tag; npm would read it as the name of some other package.
           PACKAGE="@softure-ai/compat@${PACKAGE}"
         fi
-        REPORT="${RUNNER_TEMP}/softure-compat-report.md"
-        JSON_REPORT="${RUNNER_TEMP}/softure-compat-report.json"
-        LOG_DIR="${RUNNER_TEMP}/softure-compat-logs"
-        rm -rf "${REPORT}" "${JSON_REPORT}" "${LOG_DIR}"
+        # A folder of its own, so two checks in one job keep their reports apart.
+        OUT_DIR=$(mktemp -d "${RUNNER_TEMP}/softure-compat-XXXXXX")
+        REPORT="${OUT_DIR}/softure-compat-report.md"
+        JSON_REPORT="${OUT_DIR}/softure-compat-report.json"
+        LOG_DIR="${OUT_DIR}/softure-compat-logs"
 
         # Empty inputs are left out, so the `check` defaults of the config apply.
         ARGS=(check --output "${REPORT}" --json-output "${JSON_REPORT}" --log-dir "${LOG_DIR}")
@@ -119,6 +120,8 @@ runs:
         npx --yes --package="${PACKAGE}" -- softure-compat "${ARGS[@]}"
         EXIT_CODE=$?
         set -e
+        # A failed gate always leaves a report; without one the CLI never ran (npm could not install it).
+        if [ "${EXIT_CODE}" = "1" ] && [ ! -f "${REPORT}" ]; then EXIT_CODE=2; fi
 
         echo "exit-code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
         echo "log-dir=${LOG_DIR}" >> "$GITHUB_OUTPUT"

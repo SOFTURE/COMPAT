@@ -4,7 +4,7 @@ import { err, ok, type Result } from "../result.js";
 import { isDeploymentLive } from "./deployments.js";
 import { type FetchFn, type GitHubContext, getGitHubContext, getRepoJson } from "./github.js";
 import { formatRefSpec, type RefSpec } from "./ref-spec.js";
-import { selectTags } from "./versions.js";
+import { compareVersions, parseVersion, selectTags } from "./versions.js";
 
 /** The ref to compare. `commit` is set when the resolver knows the exact commit (a deployment or a run). */
 export type ResolvedRef = { ref: string; commit?: string; resolver?: string };
@@ -68,6 +68,18 @@ async function resolveWorkflow(
   return ok({ ref: run.head_branch || run.head_sha, commit: run.head_sha });
 }
 
+const VERSION_TAG = /^v?\d+\.\d/i;
+
+/**
+ * The newest of all tags, given in git's version order. That order compares the text before a number first, so
+ * `stable` or an old `v0.9.0` would win over `1.1.0`: plain version tags go first and are ranked by number.
+ */
+function findNewestVersion(tags: string[]): string | undefined {
+  const versions = tags.filter((tag) => VERSION_TAG.test(tag));
+  // The sort is stable, so git's order decides between `1.1.0` and `1.1.0-rc1`.
+  return versions.sort((a, b) => compareVersions(parseVersion(b) ?? [], parseVersion(a) ?? []))[0] ?? tags[0];
+}
+
 async function resolveLatestTag(
   { repoDir, env }: ResolveRefOptions,
   glob: string | undefined,
@@ -90,7 +102,8 @@ async function resolveLatestTag(
     timeoutMs: GIT_TIMEOUT_MS,
   });
   if (!result.ok || result.value.exitCode !== 0) return err(`git tag --list failed in ${repoDir}`);
-  const tag = result.value.stdout.split("\n").find((line) => line.trim() !== "");
+  const tags = result.value.stdout.split("\n").filter((line) => line.trim() !== "");
+  const tag = glob === undefined ? findNewestVersion(tags) : tags[0];
   if (tag === undefined) {
     return ok({
       nothingFound:

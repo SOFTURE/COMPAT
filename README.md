@@ -295,7 +295,8 @@ Compares the OpenAPI spec of each API at both refs with `oasdiff changelog`. oas
 `breaking`, warning → `needs-action`, info → `safe`; the removal of a deprecated operation or parameter and a new
 security requirement are info for oasdiff but `needs-action` here, because a client that still calls it fails (with
 `client-usage` the finding turns `safe` when no live client does). When the refs declare different OpenAPI versions (3.0 and 3.1), both
-are brought to the newer one first (`--auto-upgrade`), so `nullable: true` and `type: [string, "null"]` compare as equal.
+are brought to the newer one first (`--auto-upgrade`), so `nullable: true` and `type: [string, "null"]` compare as equal; a nullable
+`$ref` that the two versions wrap differently (`oneOf`) is still reported and may need an `accept` entry.
 oasdiff also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are oasdiff check ids (for example
 `endpoint-added`, `request-property-became-not-nullable`); see the
 [oasdiff checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md).
