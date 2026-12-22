@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { RefTree } from "../../src/git/ref-tree.js";
-import { classifyChanges } from "../../src/layers/openapi/classify.js";
+import { isLoweredBreaking } from "../../src/layers/openapi/classify.js";
 import { main } from "../../src/main.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { findRealOasdiff, shouldSkipRealOasdiff } from "../helpers/oasdiff.js";
@@ -285,6 +284,42 @@ ${required.includes("at") ? "        at: { type: string }\n" : ""}    Dog:
     const flat = spec({ Dog: object({ id: text, at: text, tag: text }, required("id", "at")) });
     const extracted = inherited(object({ id: text, at: text }, required("id", "at")), object({ tag: text }));
     const kind = { type: "string", enum: ["A", "B"] };
+    const address = object({ city: text }, required("city"));
+
+    it.each([
+      ["wrapped", { allOf: [ref("Address")] }],
+      ["bare", ref("Address")],
+    ])("reports a %s reference that changes its nullability", async (_, plain) => {
+      const nullable = { nullable: true, allOf: [ref("Address")] };
+      const at = (reference: Schema) => spec({ Address: address, Dog: object({ at: reference }) });
+      const getBreaks = async (base: Schema, revision: Schema) =>
+        (await compare(at(base), at(revision))).filter((finding) => finding.endsWith(" breaking"));
+      expect(await getBreaks(plain, nullable)).toEqual(["response-property-became-nullable breaking"]);
+      expect(await getBreaks(nullable, plain)).toEqual(["request-property-became-not-nullable breaking"]);
+    });
+
+    it("tells a break of the request from a refactoring of the response", async () => {
+      const own = (request: Schema, response: Schema) => {
+        const at = (schema: Schema) => ({ content: { "application/json": { schema } } });
+        const responses = { "200": { description: "ok", ...at(response) } };
+        return { paths: { "/pets": { post: { requestBody: at(request), responses } } } };
+      };
+      const flatResponse = object({ id: text }, required("id"));
+      expect(
+        await compare(
+          own({ allOf: [object({ a: text })] }, { allOf: [object({}), flatResponse] }),
+          own(
+            { allOf: [object({ a: text, w: text }, required("w"))] },
+            { allOf: [flatResponse, object({})] },
+          ),
+        ),
+      ).toEqual(expect.arrayContaining(["new-required-request-property breaking"]));
+      const findings = await compare(
+        own({ allOf: [object({ a: text })] }, { allOf: [object({}), flatResponse] }),
+        own({ allOf: [object({ a: text, w: text }, required("w"))] }, { allOf: [flatResponse, object({})] }),
+      );
+      expect(findings.filter((finding) => /^response.* breaking$/.test(finding))).toEqual([]);
+    });
     it.each([
       ["a base class extracted", flat, extracted],
       ["a base class inlined", extracted, flat],
@@ -304,6 +339,16 @@ ${required.includes("at") ? "        at: { type: string }\n" : ""}    Dog:
         inherited(object({ id: text, at: text }, required("at")), object({})),
       ],
       [
+        "a reference to an object with a required property wrapped for its description",
+        spec({ Address: address, Dog: object({ at: ref("Address") }) }),
+        spec({ Address: address, Dog: object({ at: { description: "x", allOf: [ref("Address")] } }) }),
+      ],
+      [
+        "the same wrapper removed",
+        spec({ Address: address, Dog: object({ at: { description: "x", allOf: [ref("Address")] } }) }),
+        spec({ Address: address, Dog: object({ at: ref("Address") }) }),
+      ],
+      [
         "a reference wrapped for its description",
         spec({ Kind: kind, Dog: object({ kind: ref("Kind") }) }),
         spec({ Kind: kind, Dog: object({ kind: { description: "x", allOf: [ref("Kind")] } }) }),
@@ -318,21 +363,12 @@ ${required.includes("at") ? "        at: { type: string }\n" : ""}    Dog:
       encoding: "utf8",
     });
     const checks = JSON.parse(listed) as { id: string; level: string }[];
-    const tree = (side: "base" | "revision") => ({ side, ref: side, commit: "a" }) as unknown as RefTree;
-    const spec = { status: "found" as const, file: "/x", root: null, displayPath: "x" };
-    const classified = classifyChanges({
-      apiName: "a",
-      changes: checks.map(({ id }) => ({ id, text: "t", level: 2, disclaimers: ["all-of-not-flattened"] })),
-      base: tree("base"),
-      revision: tree("revision"),
-      baseSpec: spec,
-      revisionSpec: spec,
-      isConfirmed: () => true,
-    });
-    const kept = classified
-      .filter(({ finding }) => finding.class === "needs-action")
-      .map(({ finding }) => finding.id);
-    expect(kept).toEqual(checks.filter(({ level }) => level === "warning").map(({ id }) => id));
+    const kept = checks.filter(
+      ({ id }) => !isLoweredBreaking({ id, text: "t", level: 2, disclaimers: ["all-of-not-flattened"] }),
+    );
+    expect(kept.map(({ id }) => id)).toEqual(
+      checks.filter(({ level }) => level === "warning").map(({ id }) => id),
+    );
     expect(kept.length).toBeGreaterThan(0);
   });
 });

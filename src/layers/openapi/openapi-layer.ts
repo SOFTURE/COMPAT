@@ -6,7 +6,6 @@ import { err, ok, type Result } from "../../result.js";
 import { defineLayer, type LayerContext } from "../layer.js";
 import { applyAccept, classifyChanges, OPENAPI_LAYER } from "./classify.js";
 import { type ApiConfig, type OpenapiConfig, openapiConfigSchema } from "./config.js";
-import { confirmLoweredChanges } from "./confirm-all-of.js";
 import {
   locateOasdiff,
   OASDIFF_ENV_VAR,
@@ -17,6 +16,7 @@ import {
   runOasdiffChangelog,
 } from "./oasdiff.js";
 import { isDownloadTurnedOff, PINNED_OASDIFF, provideOasdiff } from "./oasdiff-download.js";
+import { settleAllOfChanges } from "./settle-all-of.js";
 import { type ResolvedSpec, resolveSpec } from "./spec-source.js";
 import { runTreeCommand } from "./tree-command.js";
 
@@ -236,7 +236,7 @@ async function checkApi(options: CheckApiOptions): Promise<Result<ApiOutcome>> {
     revision: context.revision,
     baseSpec: base,
     revisionSpec: revision,
-    isConfirmed: await confirmLoweredChanges(changes.value, changelog),
+    isBreak: await settleAllOfChanges(changes.value, changelog),
   });
   return applyAcceptToOutcome(api, classified);
 }
