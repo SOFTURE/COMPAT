@@ -131,10 +131,13 @@ const CREATE_TABLE = pattern(
 const CREATE_INDEX = pattern(
   `^CREATE\\s+(UNIQUE\\s+)?(?:(?:NON)?CLUSTERED\\s+)?INDEX\\s+(?:CONCURRENTLY\\s+)?(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:(?!ON\\b)${NAME}\\s+)?ON\\s+(?:ONLY\\s+)?(${NAME})`,
 );
-const DROP_TABLE = pattern(`^DROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(${NAME}(?:\\s*,\\s*${NAME})*)`);
-const DROP_OBJECT = pattern(
-  `^DROP\\s+(MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|PROC|TYPE|SEQUENCE|SCHEMA)\\s+(?:IF\\s+EXISTS\\s+)?(${NAME})`,
+/** `IF EXISTS` and `ONLY` are never read as the name when the real name cannot be read. */
+const NOT_A_NAME = "(?!IF\\s+EXISTS\\b|ONLY\\s)";
+const DROP_TABLE = pattern(
+  `^DROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME}(?:\\s*,\\s*${NAME})*)`,
 );
+const OBJECT_KIND = "MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|PROC|TYPE|SEQUENCE|SCHEMA";
+const DROP_OBJECT = pattern(`^DROP\\s+(${OBJECT_KIND})\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME})`);
 const TRUNCATE = pattern(`^TRUNCATE\\s+(?:TABLE\\s+)?(?:ONLY\\s+)?(${NAME})`);
 const UPDATE = pattern(`^UPDATE\\s+${TOP}(?:ONLY\\s+)?(${NAME})`);
 const DELETE = pattern(`^DELETE\\s+${TOP}(?:FROM\\s+)?(?:ONLY\\s+)?(${NAME})`);
@@ -142,7 +145,7 @@ const MERGE = pattern(`^MERGE\\s+${TOP}(?:INTO\\s+)?(${NAME})`);
 const INSERT = pattern(`^INSERT\\s+(?:INTO\\s+)?(${NAME})\\s*`);
 const IDENTITY_INSERT = pattern(`^SET\\s+IDENTITY_INSERT\\s+(${NAME})\\s+(ON|OFF)\\b`);
 export const ALTER_TABLE = pattern(
-  `^ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?(${NAME})\\s*\\*?\\s+(.*)$`,
+  `^ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${NOT_A_NAME}(${NAME})\\s*\\*?\\s+(.*)$`,
 );
 const ALTER_TYPE = pattern(`^ALTER\\s+TYPE\\s+(${NAME})\\s+(ADD|RENAME)\\s+VALUE\\b`);
 const SCHEMA_TRANSFER = pattern(`^ALTER\\s+SCHEMA\\s+${IDENT}\\s+TRANSFER\\s+(?:OBJECT\\s*::\\s*)?(${NAME})`);
@@ -165,7 +168,7 @@ const ALTER_COLUMN_RESTART = pattern(
 const NAMED_DEFAULT = pattern(`\\bCONSTRAINT\\s+(${IDENT})\\s+DEFAULT\\b`);
 const DO_BLOCK = pattern("^DO\\s+(?:LANGUAGE\\s+\\w+\\s+)?(\\$\\w*\\$)(.*)\\1(?:\\s+LANGUAGE\\s+\\w+)?$");
 const DEFINED_OBJECT = pattern(
-  `^CREATE\\s+(?:OR\\s+(?:REPLACE|ALTER)\\s+)?(MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|PROC|TYPE|SEQUENCE|SCHEMA)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${NAME})`,
+  `^CREATE\\s+(?:OR\\s+(?:REPLACE|ALTER)\\s+)?(${OBJECT_KIND})\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${NAME})`,
 );
 /** Words that start the statement a T-SQL `IF <condition>` runs. */
 const TSQL_STATEMENT_START =
@@ -173,6 +176,16 @@ const TSQL_STATEMENT_START =
 /** Statements of dynamic SQL that no rule reports, however the unknown parts read. */
 const HARMLESS_DYNAMIC_SQL =
   /^(?:SELECT|INSERT|CREATE|GRANT|REVOKE|DENY|COMMENT|ANALYZE|VACUUM|REINDEX|REFRESH|(?:ALTER|DROP)\s+(?:INDEX|STATISTICS|TRIGGER|POLICY|ROLE|DATABASE|DEFAULT\s+PRIVILEGES)|ALTER\s+TABLE\s.*\s(?:DROP\s+CONSTRAINT|VALIDATE\s+CONSTRAINT|OWNER\s+TO|ENABLE|DISABLE|SET\s*\())\b/is;
+/**
+ * Statements that some rule reads. One that starts like this and still matches no rule has a name in a
+ * form the reader does not know (`:schema.users`, `sp_rename @old`), so it must not pass silently.
+ * `(?!:?=|,)`: not a PL/pgSQL assignment and not a permission list (`GRANT SELECT, INSERT, ...`).
+ */
+const KNOWN_STATEMENT = pattern(
+  `^(ALTER\\s+TABLE|DROP\\s+TABLE|DROP\\s+(?:${OBJECT_KIND})|TRUNCATE|UPDATE|DELETE|MERGE|INSERT|CREATE\\s+UNIQUE\\s+(?:(?:NON)?CLUSTERED\\s+)?INDEX)\\s+(?!:?=|,)\\S`,
+);
+const KNOWN_RENAME =
+  /^(?:(ALTER\s+TYPE)\s+\S+\s+(?:ADD|RENAME)\s+VALUE\b|(ALTER\s+SCHEMA)\s.*\bTRANSFER\s|(?:EXEC(?:UTE)?\s+)?(?:[\w[\]]*\s*\.\s*)*\[?(sp_rename)\]?\s)/is;
 const CONSTRAINT_NAME_PREFIX = /^(?:PK|FK|AK|IX|DF|CK|UQ)_/i;
 
 const ID_COLUMN = "id";
@@ -191,6 +204,17 @@ function columnRule(ruleId: RuleId, { table, column, message }: ColumnRuleOption
 
 function columnObject(table: SqlName, column: string): string {
   return `${table.display}.${unquoteIdentifier(column)}`;
+}
+
+/** A statement the rules know by its first words (`subject`), with a name that cannot be read. */
+function unreadableName(subject: string, table: SqlName | null = null): RuleMatch {
+  const statement = subject.replace(/\s+/g, " ").toUpperCase();
+  return rule(
+    "unreadable-sql",
+    table,
+    statement,
+    `${statement} with a name that cannot be read: check by hand what it does to the schema and the data`,
+  );
 }
 
 function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleMatch[] {
@@ -212,7 +236,7 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
     ];
   }
   const column = pattern(`^(?:COLUMN\\s+)?(?:IF\\s+NOT\\s+EXISTS\\s+)?(${IDENT})\\s+(.*)$`).exec(body);
-  if (!column) return [];
+  if (!column) return [unreadableName("ALTER TABLE ... ADD", table)];
   const name = column[1] as string;
   const object = columnObject(table, name);
   // Keywords inside strings or quoted names (`COLLATE "default"`, `CHECK (c <> 'NOT NULL')`) do not count.
@@ -245,7 +269,7 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
 
 function matchColumnChange(table: SqlName, action: string, dialect: SqlDialect): RuleMatch[] {
   const alter = pattern(`^ALTER\\s+(?:COLUMN\\s+)?(${IDENT})\\s+(.*)$`).exec(action);
-  if (!alter) return [];
+  if (!alter) return [unreadableName("ALTER TABLE ... ALTER COLUMN", table)];
   const column = alter[1] as string;
   const object = columnObject(table, column);
   const change = alter[2] as string;
@@ -344,7 +368,9 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
     } else if (/^RENAME\b/i.test(action)) {
       verb = "other";
       const rename = pattern(`^RENAME\\s+(?:COLUMN\\s+)?(${IDENT})\\s+TO\\s+(${IDENT})`).exec(action);
-      if (rename) {
+      if (!rename) {
+        matches.push(unreadableName("ALTER TABLE ... RENAME", table));
+      } else {
         const object = columnObject(table, rename[1] as string);
         const renamedColumn = unquoteIdentifier(rename[2] as string);
         matches.push({
@@ -382,7 +408,7 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
 
 function matchDropColumn(table: SqlName, rest: string): RuleMatch[] {
   const column = pattern(`^(${IDENT})`).exec(rest);
-  if (!column) return [];
+  if (!column) return [unreadableName("ALTER TABLE ... DROP COLUMN", table)];
   const object = columnObject(table, column[1] as string);
   return [
     columnRule("drop-column", {
@@ -733,7 +759,7 @@ function matchDynamicSql(dynamic: DynamicSql, dialect: SqlDialect, context: Matc
 
 /**
  * Matches one statement (comment-masked, without its `;`) against the rule set. Returns zero or
- * more matches; an unrecognised statement returns none.
+ * more matches; a statement no rule knows returns none.
  */
 export function matchStatement(sql: string, dialect: SqlDialect, context: MatchContext): StatementMatch[] {
   const identityInsert = IDENTITY_INSERT.exec(sql);
@@ -900,5 +926,7 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   }
   const insert = INSERT.exec(sql);
   if (insert) return matchInsert({ sql, match: insert, dialect, context });
-  return [];
+  const known = KNOWN_STATEMENT.exec(sql) ?? KNOWN_RENAME.exec(sql);
+  const subject = known?.slice(1).find((part) => part !== undefined);
+  return subject === undefined ? [] : [unreadableName(subject)];
 }

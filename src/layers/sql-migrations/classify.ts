@@ -220,7 +220,7 @@ const NEW_TABLE_ACTIONS: Record<Exclude<RuleId, AdditiveRuleId>, string> = {
   "merge-data": "merges rows into",
   "insert-explicit-id": "inserts rows with explicit ids into",
   "object-redefined": "drops and creates again",
-  "unreadable-sql": "runs dynamic SQL on",
+  "unreadable-sql": "has a statement with a name that cannot be read:",
 };
 
 type MergedInsert = {

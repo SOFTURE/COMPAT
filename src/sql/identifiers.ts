@@ -1,8 +1,16 @@
 import type { SqlDialect } from "./statements.js";
 
-/** One identifier: `"x"`, `[x]`, `` `x` `` or a bare name. A regular-expression source without groups. */
-export const IDENTIFIER_PATTERN =
-  '(?:"(?:[^"]|"")+"|\\[(?:[^\\]]|\\]\\])+\\]|`[^`]+`|[A-Za-z_#@\\u0080-\\uffff][\\w$#@\\u0080-\\uffff]*)';
+/**
+ * A placeholder that a migration tool fills in: `${schema}` (Flyway, Evolve) or `$(Schema)` (sqlcmd).
+ * DbUp's `$schema$` is one only at the start of a name, because `$` may stand inside a bare name.
+ */
+const PLACEHOLDER = "\\$\\{[^{}\\s]+\\}|\\$\\([^()\\s]+\\)";
+
+/**
+ * One identifier: `"x"`, `[x]`, `` `x` `` or a bare name, which may hold placeholders (`${schema}`,
+ * `${prefix}users`). A regular-expression source without groups.
+ */
+export const IDENTIFIER_PATTERN = `(?:"(?:[^"]|"")+"|\\[(?:[^\\]]|\\]\\])+\\]|\`[^\`]+\`|(?:[A-Za-z_#@\\u0080-\\uffff]|\\$\\w+\\$|${PLACEHOLDER})(?:[\\w$#@\\u0080-\\uffff]|${PLACEHOLDER})*)`;
 
 /** A possibly qualified name (`table`, `schema.table`, `db.schema.table`). A regular-expression source without groups. */
 export const NAME_PATTERN = `${IDENTIFIER_PATTERN}(?:\\s*\\.\\s*${IDENTIFIER_PATTERN}){0,2}`;

@@ -22,6 +22,8 @@ type RangeKind = "code" | "string" | "identifier" | "comment" | "dollar";
 type Range = { kind: RangeKind; start: number; end: number };
 
 const IDENTIFIER_CHAR = /[A-Za-z0-9_$]/;
+/** DbUp's `$schema$.users`: a placeholder in a qualified name, not a dollar quote. */
+const PLACEHOLDER_QUALIFIER = /\$[A-Za-z_][A-Za-z0-9_]*\$\.[A-Za-z_"]/y;
 const DOLLAR_TAG = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
 const GO_LINE = /^[ \t]*go(?:[ \t]+\d+)?[ \t]*\r?$/gim;
 /** T-SQL only: these must be alone in their batch, and their body needs no terminator of its own. */
@@ -83,6 +85,8 @@ function isEscapeStringPrefix(text: string, quoteIndex: number): boolean {
 function scanDollarQuote(text: string, start: number): number | null {
   const before = text[start - 1];
   if (before !== undefined && IDENTIFIER_CHAR.test(before)) return null;
+  PLACEHOLDER_QUALIFIER.lastIndex = start;
+  if (PLACEHOLDER_QUALIFIER.test(text)) return null;
   DOLLAR_TAG.lastIndex = start;
   const tag = DOLLAR_TAG.exec(text)?.[0];
   if (tag === undefined) return null;

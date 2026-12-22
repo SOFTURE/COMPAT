@@ -721,6 +721,10 @@ when it is a literal, and as far as its literals show it otherwise (`EXECUTE for
 is a `drop-column`, with `dynamic_part` for what only the database knows). Dynamic SQL that shows no such statement
 (`EXEC(@sql)`) is `unreadable-sql`.
 
+A table or column name may hold the placeholder of a migration tool: `${schema}` (Evolve, Flyway), `$schema$.` (DbUp) or
+`$(Schema)` (sqlcmd). It is kept as written, so `accept` entries name it that way too. A statement of a kind the rules
+know whose name still cannot be read (`ALTER TABLE :schema.users ...`, `EXEC sp_rename @old, @new`) is `unreadable-sql`.
+
 Statements on a table created by the same set of new migrations are `safe`, unless the base's migrations already left
 that table behind (a guarded `CREATE TABLE` then changes nothing). A column that these migrations add as NOT
 NULL with a default, and whose default they drop later (`DROP DEFAULT`, or `DROP CONSTRAINT` of the named default in

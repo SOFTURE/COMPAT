@@ -31,6 +31,14 @@ describe("parseName", () => {
 });
 
 describe("NAME_PATTERN", () => {
+  it.each(["${schema}.users", "${flyway:schema}.${prefix}users", "$schema$.users", "$(Schema).users"])(
+    "matches the migration tool placeholders of %s",
+    (name) => {
+      expect(new RegExp(`^${NAME_PATTERN}$`).test(name)).toBe(true);
+      expect(parseName(name, "sqlserver").display).toBe(name);
+    },
+  );
+
   it("matches qualified quoted names with spaces around dots", () => {
     expect(new RegExp(`^${NAME_PATTERN}$`).test('"system" . "FeatureFlags"')).toBe(true);
     expect(new RegExp(`^${NAME_PATTERN}$`).test("[dbo].[My Table]")).toBe(true);

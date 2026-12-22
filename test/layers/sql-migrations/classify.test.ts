@@ -209,6 +209,18 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it("reads DbUp's $schema$ qualifier in Postgres as a name, not as a dollar quote", () => {
+    const sql = [
+      "ALTER TABLE $schema$.users DROP COLUMN legacy;",
+      "CREATE FUNCTION f() RETURNS int AS $schema$ SELECT 1; $schema$ LANGUAGE sql;",
+      "DROP TABLE $schema$.sessions;",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql)]))).toEqual([
+      "drop-column breaking 0002: $schema$.users.legacy",
+      "drop-table breaking 0002: $schema$.sessions",
+    ]);
+  });
+
   it("gives no finding for T-SQL temp tables and table variables", () => {
     const sql = [
       "CREATE TABLE #s (Id int NOT NULL)",
