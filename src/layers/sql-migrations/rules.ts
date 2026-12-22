@@ -281,6 +281,16 @@ function blankParentheses(text: string): string {
   return blanked;
 }
 
+/** The lowercase type name that a column definition starts with, however it is quoted: `[sys].[timestamp]` gives `timestamp`. */
+function getTypeName(definition: string, dialect: SqlDialect): string {
+  const name = pattern(`^${NAME}`).exec(definition);
+  return name
+    ? parseName(name[0], dialect)
+        .display.toLowerCase()
+        .replace(/^sys\./, "")
+    : "";
+}
+
 function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleMatch[] {
   const constraint = pattern(
     `^(?:CONSTRAINT\\s+${IDENT}\\s+)?(PRIMARY\\s+KEY|UNIQUE|FOREIGN\\s+KEY|CHECK|EXCLUDE|DEFAULT|PERIOD\\s+FOR)\\b`,
@@ -308,14 +318,15 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
   const object = columnObject(table, name);
   // Keywords inside strings, quoted names or parentheses (`COLLATE "default"`, `CHECK (c IS NOT NULL)`) do not count.
   const definition = blankParentheses(maskLiterals(column[2] as string, dialect));
+  const type = getTypeName(column[2] as string, dialect);
   const mayExist = /^(?:COLUMN\s+)?IF\s+NOT\s+EXISTS\b/i.test(body);
   const isRequired = /\bNOT\s+NULL\b|\bPRIMARY\s+KEY\b/i.test(definition);
   const hasValue =
     // `ON DELETE SET DEFAULT` of a foreign key gives no value to an insert.
     /(?<!\bSET\s+)\bDEFAULT\b|\bIDENTITY\b|\bGENERATED\b/i.test(definition) ||
     // SQL Server fills these itself.
-    (dialect === "sqlserver" && /^(?:rowversion|timestamp)\b/i.test(definition)) ||
-    /^(?:small|big)?serial\d?\b/i.test(definition) ||
+    (dialect === "sqlserver" && /^(?:rowversion|timestamp)$/.test(type)) ||
+    (dialect === "postgres" && /^(?:small|big)?serial\d?$/.test(type)) ||
     // A computed column; its expression needs no parentheses.
     (dialect === "sqlserver" && /^AS\b/i.test(definition));
   if (isRequired && !hasValue) {
