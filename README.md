@@ -897,7 +897,8 @@ A max below the first inserted id adds `production max(Id) = 417 < 418 (precondi
 finding `safe` when the migration also moves the identity sequence (otherwise it stays `needs-action` for the
 sequence half); a max at or above it turns the finding `breaking` (the insert collides). It stays `needs-action` when
 the insert skips or updates a row that has its id: `ON CONFLICT` without a column list or on the id column, or an
-earlier `IF NOT EXISTS (...)` in the migration that reads the whole table or looks for one of its ids. A table missing from the
+earlier `IF NOT EXISTS (...)` in the migration that reads the whole table or looks for one of its ids; or when an earlier
+`DELETE` of the migration drops the whole table's rows, or the rows of all its ids and nothing else (`WHERE Id IN (1, 2)`). A table missing from the
 output keeps its class with a note; a failing command adds a note and changes nothing. `timeoutSeconds` defaults
 to 60.
 
@@ -909,7 +910,7 @@ its identity sequence`, `insert no explicit ids`, `insert explicit ids ... that 
 entry for the table it adds whether base code outside the migrations writes it: `no base code outside the
 migrations matches the writers of dictionaries.PetBreeds`, or `base code outside the migrations writes
 dictionaries.PetBreeds (src/Admin/BreedsController.cs:42)` with that line as evidence. The base's migration files never
-count as writers, so `files` may be as wide as `**/*`.
+count as writers, and neither does a config of this tool, so `files` may be as wide as `**/*`.
 
 The finding stays `needs-action`. An accept entry with `"basis": "migrations-only"` accepts it only while that
 evidence holds: a `writers` entry is configured for the table, no base file matches it, the base migrations insert
@@ -924,7 +925,8 @@ an entry.
 Seed scripts that run on every deploy are compared row by row: per table and row key, across all files of a source.
 The row key is the `ON CONFLICT (...)` target, else the `MERGE ... ON` pairs, else the first column. A seed that
 empties a table first (`TRUNCATE`, or `DELETE` without `WHERE`) overwrites changed rows and deletes the ones it no
-longer has, like a `MERGE` that deletes missing rows.
+longer has, like a `MERGE` that deletes missing rows. When the base has no file under `files`, each file is compared with
+the one of the same name that the revision moved from elsewhere; a note says which.
 
 ```json
 {

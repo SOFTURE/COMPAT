@@ -145,6 +145,12 @@ describe("matchStatement rules", () => {
     ["postgres", "ALTER TABLE größen DROP COLUMN länge", ["drop-column breaking größen.länge"]],
     ["sqlserver", "EXEC(@sql)", ["unreadable-sql needs-action dynamic SQL"]],
     ["sqlserver", "EXEC sp_rename N'[PK_Pets]', N'PK_Animals'", []],
+    ["sqlserver", "EXECUTE sp_rename N'[dbo].[tmp_ms_xx_constraint_PK_Pets1]', N'PK_Pets', N'OBJECT'", []],
+    [
+      "sqlserver",
+      "EXECUTE sp_rename N'[dbo].[tmp_ms_xx_Pets]', N'Pets'",
+      ["rename-table breaking dbo.tmp_ms_xx_Pets"],
+    ],
     ["sqlserver", "EXEC sp_rename N'[Pets].[MyIndex]', N'Other', N'INDEX'", []],
     ["postgres", 'ALTER TABLE "Pets" RENAME COLUMN "Url" TO "Address"', ["rename-column breaking Pets.Url"]],
     ["postgres", 'ALTER TABLE "Pets" RENAME CONSTRAINT "a" TO "b"', []],

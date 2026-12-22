@@ -1587,6 +1587,25 @@ describe("a dropped T-SQL default of an older column", () => {
     expect(summary(check([], sql, "DF__Orders__Statu__3B75D760"))).toEqual(expected);
   });
 
+  it.each([
+    ["DF_Orders_Payment_Status", "Status", [LOST.replace(/\.Status$/, "")]],
+    ["DF_Orders_Payment_Status", "Payment_Status", []],
+    ["DF_Sales_Orders_Status", "Status", []],
+  ])(
+    "matches the name %s to the new default of %s only when it is the whole column",
+    (name, column, lost) => {
+      const sql = `${DROP}\nALTER TABLE dbo.Orders ADD CONSTRAINT DF_New DEFAULT (1) FOR ${column}`;
+      expect(summary(check([], sql, name))).toEqual(lost);
+    },
+  );
+
+  it("is not reported for a constraint that the base dropped, unless the base defined it again", () => {
+    const add = "ALTER TABLE dbo.Orders ADD CONSTRAINT {c} DEFAULT (0) FOR Status";
+    expect(check([TABLE, DROP], DROP)).toEqual([]);
+    expect(check([DROP], DROP)).toEqual([]);
+    expect(summary(check([TABLE, DROP, add], DROP))).toEqual([LOST]);
+  });
+
   it("gives no finding on a table that the release creates or only the session sees", () => {
     const own =
       "CREATE TABLE dbo.New (a int CONSTRAINT DF_a DEFAULT (0))\nALTER TABLE dbo.New DROP CONSTRAINT DF_a, DF_b";

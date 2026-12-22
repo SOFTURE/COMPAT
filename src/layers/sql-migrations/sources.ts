@@ -395,19 +395,16 @@ async function readEfScript(
   );
   if (newUnguarded.length > 0)
     newMigrations.push(toMigration({ id: UNGUARDED_MIGRATION, statements: newUnguarded }));
+  const { unguarded } = baseScript.value;
   const baseMigrations = baseScript.value.migrations.map(toMigration);
+  if (unguarded.length > 0)
+    baseMigrations.push(toMigration({ id: UNGUARDED_MIGRATION, statements: unguarded }));
   return ok({
     newMigrations,
     changed: baseScript.value.migrations
       .filter((migration) => !revisionIds.has(migration.id))
       .map((migration) => ({ kind: "removed", migration: migration.id, path: source.path, side: "base" })),
     baseTables: getCreatedTables(baseMigrations, source.dialect),
-    baseMigrations:
-      baseScript.value.unguarded.length === 0
-        ? baseMigrations
-        : [
-            ...baseMigrations,
-            toMigration({ id: UNGUARDED_MIGRATION, statements: baseScript.value.unguarded }),
-          ],
+    baseMigrations,
   });
 }

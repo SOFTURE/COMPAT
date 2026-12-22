@@ -59,10 +59,22 @@ async function findWriter(writer: Writer, options: FindWritersOptions): Promise<
     if (migrationPaths.has(path)) continue;
     const content = await base.readFile(path);
     if (!content.ok) return err(`cannot read ${path} at base ${base.ref}: ${content.error}`);
+    if (isCompatConfig(path, content.value ?? "")) continue;
     const hit = findPattern(content.value ?? "", writer.patterns);
     if (hit !== null) return ok({ path, ...hit });
   }
   return ok(null);
+}
+
+/** Whether the file is a config of this tool: it holds every pattern itself and writes nothing. */
+function isCompatConfig(path: string, text: string): boolean {
+  if (!path.endsWith(".json") || !text.includes('"writers"')) return false;
+  try {
+    const config = JSON.parse(text) as { layers?: Record<string, unknown> } | null;
+    return typeof config?.layers?.["sql-migrations"] === "object";
+  } catch {
+    return false;
+  }
 }
 
 function findPattern(text: string, patterns: string[]): { line: number; pattern: string } | null {

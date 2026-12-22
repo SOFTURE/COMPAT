@@ -242,6 +242,23 @@ describe("sql-migrations: what the base's migrations made is old, however their 
   });
 });
 
+describe("sql-migrations: tables that SQL outside the guards of an EF script creates", () => {
+  it("stay old when that SQL is edited", async () => {
+    const guard = `IF NOT EXISTS (SELECT * FROM [__EFMigrationsHistory] WHERE [MigrationId] = N'1_Init')\nBEGIN\n  CREATE TABLE T (Id int);\nEND;\nGO\n`;
+    const audit = (columns: string) =>
+      `${guard}IF OBJECT_ID('dbo.Audit') IS NULL\n  CREATE TABLE dbo.Audit (${columns});\nGO\n`;
+    const { findings } = await check(
+      { "ef.sql": audit("Id int, Old int") },
+      { "ef.sql": `${audit("Id int")}ALTER TABLE dbo.Audit DROP COLUMN Old;\nGO\n` },
+      [{ name: "ef", dialect: "sqlserver", kind: "ef-script", path: "ef.sql" }],
+    );
+    expect(findings.map((finding) => `${finding.id} ${finding.class}`)).toEqual([
+      "create-table safe",
+      "drop-column breaking",
+    ]);
+  });
+});
+
 describe("sql-migrations: migrations in another folder", () => {
   const SOURCE = { name: "app", dialect: "postgres", kind: "folder", path: "db" };
   const DROP = "ALTER TABLE t DROP COLUMN legacy;";

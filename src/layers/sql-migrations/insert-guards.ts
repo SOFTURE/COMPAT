@@ -7,19 +7,54 @@ const IF_NOT_EXISTS = /^IF\s+NOT\s+EXISTS\s*\(/i;
 const CHECKED_TABLE = new RegExp(`\\bFROM\\s+(${NAME_PATTERN})`, "gi");
 /** `Id = 3` or `Id IN (3, 4)`, the column quoted or not. */
 const CHECKED_IDS = /(?<![\w$#@])["[`]?id["\]`]?\s*(?:=|IN\s*\()\s*(-?\d+(?:\s*,\s*-?\d+)*)/gi;
+const ID_NAME = `["[\`]?id["\\]\`]?`;
+/** A `DELETE` of the whole table, or of nothing but the ids it lists (group 2). */
+const DELETED_ROWS = new RegExp(
+  `^DELETE\\s+(?:FROM\\s+)?(${NAME_PATTERN})(?:\\s+WHERE\\s+${ID_NAME}\\s*(?:=|IN\\s*\\()([\\s\\d,-]+)\\)?)?$`,
+  "i",
+);
 const UPSERT = /\bON\s+CONFLICT\b.*\bDO\s+UPDATE\b/is;
 const ON_CONFLICT = /\bON\s+CONFLICT\b\s*(\()?/i;
 
-/** What the `IF NOT EXISTS (<query>)` statements of a migration look for in one table. */
-type TableChecks = { readsWholeTable: boolean; ids: Set<string> };
+/** What the `IF NOT EXISTS (<query>)` statements of a migration look for in one table, and the rows its `DELETE`s drop. */
+type TableChecks = {
+  readsWholeTable: boolean;
+  ids: Set<string>;
+  isEmptied: boolean;
+  deletedIds: Set<string>;
+};
+
+const createTableChecks = (): TableChecks => ({
+  readsWholeTable: false,
+  ids: new Set(),
+  isEmptied: false,
+  deletedIds: new Set(),
+});
 
 /** Per table key. */
 export type ExistenceChecks = Map<string, TableChecks>;
 
-/** Adds the tables and ids that a statement starting with `IF NOT EXISTS (<query>)` looks for; ignores any other. */
+/** Adds the rows that a `DELETE` drops when the statement shows them all; ignores any other statement. */
+function trackDeletedRows(checks: ExistenceChecks, sql: string, dialect: SqlDialect): void {
+  const [match, name = "", ids] = DELETED_ROWS.exec(sql) ?? [];
+  if (match === undefined) return;
+  const { key } = parseName(name, dialect);
+  const table = checks.get(key) ?? createTableChecks();
+  checks.set(key, table);
+  if (ids === undefined) table.isEmptied = true;
+  else for (const id of ids.split(",")) table.deletedIds.add(id.trim());
+}
+
+/**
+ * Adds the tables and ids that a statement starting with `IF NOT EXISTS (<query>)` looks for, or that a `DELETE` drops;
+ * ignores any other.
+ */
 export function trackExistenceCheck(checks: ExistenceChecks, sql: string, dialect: SqlDialect): void {
   const head = IF_NOT_EXISTS.exec(sql);
-  if (!head) return;
+  if (!head) {
+    trackDeletedRows(checks, sql, dialect);
+    return;
+  }
   const close = findClosingParen(sql, head[0].length - 1, dialect);
   if (close === -1) return;
   const query = sql.slice(head[0].length, close);
@@ -27,7 +62,7 @@ export function trackExistenceCheck(checks: ExistenceChecks, sql: string, dialec
   const ids = [...query.matchAll(CHECKED_IDS)].flatMap((match) => (match[1] as string).split(/\s*,\s*/));
   for (const match of query.matchAll(CHECKED_TABLE)) {
     const { key } = parseName(match[1] as string, dialect);
-    const table = checks.get(key) ?? { readsWholeTable: false, ids: new Set() };
+    const table = checks.get(key) ?? createTableChecks();
     checks.set(key, table);
     table.readsWholeTable ||= readsWholeTable;
     for (const id of ids) table.ids.add(id);
@@ -62,7 +97,7 @@ type InsertGuardOptions = {
   dialect: SqlDialect;
 };
 
-/** Whether the insert skips or updates a row that has one of its ids instead of failing. */
+/** Whether the insert skips or updates a row that has one of its ids, or no such row is left, instead of failing. */
 export function isGuardedInsert({
   table,
   idColumn,
@@ -73,5 +108,7 @@ export function isGuardedInsert({
 }: InsertGuardOptions): boolean {
   if (handlesIdConflict(source, idColumn, dialect)) return true;
   const checked = checks.get(table.key);
-  return checked !== undefined && (checked.readsWholeTable || ids.some((id) => checked.ids.has(id)));
+  if (checked === undefined) return false;
+  if (checked.isEmptied || (ids.length > 0 && ids.every((id) => checked.deletedIds.has(id)))) return true;
+  return checked.readsWholeTable || ids.some((id) => checked.ids.has(id));
 }

@@ -122,7 +122,7 @@ export function applyPreconditions(classified: ClassifiedFinding[], maxIds: MaxI
     }
     const max = maxIds.get(insert.table.key) ?? null;
     if (max !== null && max >= first && insert.ids.isGuarded) {
-      finding.message = `${finding.message}; production max(${column}) = ${max} >= ${first}, so production may have these rows; the insert skips or updates them (${LABEL})`;
+      finding.message = `${finding.message}; production max(${column}) = ${max} >= ${first}, so production may have these rows; the migration skips, updates or deletes them first (${LABEL})`;
       continue;
     }
     if (max !== null && max >= first) {
