@@ -23,7 +23,7 @@ const CLIENT_VISIBLE_INFO_IDS: ReadonlySet<string> = new Set([
 
 /**
  * oasdiff reports a breaking change inside an `allOf` (inherited DTOs, wrapped references) as a warning, because
- * another branch could make up for it. `settleAllOfChanges` says when none does.
+ * another branch could make up for it. `compareSpecs` says when none does.
  */
 const LOWERED_IN_ALL_OF = "all-of-not-flattened";
 
@@ -56,7 +56,7 @@ type ClassifyOptions = {
   revision: RefTree;
   baseSpec: FoundSpec;
   revisionSpec: FoundSpec;
-  /** Whether a change oasdiff cannot judge because of an `allOf` is a break; `undefined` when its level counts. */
+  /** Whether a change oasdiff cannot judge (`compareSpecs`) is a break; `undefined` when its level counts. */
   isBreak: (change: OasdiffChange) => boolean | undefined;
 };
 
