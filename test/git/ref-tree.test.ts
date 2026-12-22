@@ -108,6 +108,9 @@ describe("openRefTree", () => {
 
   it("says why git refuses a repository it does see", async () => {
     vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+    // GitHub-hosted runners trust every directory in the system configuration.
+    vi.stubEnv("GIT_CONFIG_SYSTEM", "/dev/null");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
     const result = await openRefTree({ repoDir: repo.dir, ref: "v1", side: "base", tempRoot });
     vi.unstubAllEnvs();
     expect(!result.ok && result.error).toContain(`git cannot read the repository at ${repo.dir}: `);
