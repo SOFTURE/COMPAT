@@ -159,16 +159,26 @@ function findDeclaredAlwaysSent(
   let typeName: string | undefined = operation.body.typeName;
   let member: TypeMember | undefined;
   for (const segment of memberPath) {
-    if (typeName === undefined) return undefined;
+    // A type of that name may also be declared elsewhere, and then its members prove nothing.
+    if (typeName === undefined || !model.typeValues.has(typeName)) return undefined;
     member = model.types.get(typeName)?.get(segment);
     if (member === undefined) return undefined;
     typeName = member.typeName;
   }
   if (member === undefined) return undefined;
+  return isAlwaysSent(model, member, rule) ? member : undefined;
+}
+
+/** Whether the declared type leaves no room for an omitted value or, for `not-nullable`, for `null`. */
+function isAlwaysSent(model: ClientModel, member: TypeMember, rule: "required" | "not-nullable"): boolean {
   // An omitted property can reach the server as null, so the not-nullable rule needs it always sent too.
-  if (member.isOptional) return undefined;
-  if (rule === "not-nullable" && member.isNullable) return undefined;
-  return member;
+  if (member.isOptional) return false;
+  if (rule === "not-nullable" && member.isNullable) return false;
+  // `null` or `undefined` may come in through a name: an alias, or a type nobody read.
+  return member.valueTypes.every((name) => {
+    const value = model.typeValues.get(name);
+    return value !== undefined && !value.isUndefinable && (rule === "required" || !value.isNullable);
+  });
 }
 
 function toProofEvidence(usage: ClientRefUsage, proof: SentProof): Evidence[] {

@@ -4,21 +4,19 @@ import { type ClientPackages, createNameResolver, type NameResolver } from "./mo
 import { findPossibleChange, isWritten } from "./name-uses.js";
 import {
   findNamedMembers,
-  isPunctuation,
   readDeclaredNames,
   readDeclaredTypeNames,
   readHiddenWords,
   readLiteralTypes,
   readTypeParameters,
-  readTypeShape,
   readTypes,
   readUnreadWords,
-  type Scan,
   scanSource,
   type TypeMember,
-  UNREAD_TYPE,
 } from "./read-typescript-client.js";
 import { readZodTypes } from "./read-zod-types.js";
+import { isPunctuation, readTypeShape, type Scan, UNREAD_TYPE } from "./type-shape.js";
+import { NON_NULLISH_TYPES } from "./type-values.js";
 
 /** One file of a client's own sources. */
 export type SourceFile = { path: string; text: string };
@@ -277,23 +275,6 @@ function findAmbiguousTypeNames(files: File[], query: SentQuery): Set<string> {
   }
   return ambiguous;
 }
-
-/** Type names that never hold `null` or `undefined`, and the modifiers and containers a type may wrap them in. */
-const NON_NULLISH_TYPES = new Set([
-  "string",
-  "number",
-  "boolean",
-  "bigint",
-  "symbol",
-  "object",
-  "true",
-  "false",
-  "readonly",
-  "Date",
-  "Record",
-  "Map",
-  "Set",
-]);
 
 /**
  * Whether every name a value may come from is a type the reader knows to hold neither `null` nor `undefined`: a

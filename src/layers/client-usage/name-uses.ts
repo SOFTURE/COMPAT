@@ -1,5 +1,5 @@
 import type { Token } from "../persisted-enums/tokenize.js";
-import { isPunctuation, type Scan } from "./read-typescript-client.js";
+import { isPunctuation, type Scan } from "./type-shape.js";
 
 const OPENERS = new Set(["(", "[", "{"]);
 const VARIABLES = new Set(["const", "let", "var"]);

@@ -169,6 +169,98 @@ export interface MedicationBase { name: string }
     });
   });
 
+  describe("a declared type whose every part must be accounted for", () => {
+    /** The class of a finding on `value` of `POST /api/pets`, whose generated type is `type`. */
+    const refine = (type: string, id: string, declarations = "", path = "value") => {
+      const model = readTypescriptClient(`
+${declarations}
+export interface CreatePet { value: ${type}; }
+export const createPet = (createPet: CreatePet, options?: Options) => {
+  return customInstance<void>({ url: \`/api/pets\`, method: 'POST', data: createPet }, options);
+};
+`);
+      const changed = finding({
+        id,
+        subject: "POST /api/pets",
+        message: `the request property \`${path}\` changed`,
+      });
+      return refineFindings([changed], [usage({ model })]).revisions[0]?.finding.class;
+    };
+    const OBJECT = "export const Status = { Active: 'Active', Sold: 'Sold' } as const;";
+    const VALUES = "typeof Status[keyof typeof Status]";
+
+    it.each([
+      ["an orval enum that may be null", "Status", `export type Status = ${VALUES} | null;\n${OBJECT}`],
+      ["a union of literals with null", "Status", 'export type Status = "Active" | "Sold" | null;'],
+      ["an alias of a nullable type", "Nick", "export type Nick = string | null;"],
+      [
+        "an alias of a nullable alias",
+        "Name",
+        "export type Nick = string | null\nexport type Name =\n  | Nick\n  | number\n",
+      ],
+      ["a utility type of a nullable alias", "Partial<Nick>", "export type Nick = { a: string } | null;"],
+      ["parentheses around a nullable alias", "(Nick)", "export type Nick = string | null;"],
+    ])("keeps a not-nullable finding for %s, but not a required one", (_, type, declarations) => {
+      expect(refine(type, "request-property-became-not-nullable", declarations)).toBe("breaking");
+      expect(refine(type, "request-property-became-required", declarations)).toBe("safe");
+    });
+
+    it.each([
+      ["an alias that may be undefined", "Nick", "export type Nick = string | undefined;"],
+      ["a generic alias that adds null", "Nullable<string>", "export type Nullable<T> = T | null;"],
+      ["any", "any", ""],
+      ["unknown", "unknown", ""],
+      ["an indexed access", 'Pet["name"]', "export interface Pet { name?: string }"],
+      ["an imported type", "Status", 'import type { Status } from "./status";'],
+      ["an imported type named like a global one", "Date", 'import { Date } from "./dates";'],
+      ["a type nobody declares", "Status", ""],
+      ["an alias of an imported type", "Name", 'import { Nick } from "./nick";\ntype Name = Nick;'],
+      ["a conditional type", "Name", "type Name = Flags extends string ? string : null;"],
+      ["a type declared twice", "Name", "type Name = string;\nnamespace B { type Name = string; }"],
+      ["an alias of itself", "Name", "type Name = Name;"],
+      [
+        "values of an object that are no literals",
+        "Status",
+        `type Status = ${VALUES};\nconst Status = { a: A };`,
+      ],
+    ])("keeps both findings for %s", (_, type, declarations) => {
+      expect(refine(type, "request-property-became-not-nullable", declarations)).toBe("breaking");
+      expect(refine(type, "request-property-became-required", declarations)).toBe("breaking");
+    });
+
+    it("reads a type parameter as unknown, even with a type of its name", () => {
+      const declarations = "export interface T { a: string }\nexport interface Page<T> { item: T }";
+      expect(refine("Page", "request-property-became-required", declarations, "value/item")).toBe("breaking");
+    });
+
+    it.each([
+      ["an alias of a primitive", "PetId", "export type PetId = string;"],
+      ["an alias chain without semicolons", "PetId", "export type Id = string\nexport type PetId = Id\n"],
+      ["an interface", "Pet", "export interface Pet { name?: string }"],
+      ["a class", "Pet", "export class Pet { name?: string; }"],
+      ["an object type", "Pet", "export type Pet = { name?: string | null };"],
+      ["an intersection", "Pet", "interface Base { a: string }\nexport type Pet = Base & { name?: string };"],
+      ["a union of object types", "Pet", "interface Cat {}\ninterface Dog {}\ntype Pet = (Cat & Dog) | Dog;"],
+      ["an enum", "Status", "export enum Status { Active = 0, Sold = 1 }"],
+      ["a union of string literals", "Status", 'export type Status = "Active" | "Sold";'],
+      ["a union of numbers", "Status", "export type Status = 0 | 1 | -1;"],
+      ["an orval enum", "Status", `export type Status = ${VALUES};\n\n${OBJECT}`],
+      [
+        "an orval enum with parentheses",
+        "Status",
+        `export type Status = (typeof Status)[keyof typeof Status];\n${OBJECT}`,
+      ],
+      ["an alias of an array of nullable items", "Tags", "type Tag = string | null;\ntype Tags = Tag[];"],
+      ["a file, a date and a record", "Blob | Date | Record<string, unknown>", ""],
+      ["a moment of the date library", "moment.Moment", "import * as moment from 'moment';"],
+      ["a luxon date", "DateTime", 'import { DateTime, Duration } from "luxon";'],
+      ["an array of dictionaries", "{ [key: string]: string | null | undefined; }[]", ""],
+    ])("still proves %s", (_, type, declarations) => {
+      expect(refine(type, "request-property-became-not-nullable", declarations)).toBe("safe");
+      expect(refine(type, "request-property-became-required", declarations)).toBe("safe");
+    });
+  });
+
   describe("call sites that always send the property (issue #75)", () => {
     const allOf = notNullable("allOf[subschema #2]/daysOfWeek");
     const GENERATED = `

@@ -3,7 +3,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import { ok, type Result } from "../../result.js";
 import { isRecord, parseJson } from "../dependencies/lockfile.js";
 import type { Token } from "../persisted-enums/tokenize.js";
-import { isPunctuation, type Scan } from "./read-typescript-client.js";
+import { isPunctuation, type Scan } from "./type-shape.js";
 
 const SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 /** Versions that point into the repository, so the package is the client's own code. */

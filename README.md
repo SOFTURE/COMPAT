@@ -517,6 +517,10 @@ What changes, per `openapi` finding of the client's API that is not accepted and
 - `request-property-became-required`, `new-required-request-property` or `request-property-became-not-nullable`, and
   every calling ref always sends the property (the typed body parameter is not optional and the property is declared
   without `?`, and also without `null` for the not-nullable rule) → `safe`, with the declarations as evidence.
+  The generated client has to account for every part of that type: an alias (`type PetId = string`), an enum or a class
+  is followed to its declaration, and one that adds `null` or `undefined` (`type Status = ... | null`, as orval writes
+  a nullable enum) counts as such. `any`, an imported type (but the classes of moment, dayjs, luxon and js-joda), an
+  indexed access (`Pet["name"]`), a conditional type, a type parameter and a name declared twice prove nothing.
   `allOf[...]` segments of the property path are skipped (a generated client flattens allOf into one type or an
   intersection `A & B`, whose members the reader merges); under `oneOf[...]` or `anyOf[...]` the class stays.
   A client generated from the base spec declares the property as the base allowed it (`prop?: T`), so with `sources`

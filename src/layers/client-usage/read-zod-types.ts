@@ -1,5 +1,6 @@
 import type { Token } from "../persisted-enums/tokenize.js";
-import { isPunctuation, type Scan, type TypeMember } from "./read-typescript-client.js";
+import type { TypeMember } from "./read-typescript-client.js";
+import { isPunctuation, type Scan } from "./type-shape.js";
 
 /** `z.infer` and `z.output` give the parsed value, `z.input` what the schema accepts. */
 type Side = "input" | "output";

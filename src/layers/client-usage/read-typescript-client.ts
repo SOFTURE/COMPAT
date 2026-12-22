@@ -1,6 +1,8 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { createLineLocator } from "../text.js";
 import { HTTP_METHODS, type HttpMethod, normalizePath } from "./paths.js";
+import { countClosedAngles, findGenericEnd, isPunctuation, readTypeShape, type Scan } from "./type-shape.js";
+import { readTypeValues, type TypeValue } from "./type-values.js";
 
 /** One HTTP call a generated client can make. `method` is `*` when no method could be read for the path. */
 export type ClientOperation = {
@@ -39,6 +41,8 @@ export type ClientModel = {
   types: Map<string, Map<string, TypeMember>>;
   /** Enums and unions of literals (`type Kind = "a" | "b"`): named types that never hold `null` or `undefined`. */
   literalTypes: Set<string>;
+  /** What a value of each type name may be besides its type; a name the reader cannot account for is missing. */
+  typeValues: Map<string, TypeValue>;
   /**
    * Client functions that other code of the generated client names: a hook or a wrapper around the call
    * (`useCreatePet` around `createPet`, `addPet` around `addPetRaw`). The client's own code reaches such
@@ -73,16 +77,6 @@ const PATH_LITERAL = /^\/[A-Za-z0-9_\-.~/{}$?=&%:@]+$/;
 const LEADING_HOLES = /^(\$\{\})+(?=\/)/;
 /** Variables and keys that hold a request URL: `const url = ...`, `let url_ = ...`, `{ url: ... }`. */
 const URL_NAME = /^(url|uri|path|endpoint)_?$/i;
-
-export type Scan = {
-  tokens: Token[];
-  /** Index of the matching bracket for `(`, `{`, `[` and their closers; -1 for other tokens. */
-  match: Int32Array;
-  /** Index of the innermost `{` enclosing each token; -1 at the top level. */
-  block: Int32Array;
-  /** Index of the innermost `(` enclosing each token; -1 when none. */
-  paren: Int32Array;
-};
 
 function scan(text: string): Scan {
   return scanTokens(tokenize(text, "typescript"));
@@ -146,17 +140,9 @@ export function scanTokens(tokens: Token[]): Scan {
   return { tokens, match, block, paren };
 }
 
-export const isPunctuation = (token: Token | undefined, text: string) =>
-  token?.kind === "punctuation" && token.text === text;
-
 function toMethod(text: string | undefined): HttpMethod | undefined {
   const lower = text?.toLowerCase();
   return (HTTP_METHODS as readonly string[]).includes(lower ?? "") ? (lower as HttpMethod) : undefined;
-}
-
-/** How many type argument lists the token closes: `>>` is one token. */
-function countClosedAngles(token: Token | undefined): number {
-  return token?.kind === "punctuation" && /^>+$/.test(token.text) ? token.text.length : 0;
 }
 
 /** Skips a generic argument list that ends at `close` (a `>` or `>>`), returning the index of its `<`. */
@@ -405,110 +391,6 @@ function findListEnd(s: Scan, start: number, close: number): number {
     else if (token.text === "," && angles === 0) return index;
   }
   return close;
-}
-
-type TypeShape = {
-  typeName?: string;
-  isNullable: boolean;
-  isUndefinable: boolean;
-  /** See `TypeMember.valueTypes`. */
-  valueTypes: string[];
-};
-
-const ARRAY_TYPES = new Set(["Array", "ReadonlyArray"]);
-
-/** Stands for a type the reader does not read: no type has this name, so it proves nothing. */
-export const UNREAD_TYPE = "?";
-
-/** The parts of a type at a top-level `|` or `&`; brackets and type arguments keep their own. */
-function splitType(tokens: Token[], separator: "|" | "&"): Token[][] {
-  const parts: Token[][] = [[]];
-  let depth = 0;
-  for (const token of tokens) {
-    if (token.kind === "punctuation") {
-      if ("([{<".includes(token.text)) depth++;
-      else if (")]}".includes(token.text) || countClosedAngles(token) > 0) {
-        depth = Math.max(0, depth - token.text.length);
-      } else if (token.text === separator && depth === 0) {
-        parts.push([]);
-        continue;
-      }
-    }
-    parts.at(-1)?.push(token);
-  }
-  return parts.filter((part) => part.length > 0);
-}
-
-/** Whether the bracket (or `<`) that opens the tokens is closed by their last token. */
-function isOneGroup(tokens: Token[]): boolean {
-  let depth = 0;
-  for (const [index, token] of tokens.entries()) {
-    if (token.kind !== "punctuation") continue;
-    if ("([{<".includes(token.text)) depth++;
-    else if (")]}".includes(token.text) || countClosedAngles(token) > 0) depth -= token.text.length;
-    if (depth <= 0) return depth === 0 && index === tokens.length - 1;
-  }
-  return false;
-}
-
-/**
- * The names one alternative's value may come from; none for `Foo[]`, `Array<Foo>`, `{ ... }`, a tuple and a
- * literal. Only these forms and a plain name with type arguments are read. An indexed access (`Dto["days"]`), a
- * conditional or mapped type, `typeof`, `keyof`, a function type and anything else is `UNREAD_TYPE`.
- */
-function readValueTypes(alternative: Token[]): string[] {
-  const parts = splitType(alternative, "&");
-  if (parts.length > 1) return parts.flatMap(readValueTypes);
-  const tokens = alternative[0]?.text === "readonly" ? alternative.slice(1) : alternative;
-  const [first] = tokens;
-  if (first === undefined) return [UNREAD_TYPE];
-  if (tokens.length === 1 && (first.kind === "string" || first.kind === "number")) return [];
-  if (isPunctuation(tokens.at(-1), "]") && isPunctuation(tokens.at(-2), "[")) {
-    const element = tokens.slice(0, -2);
-    // `keyof T[]` or `A extends B ? C : D[]` only end like an array.
-    const isElement = isOneGroup(element) || !readValueTypes(element).includes(UNREAD_TYPE);
-    return isElement ? [] : [UNREAD_TYPE];
-  }
-  if ((isPunctuation(first, "{") || isPunctuation(first, "[")) && isOneGroup(tokens)) return [];
-  const names: string[] = [];
-  let index = 0;
-  while (tokens[index]?.kind === "identifier") {
-    names.push((tokens[index] as Token).text);
-    index++;
-    if (!isPunctuation(tokens[index], ".")) break;
-    index++;
-  }
-  const rest = tokens.slice(index);
-  const isName = names.length > 0 && !isPunctuation(tokens[index - 1], ".");
-  if (!isName || (rest.length > 0 && !(isPunctuation(rest[0], "<") && isOneGroup(rest)))) {
-    return [UNREAD_TYPE];
-  }
-  return names.length === 1 && ARRAY_TYPES.has(first.text) ? [] : names;
-}
-
-/** Reads `Foo`, `Foo[]`, `Array<Foo>`, `Foo | null | undefined`; anything else has no type name. */
-export function readTypeShape(tokens: Token[]): TypeShape {
-  const isNullable = tokens.some((token) => token.kind === "identifier" && token.text === "null");
-  const isUndefinable = tokens.some((token) => token.kind === "identifier" && token.text === "undefined");
-  const named = splitType(tokens, "|").filter(
-    (alternative) =>
-      !(alternative.length === 1 && ["null", "undefined"].includes(alternative[0]?.text ?? "")),
-  );
-  const shape: TypeShape = {
-    isNullable,
-    isUndefinable,
-    valueTypes: [...new Set(named.flatMap(readValueTypes))],
-  };
-  if (named.length !== 1) return shape;
-  const texts = (named[0] as Token[]).map((token) => token.text);
-  const [first] = texts;
-  if (first === undefined || (named[0] as Token[])[0]?.kind !== "identifier") return shape;
-  if (texts.length === 1) return { ...shape, typeName: first };
-  if (texts.length === 3 && texts[1] === "[" && texts[2] === "]") return { ...shape, typeName: first };
-  if (texts.length === 4 && first === "Array" && texts[1] === "<" && texts[3] === ">") {
-    return { ...shape, typeName: texts[2] as string };
-  }
-  return shape;
 }
 
 /** Which parameter a call sends as its body: one named in `JSON.stringify(x)`, `data: x`, `body: x`, or one called `body`. */
@@ -1060,16 +942,6 @@ export function readTypeParameters(s: Scan): Set<string> {
   return names;
 }
 
-function findGenericEnd(tokens: Token[], open: number): number {
-  let depth = 0;
-  for (let index = open; index < tokens.length; index++) {
-    if (isPunctuation(tokens[index], "<")) depth++;
-    depth -= countClosedAngles(tokens[index]);
-    if (depth <= 0) return index;
-  }
-  return tokens.length;
-}
-
 /**
  * Reads a generated TypeScript client (NSwag, swaggie, orval, axios or fetch style, openapi-typescript
  * `paths`). Every path literal becomes an operation; one whose method cannot be read gets `*`, so a
@@ -1086,16 +958,23 @@ export function readTypescriptClient(text: string): ClientModel {
       unreadUrls: findUnreadUrls(s, read.read),
       types: new Map(),
       literalTypes: new Set(),
+      typeValues: new Map(),
       referencedFunctions: new Set(),
       wrappers: new Map(),
     };
   }
   const referencedFunctions = findReferencedFunctions(s, read);
+  const literalTypes = readLiteralTypes(s);
   return {
     operations: read.operations,
     unreadUrls: findUnreadUrls(s, read.read),
     types: readTypes(s),
-    literalTypes: readLiteralTypes(s),
+    literalTypes,
+    typeValues: readTypeValues(s, {
+      declared: readDeclaredTypeNames(s),
+      literalTypes,
+      typeParameters: readTypeParameters(s),
+    }),
     referencedFunctions,
     wrappers: findWrappers(s, referencedFunctions),
   };

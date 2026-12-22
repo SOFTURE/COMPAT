@@ -97,6 +97,19 @@ describe("refineRollbackFindings", () => {
     ).toContain("gets requests without `latitude` from b2b@2.3.7");
   });
 
+  it.each([
+    ["an alias that may be null", "export type City = string | null;", "rollback-risk"],
+    ["an imported type", 'import type { City } from "./city";', "rollback-risk"],
+    ["an alias of a primitive", "export type City = string;", undefined],
+  ])("reads a property typed by %s in the revision build", (_, declaration, expected) => {
+    const model = readTypescriptClient(`${CLIENT.replace("city: string", "city: City")}${declaration}`);
+    const [revision] = refineRollbackFindings(
+      [widening("request-property-became-nullable", "city")],
+      [usage({ model })],
+    );
+    expect(revision?.finding.class).toBe(expected);
+  });
+
   it("marks a widening without a property proof as rollback-risk whenever the revision build calls it", () => {
     const finding = createFinding("safe", {
       layer: "openapi",
