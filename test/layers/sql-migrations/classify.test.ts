@@ -582,6 +582,85 @@ describe("classifyMigrations columns added by the new migrations", () => {
     expect(changesOf([add, later], dialect)[0]).toBe("add-column safe 0002: t.c");
   });
 
+  it("makes later changes of an added column safe, through renames of the column and its table", () => {
+    const items = classify([
+      migration("0002", 'ALTER TABLE "users" ADD COLUMN "nick" text;'),
+      migration("0003", 'ALTER TABLE "users" RENAME COLUMN "nick" TO "alias";'),
+      migration("0004", 'ALTER TABLE "users" ALTER COLUMN "alias" SET DATA TYPE varchar(40);'),
+      migration("0005", "ALTER TABLE users RENAME TO people;\nALTER TABLE people DROP COLUMN alias;"),
+    ]);
+    expect(summary(items)).toEqual([
+      "add-column safe 0002: users.nick",
+      "rename-column safe 0003: users.nick",
+      "change-column-type safe 0004: users.alias",
+      "rename-table breaking 0005: users",
+      "drop-column safe 0005: people.alias",
+    ]);
+    expect(items[1]?.finding.message).toBe(
+      "renames column users.nick; the column is added by these migrations, so no old build uses it",
+    );
+  });
+
+  it("makes a T-SQL type change of an added column safe unless it adds NOT NULL", () => {
+    const sql = [
+      "ALTER TABLE t ADD a int NULL, b int NOT NULL DEFAULT 0",
+      "ALTER TABLE t ALTER COLUMN a bigint NULL",
+      "ALTER TABLE t ALTER COLUMN b bigint NOT NULL",
+      "ALTER TABLE t ALTER COLUMN a bigint NOT NULL",
+      "EXEC sp_rename 't.a', 'c', 'COLUMN'",
+    ].join("\n");
+    expect(changesOf([sql], "sqlserver").slice(2)).toEqual([
+      "alter-column safe 0002: t.a",
+      "alter-column safe 0002: t.b",
+      "alter-column breaking 0002: t.a",
+      "rename-column safe 0002: t.a",
+    ]);
+  });
+
+  it("keeps SET NOT NULL on an added column breaking", () => {
+    const sql = "ALTER TABLE t ADD c int; ALTER TABLE t ALTER c SET NOT NULL;";
+    expect(changesOf([sql])[1]).toBe("set-not-null breaking 0002: t.c");
+  });
+
+  it.each<[string, SqlDialect, string]>([
+    ["IF NOT EXISTS", "postgres", "ALTER TABLE t ADD COLUMN IF NOT EXISTS c int;"],
+    [
+      "a DO block",
+      "postgres",
+      "DO $$ BEGIN ALTER TABLE t ADD c int; EXCEPTION WHEN duplicate_column THEN NULL; END $$;",
+    ],
+    ["COL_LENGTH", "sqlserver", "IF COL_LENGTH('t', 'c') IS NULL\nBEGIN\n  ALTER TABLE t ADD c int;\nEND;"],
+    [
+      "a variable",
+      "sqlserver",
+      "DECLARE @n int = (SELECT COUNT(*) FROM sys.columns WHERE name = 'c')\nIF @n = 0\n  ALTER TABLE t ADD c int;",
+    ],
+  ])("keeps the class of later changes when %s says the column may exist", (_name, dialect, add) => {
+    const found = changesOf([`${add}\nALTER TABLE t DROP COLUMN c;`], dialect);
+    expect(found).toEqual(["add-column safe 0002: t.c", "drop-column breaking 0002: t.c"]);
+  });
+
+  it("keeps the class of later changes when an older column had the name", () => {
+    const sql = [
+      "ALTER TABLE t ADD total_new int;",
+      "ALTER TABLE t DROP COLUMN total;",
+      "ALTER TABLE t RENAME COLUMN total_new TO total;",
+      "ALTER TABLE t ALTER COLUMN total TYPE bigint;",
+      "ALTER TABLE t DROP COLUMN old;",
+      "ALTER TABLE t ADD old int;",
+      "ALTER TABLE t DROP COLUMN old;",
+    ];
+    expect(changesOf([sql.join("\n")])).toEqual([
+      "add-column safe 0002: t.total_new",
+      "drop-column breaking 0002: t.total",
+      "rename-column safe 0002: t.total_new",
+      "change-column-type breaking 0002: t.total",
+      "drop-column breaking 0002: t.old",
+      "add-column safe 0002: t.old",
+      "drop-column breaking 0002: t.old",
+    ]);
+  });
+
   it("does not report a dropped default on a table the new migrations create", () => {
     const sql =
       "CREATE TABLE t (id int); ALTER TABLE t ADD c int NOT NULL DEFAULT 0; ALTER TABLE t ALTER c DROP DEFAULT;";

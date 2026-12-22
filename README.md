@@ -726,7 +726,9 @@ A table or column name may hold the placeholder of a migration tool: `${schema}`
 know whose name still cannot be read (`ALTER TABLE :schema.users ...`, `EXEC sp_rename @old, @new`) is `unreadable-sql`.
 
 Statements on a table created by the same set of new migrations are `safe`, unless the base's migrations already left
-that table behind (a guarded `CREATE TABLE` then changes nothing). A column that these migrations add as NOT
+that table behind (a guarded `CREATE TABLE` then changes nothing). So are dropping, renaming or changing the type of a
+column that these migrations add, unless the column may be older (`ADD COLUMN IF NOT EXISTS`, an add behind a condition,
+or a name that an older column had); making it NOT NULL keeps its class. A column that these migrations add as NOT
 NULL with a default, and whose default they drop later (`DROP DEFAULT`, or `DROP CONSTRAINT` of the named default in
 T-SQL), is `add-required-column`, like one added without a default.
 

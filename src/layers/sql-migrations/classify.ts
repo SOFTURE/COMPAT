@@ -4,6 +4,7 @@ import type { SqlName } from "../../sql/identifiers.js";
 import { type SqlDialect, type SqlStatement, splitStatements, splitTsqlLines } from "../../sql/statements.js";
 import {
   type AddedColumns,
+  isAddedColumnChange,
   reportRequiredColumns,
   trackColumnRule,
   trackDefaultChange,
@@ -95,6 +96,11 @@ type Walk = { order: number; definedAt: Map<string, number> };
 function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): LocatedMatch[] {
   const identityInsertTables = new Set<string>();
   const located: LocatedMatch[] = [];
+  /** Lowercase words of the T-SQL statements that may decide whether a later one runs. */
+  const checkedWords = new Set<string>();
+  /** Whether a column is added only where it is missing: Postgres needs a `DO` block, T-SQL an `IF` that names it. */
+  const isGuarded = (column: string, depth: number): boolean =>
+    dialect === "postgres" ? depth > 0 : getWords(column).every((word) => checkedWords.has(word));
   const visitParts = (statement: SqlStatement, line: number, depth: number): void => {
     const parts = dialect === "sqlserver" ? splitTsqlLines(statement) : [statement];
     for (const part of parts) visit(part, line + part.line - statement.line, depth);
@@ -104,6 +110,9 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     const defaultChanges = matchDefaultChanges(statement.sql, dialect);
     const defined = getDefinedObject(statement.sql, dialect);
     if (defined !== null) walk.definedAt.set(defined, walk.order);
+    if (dialect === "sqlserver" && TSQL_CHECK.test(statement.sql)) {
+      for (const word of getWords(statement.sql)) checkedWords.add(word);
+    }
     for (const match of matchStatement(statement.sql, dialect, {
       identityInsertTables,
       isNested: depth > 0,
@@ -112,6 +121,9 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
         if (match.isEnabled) identityInsertTables.add(match.table.key);
         else identityInsertTables.delete(match.table.key);
       } else if (match.kind === "rule" || match.kind === "sequence-reset") {
+        if (match.kind === "rule" && match.mayExist === false && isGuarded(match.column ?? "", depth)) {
+          match.mayExist = true;
+        }
         if (!isSessionTable(match.table, dialect)) located.push({ match, line, order: walk.order });
       } else if (depth < MAX_NESTING) {
         const nestedLine =
@@ -127,6 +139,13 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
   };
   for (const statement of migration.statements) visitParts(statement, statement.line, 0);
   return located;
+}
+
+/** T-SQL statements that hold a condition or prepare the value of one. */
+const TSQL_CHECK = /^(?:IF|WHILE|DECLARE|SET|SELECT)\b/i;
+
+function getWords(text: string): string[] {
+  return text.toLowerCase().match(/[\p{L}\p{N}_$#@]+/gu) ?? [];
 }
 
 function countNewlines(text: string): number {
@@ -194,10 +213,10 @@ type AdditiveRuleId = (typeof ADDITIVE_RULE_IDS)[number];
 const ADDITIVE_RULES: ReadonlySet<RuleId> = new Set(ADDITIVE_RULE_IDS);
 
 /**
- * What a statement does, without its risk, for findings on a table created by the same migrations:
- * no old build uses that table, so the risk text of the rule does not apply.
+ * What a statement does, without its risk, for findings on a table or column made by the same migrations:
+ * no old build uses it, so the risk text of the rule does not apply.
  */
-const NEW_TABLE_ACTIONS: Record<Exclude<RuleId, AdditiveRuleId>, string> = {
+const NEW_OBJECT_ACTIONS: Record<Exclude<RuleId, AdditiveRuleId>, string> = {
   "add-required-column": "adds required column",
   "add-unique-index": "adds a unique index on",
   "add-constraint": "adds a constraint on",
@@ -280,7 +299,8 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
 
       const isRedefined =
         match.droppedObject !== undefined && (walk.definedAt.get(match.droppedObject) ?? 0) > order;
-      const finding = buildFinding({ options, migration, match, evidence, isNewTable, isRedefined });
+      const newObject = isNewTable ? "table" : isAddedColumnChange(addedColumns, match) ? "column" : null;
+      const finding = buildFinding({ options, migration, match, evidence, newObject, isRedefined });
       // Columns of a table created by these migrations need no tracking: no old build uses the table.
       if (tableKey !== null && !created.has(tableKey)) {
         trackColumnRule(addedColumns, { match, finding, evidence });
@@ -331,8 +351,16 @@ function findSequenceMove({ table, ids, lastOrder, resets }: MergedInsert): Loca
   );
 }
 
-function describeNewTableFinding(ruleId: Exclude<RuleId, AdditiveRuleId>, object: string): string {
-  return `${NEW_TABLE_ACTIONS[ruleId]} ${object}; the table is created by these migrations, so no old build uses it`;
+/** What a statement changes that the same migrations made, so no old build uses it; `null` for anything older. */
+type NewObject = "table" | "column" | null;
+
+function describeNewObjectFinding(
+  ruleId: Exclude<RuleId, AdditiveRuleId>,
+  object: string,
+  newObject: "table" | "column",
+): string {
+  const origin = newObject === "table" ? "the table is created" : "the column is added";
+  return `${NEW_OBJECT_ACTIONS[ruleId]} ${object}; ${origin} by these migrations, so no old build uses it`;
 }
 
 function isAdditiveRule(ruleId: RuleId): ruleId is AdditiveRuleId {
@@ -344,7 +372,7 @@ type BuildFindingOptions = {
   migration: Migration;
   match: RuleMatch;
   evidence: Evidence;
-  isNewTable: boolean;
+  newObject: NewObject;
   isRedefined: boolean;
 };
 
@@ -353,17 +381,17 @@ function buildFinding({
   migration,
   match,
   evidence,
-  isNewTable,
+  newObject,
   isRedefined,
 }: BuildFindingOptions): Finding {
   const id = isRedefined ? "object-redefined" : match.rule;
-  const message = getFindingMessage(id, match, isNewTable);
+  const message = getFindingMessage(id, match, newObject);
   return {
     layer: SQL_MIGRATIONS_LAYER,
     scope: options.sourceName,
     id,
     subject: `${migration.id}: ${match.object}`,
-    class: isNewTable ? "safe" : RULE_CLASSES[id],
+    class: newObject !== null ? "safe" : RULE_CLASSES[id],
     message,
     evidence: [evidence],
   };
@@ -373,8 +401,10 @@ function buildEvidence({ revision }: ClassifyOptions, migration: Migration, line
   return { side: revision.side, ref: revision.ref, commit: revision.commit, path: migration.path, line };
 }
 
-function getFindingMessage(id: RuleId, match: RuleMatch, isNewTable: boolean): string {
-  if (isNewTable && !isAdditiveRule(id)) return describeNewTableFinding(id, match.object);
+function getFindingMessage(id: RuleId, match: RuleMatch, newObject: NewObject): string {
+  if (newObject !== null && !isAdditiveRule(id)) {
+    return describeNewObjectFinding(id, match.object, newObject);
+  }
   if (id === "object-redefined") {
     return `drops and creates ${match.object} again: old builds get the new definition; check that it still gives them what they expect`;
   }

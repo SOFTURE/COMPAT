@@ -63,6 +63,8 @@ export type RuleMatch = {
   isRequired?: boolean;
   /** `add-column` only: the name of the constraint that holds the column's default (T-SQL). */
   defaultConstraint?: string;
+  /** `add-column` and `add-required-column` only: the column may exist already (`IF NOT EXISTS`, or behind a condition). */
+  mayExist?: boolean;
   /** `rename-column` only: the new name, unquoted. */
   renamedColumn?: string;
   /** `rename-table` only: the new name. */
@@ -241,6 +243,7 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
   const object = columnObject(table, name);
   // Keywords inside strings or quoted names (`COLLATE "default"`, `CHECK (c <> 'NOT NULL')`) do not count.
   const definition = maskLiterals(column[2] as string, dialect);
+  const mayExist = /^(?:COLUMN\s+)?IF\s+NOT\s+EXISTS\b/i.test(body);
   const isRequired = /\bNOT\s+NULL\b|\bPRIMARY\s+KEY\b/i.test(definition);
   const hasValue =
     /\bDEFAULT\b|\bIDENTITY\b|\bGENERATED\b/i.test(definition) ||
@@ -250,11 +253,14 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
     /^AS\s*\(/i.test(definition);
   if (isRequired && !hasValue) {
     return [
-      columnRule("add-required-column", {
-        table,
-        column: name,
-        message: `adds ${object} as NOT NULL without a default: inserts by old builds do not set it and fail`,
-      }),
+      {
+        ...columnRule("add-required-column", {
+          table,
+          column: name,
+          message: `adds ${object} as NOT NULL without a default: inserts by old builds do not set it and fail`,
+        }),
+        mayExist,
+      },
     ];
   }
   const constraintName = NAMED_DEFAULT.exec(column[2] as string);
@@ -262,6 +268,7 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
     {
       ...columnRule("add-column", { table, column: name, message: `adds ${object}; old builds ignore it` }),
       isRequired,
+      mayExist,
       ...(constraintName ? { defaultConstraint: unquoteIdentifier(constraintName[1] as string) } : {}),
     },
   ];
