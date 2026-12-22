@@ -4,6 +4,7 @@ import type { FindingRevision } from "../layer.js";
 import { OPENAPI_LAYER } from "../openapi/classify.js";
 import { CLIENT_USAGE_LAYER } from "./config.js";
 import { findSentLiterals, type SentSite, type SentStop, type SourceFile } from "./find-sent-literals.js";
+import type { ClientPackages } from "./module-names.js";
 import { isSamePath, parseOperation } from "./paths.js";
 import {
   ANY_CALLER,
@@ -34,8 +35,8 @@ export type ClientRefUsage = {
   sourceIdentifiers?: Set<string>;
   /** The client's own sources; `undefined` when none are configured. */
   sources?: SourceFile[];
-  /** Packages this ref installs from a registry; `undefined` when its manifests do not tell. */
-  installedPackages?: ReadonlySet<string> | undefined;
+  /** The packages this ref installs and declares; `undefined` when its manifests do not tell. */
+  packages?: ClientPackages | undefined;
   /** Branch sites in the client's own sources per enum branch target key; `undefined` without sources. */
   branches?: Map<string, { path: string; line: number }[]>;
   /** Set for a client deployed with the server: this ref only runs in tabs opened before the deploy. */
@@ -127,7 +128,8 @@ export function findAlwaysSent(
     memberPath,
     clientTypes: usage.model.types,
     clientLiteralTypes: usage.model.literalTypes,
-    installedPackages: usage.installedPackages,
+    clientPath: usage.clientPath,
+    packages: usage.packages,
   });
   return sites.ok ? ok({ by: "call-sites", sites: sites.value }) : sites;
 }

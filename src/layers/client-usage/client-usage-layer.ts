@@ -11,9 +11,9 @@ import {
   type ClientUsageConfig,
   clientUsageConfigSchema,
 } from "./config.js";
-import { readInstalledPackages } from "./external-packages.js";
 import { type BranchTarget, findEnumBranches } from "./find-enum-branches.js";
 import type { SourceFile } from "./find-sent-literals.js";
+import { readClientPackages } from "./module-names.js";
 import { readIdentifiers, readTypescriptClient } from "./read-typescript-client.js";
 import { type ClientRefUsage, formatRefs, isCalled, refineFindings } from "./refine.js";
 import { findExposedFindings, getBranchKey, refineExposedFindings, toBranchTarget } from "./refine-enums.js";
@@ -229,9 +229,9 @@ async function readClientRef(
     if (!sources.ok) return sources;
     usage.sourceIdentifiers = sources.value.identifiers;
     usage.sources = sources.value.files;
-    const installed = await readInstalledPackages(tree);
-    if (!installed.ok) return installed;
-    usage.installedPackages = installed.value;
+    const packages = await readClientPackages(tree);
+    if (!packages.ok) return packages;
+    usage.packages = packages.value;
     usage.branches = sources.value.branches;
     if (sources.value.hasGeneratedClient) {
       notes.push(

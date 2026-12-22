@@ -525,9 +525,13 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   a conditional whose branches all qualify, `a ?? b` with `b` qualifying, or a name or `a.b` member whose declared
   type has neither: a primitive, an array, or an object type, enum or union of literals that the sources or the
   generated client declare once. `any`, `unknown`, a type parameter, an alias such as `Maybe<T>` and a type name
-  declared in two places prove nothing, and neither does a type imported from an installed package (`User` of
-  `firebase/auth` next to the client's own `User`) or a name the same file
-  also destructures, catches, imports or writes to (`days = x`, `delete form.days`); a type `z.infer`/`z.output`/`z.input<typeof s>` of a local `s = z.object({ ... })` counts, also
+  declared in two places prove nothing, and neither does a name the same file also destructures, catches, imports or
+  writes to (`days = x`, `delete form.days`). An imported type counts only when the import leads to its declaration in
+  a file of `sources` or in the generated client, by a relative path, an alias of a folder above (`@/api/client`), a
+  package of the repository or a barrel file that was read; a type of an installed package (`User` of `firebase/auth`),
+  of a file outside `sources` or one that is renamed on the way proves nothing, even when a type of that name is known.
+  So let `sources` also match the files that declare the client's own types; a type
+  `z.infer`/`z.output`/`z.input<typeof s>` of a local or imported `s = z.object({ ... })` counts, also
   through `s = base.superRefine(...)` (or `refine`, `strict`, `strip`, `passthrough`, `describe`) of such a schema, its
   members read from the schema: no `.optional()`/`.nullable()`/`.nullish()`, and for `z.input` no `.default()`).
   The `const` or the parameter that carries the body must reach the call as it is: in its scope the reader allows only

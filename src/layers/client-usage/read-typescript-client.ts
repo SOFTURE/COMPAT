@@ -1017,6 +1017,49 @@ export function readDeclaredTypeNames(s: Scan): string[] {
   return names;
 }
 
+/** The names a source declares for other files: its types, and the variables outside every function. */
+export function readDeclaredNames(s: Scan): Set<string> {
+  const names = new Set(readDeclaredTypeNames(s));
+  s.tokens.forEach((token, index) => {
+    const keyword = s.tokens[index - 1];
+    const isVariable = keyword?.kind === "identifier" && ["const", "let", "var"].includes(keyword.text);
+    if (token.kind === "identifier" && isVariable && s.block[index] === -1) names.add(token.text);
+  });
+  return names;
+}
+
+/** Tokens a list of type parameters may take before the reader gives up looking for its end. */
+const MAX_TYPE_PARAMETER_TOKENS = 200;
+
+/**
+ * The names of the type parameters of a source: `<T extends Pet, K>` of a function, a method or an arrow, and of a
+ * `type`, `interface` or `class`.
+ */
+export function readTypeParameters(s: Scan): Set<string> {
+  const { tokens, match } = s;
+  const names = new Set<string>();
+  tokens.forEach((token, open) => {
+    if (!isPunctuation(token, "<")) return;
+    const list = tokens.slice(open, open + MAX_TYPE_PARAMETER_TOKENS);
+    const end = open + findGenericEnd(list, 0);
+    const keyword = tokens[open - 2];
+    const isType = keyword?.kind === "identifier" && ["type", "interface", "class"].includes(keyword.text);
+    const after = tokens[(match[end + 1] ?? -1) + 1];
+    const isFunction =
+      isPunctuation(tokens[end + 1], "(") && [":", "{", "=>"].some((text) => isPunctuation(after, text));
+    if (!isType && !isFunction) return;
+    let depth = 0;
+    for (let index = open; index < end; index++) {
+      const name = tokens[index + 1];
+      if (isPunctuation(tokens[index], "<")) depth++;
+      depth -= countClosedAngles(tokens[index]);
+      const isStart = index === open || isPunctuation(tokens[index], ",");
+      if (depth === 1 && isStart && name?.kind === "identifier") names.add(name.text);
+    }
+  });
+  return names;
+}
+
 function findGenericEnd(tokens: Token[], open: number): number {
   let depth = 0;
   for (let index = open; index < tokens.length; index++) {

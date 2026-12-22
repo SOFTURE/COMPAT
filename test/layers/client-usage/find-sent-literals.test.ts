@@ -8,6 +8,7 @@ const QUERY = {
   memberPath: ["daysOfWeek"],
   clientTypes: new Map(),
   clientLiteralTypes: new Set<string>(),
+  clientPath: "app/client.ts",
 };
 
 const find = (...sources: SourceFile[]) => findSentLiterals({ ...QUERY, sources });
@@ -220,7 +221,7 @@ export const medicationSchema = z.object({
 export type MedicationFormData = z.${side}<typeof medicationSchema>;`,
         "schemas/medication.schema.ts",
       );
-    const screen = source(`
+    const screen = source(`import type { MedicationFormData } from "../schemas/medication.schema";
 const onSubmit = async (data: MedicationFormData) => {
   await client.postMedication({ daysOfWeek: data.frequencyMode === "weekdays" ? data.days : [] });
 };`);
@@ -418,7 +419,7 @@ export const save = (values: FormValues) => client.postMedication({ daysOfWeek: 
           path,
         );
       const screen = source(
-        `const save = (values: FormValues) => client.postMedication({ daysOfWeek: values.days });`,
+        `import { type FormValues } from "./owner.schema"; const save = (values: FormValues) => client.postMedication({ daysOfWeek: values.days });`,
       );
       const owner = schema("ownerSchema", "z.string()", "app/owner.schema.ts");
       const pet = schema("petSchema", "z.string().optional()", "app/pet.schema.ts");
@@ -440,11 +441,19 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
     describe("a type of an installed package with the name of a client type", () => {
       const email = { isOptional: false, isNullable: false, valueTypes: ["string"], line: 1 };
       const clientTypes = new Map([["User", new Map([["email", email]])]]);
-      const installedPackages = new Set(["firebase", "@supabase/supabase-js", "@types/passport"]);
-      const prove = (head: string, installed: ReadonlySet<string> | undefined, ...others: SourceFile[]) => {
+      const packages = {
+        installed: new Set(["firebase", "@supabase/supabase-js", "@types/passport"]),
+        local: new Map([["@acme/api-client", "app/api"]]),
+      };
+      const prove = (
+        head: string,
+        options: { clientPath?: string; others?: SourceFile[]; manifests?: undefined } = {},
+      ) => {
+        const { clientPath = QUERY.clientPath, others = [] } = options;
         const text = `${head}\nconst sync = (user: User) => client.postMedication({ daysOfWeek: user.email });`;
         const sources = [source(text), ...others];
-        return findSentLiterals({ ...QUERY, clientTypes, sources, installedPackages: installed });
+        const known = "manifests" in options ? undefined : packages;
+        return findSentLiterals({ ...QUERY, clientPath, clientTypes, sources, packages: known });
       };
 
       it.each([
@@ -453,22 +462,23 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
         ['import auth, { Account as User } from "firebase/auth";'],
         ['import type User from "passport";'],
       ])("stops after %s", (head) => {
-        expect(prove(head, installedPackages)).toEqual(stop("cannot prove user.email non-null", 2));
+        expect(prove(head)).toEqual(stop("cannot prove user.email non-null", 2));
       });
 
       it.each([
-        ['import { User } from "./client";'],
-        ['import { User } from "@/api/client";'],
-        ['import { User } from "@acme/api-client";'],
-        ['import { User } from "api/client";'],
-        ['import { User as Account } from "firebase/auth";\nimport { User } from "../client";'],
-      ])("still proves the client's own type after %s", (head) => {
-        expect(prove(head, installedPackages).ok).toBe(true);
+        ['import { User } from "./client";', "app/client.ts"],
+        ['import { User } from "@/api/client";', "app/api/client.ts"],
+        ['import { User } from "@acme/api-client";', "app/api/client.ts"],
+        ['import { User } from "api/client";', "app/api/client.ts"],
+        ['import { User as Account } from "firebase/auth";\nimport { User } from "../client";', "client.ts"],
+      ])("still proves the client's own type after %s", (head, clientPath) => {
+        expect(prove(head, { clientPath }).ok).toBe(true);
       });
 
       it("takes every bare import for a package when the manifests do not tell", () => {
-        expect(prove('import { User } from "@acme/api-client";', undefined).ok).toBe(false);
-        expect(prove('import { User } from "@/client";', undefined).ok).toBe(true);
+        const ofPackage = 'import { User } from "@acme/api-client";';
+        expect(prove(ofPackage, { clientPath: "app/api/client.ts", manifests: undefined }).ok).toBe(false);
+        expect(prove('import { User } from "@/client";', { manifests: undefined }).ok).toBe(true);
       });
 
       it("stops when the type reaches the call through a type or an export of another file", () => {
@@ -477,13 +487,15 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
           "app/props.ts",
         );
         const save = (value: string) =>
-          source(`const save = (p: Props) => client.postMedication({ daysOfWeek: ${value} });`);
-        const query = { ...QUERY, clientTypes, installedPackages };
+          source(
+            `import { Props } from "./props";\nconst save = (p: Props) => client.postMedication({ daysOfWeek: ${value} });`,
+          );
+        const query = { ...QUERY, clientTypes, packages };
         expect(findSentLiterals({ ...query, sources: [props, save("p.user.email")] }).ok).toBe(false);
         expect(findSentLiterals({ ...query, sources: [props, save("p.user")] }).ok).toBe(false);
         expect(findSentLiterals({ ...query, sources: [props, save("p.label")] }).ok).toBe(true);
         const passedOn = source('export type { User } from "firebase/auth";', "app/types.ts");
-        expect(prove('import { User } from "./types";', installedPackages, passedOn).ok).toBe(false);
+        expect(prove('import { User } from "./types";', { others: [passedOn] }).ok).toBe(false);
       });
     });
 
@@ -522,7 +534,7 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
     });
 
     it("proves a member typed by a literal type of the generated client", () => {
-      const text = `type Form = { day: Day };\nfunction f(form: Form) { ${call("form.day")} }`;
+      const text = `import { Day } from "./client"; type Form = { day: Day };\nfunction f(form: Form) { ${call("form.day")} }`;
       const query = { ...QUERY, sources: [source(text)] };
       expect(findSentLiterals(query)).toEqual(stop("cannot prove form.day non-null", 2));
       expect(findSentLiterals({ ...query, clientLiteralTypes: new Set(["Day"]) }).ok).toBe(true);
@@ -582,7 +594,7 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
     const form = (path: string, tail: string) =>
       source(`const schema = z.object({ days: z.array(z.string()) })${tail};`, path);
     const use = source(
-      "type F = z.infer<typeof schema>;\nconst save = (values: F) => client.postMedication({ daysOfWeek: values.days });",
+      "import { schema } from './a';\ntype F = z.infer<typeof schema>;\nconst save = (values: F) => client.postMedication({ daysOfWeek: values.days });",
     );
     expect(find(form("app/a.tsx", ""), use).ok).toBe(true);
     expect(find(form("app/a.tsx", ""), form("app/b.tsx", ".partial()"), use).ok).toBe(false);
@@ -659,7 +671,9 @@ export function Screen({ petId, ${props} }: Props) {
     it("takes no type and no hook result from a file it cannot read as a whole", () => {
       const lost = "\nconst Empty = () => <Text>You don't have any</Text>;";
       const types = "export type Form = { days: string[] };";
-      const save = source("const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });");
+      const save = source(
+        "import { Form } from './form';\nconst save = (form: Form) => client.postMedication({ daysOfWeek: form.days });",
+      );
       expect(find(source(types, "app/form.tsx"), save).ok).toBe(true);
       expect(find(source(types + lost, "app/form.tsx"), save).ok).toBe(false);
       const hook = source(
@@ -820,6 +834,159 @@ export const submit = async (form: Form) => {
       expect(send("days as string | Day")).toBe(true);
       expect(send("days as string || undefined")).toBe(false);
       expect(send("days as string && other")).toBe(false);
+    });
+  });
+
+  describe("a type counts only where its import leads", () => {
+    const address = { isOptional: false, isNullable: false, valueTypes: ["string"], line: 1 };
+    const clientTypes = new Map([["Address", new Map([["street", address]])]]);
+    const packages = {
+      installed: new Set(["react"]),
+      local: new Map([
+        ["@acme/web", "web"],
+        ["@acme/domain", "packages/domain"],
+      ]),
+    };
+    const prove = (head: string, ...others: SourceFile[]) =>
+      findSentLiterals({
+        ...QUERY,
+        clientPath: "web/src/api/shop.client.ts",
+        clientTypes,
+        packages,
+        sources: [
+          source(
+            `${head}\nexport const save = (a: Address) => client.postMedication({ daysOfWeek: a.street });`,
+            "web/src/features/order/form.tsx",
+          ),
+          ...others,
+        ],
+      }).ok;
+
+    it.each([
+      ['import type { Address } from "@/types/address";'],
+      ['import type { Address } from "../../types/address";'],
+      ['import { Address } from "./address";'],
+      ['import type { Address } from "@acme/domain";'],
+      ['import type { Address } from "@acme/domain/address";'],
+      ['import type { Address } from "types/address";'],
+      ['import Address from "~/types/address";'],
+      ['import { DomainAddress as Address } from "@/api/shop.client";'],
+      ["type Unrelated = { a: 1 };"],
+    ])("does not take an unread type for the client's after %s", (head) => {
+      expect(prove(head)).toBe(false);
+    });
+
+    it.each([
+      ['import type { Address } from "@/api/shop.client";'],
+      ['import type { Address } from "../../api/shop.client.js";'],
+      ['import { createClient, type Address } from "src/api/shop.client";'],
+      ['import { Address } from "@app/api/shop.client";'],
+      ['import type { Address } from "@acme/web/api/shop.client";'],
+      ['import type { Address } from "@acme/web/src/api/shop.client";'],
+    ])("proves the client's own type after %s", (head) => {
+      expect(prove(head)).toBe(true);
+    });
+
+    it.each([
+      ["a function", "export const save = <Address extends { street?: string }>(a: Address) =>", false],
+      [
+        "another function",
+        "export const list = <Item,>(items: Item[]) => items;\nexport const save = (a: Address) =>",
+        true,
+      ],
+      ["a call", "const [first] = useState<Address>(none);\nexport const save = (a: Address) =>", true],
+    ])("does not take a type parameter of %s for the import it hides", (_, head, isProven) => {
+      const text = `import { Address } from "@/api/shop.client";\n${head} client.postMedication({ daysOfWeek: a.street });`;
+      const sources = [source(text, "web/src/form.tsx")];
+      const clientPath = "web/src/api/shop.client.ts";
+      expect(findSentLiterals({ ...QUERY, clientPath, clientTypes, sources }).ok).toBe(isProven);
+    });
+
+    it("does not take a file of another folder for the target of an alias", () => {
+      const other = source("export type Address = { street: string };", "web/src/admin/types/address.ts");
+      const own = source("export type Address = { street: string };", "web/src/types/address.ts");
+      const query = { ...QUERY, packages };
+      const form = source(
+        'import { Address } from "@/types/address";\nexport const save = (a: Address) => client.postMedication({ daysOfWeek: a.street });',
+        "web/src/features/form.ts",
+      );
+      expect(findSentLiterals({ ...query, sources: [form, other] }).ok).toBe(false);
+      expect(findSentLiterals({ ...query, sources: [form, own] }).ok).toBe(true);
+    });
+
+    it.each([
+      ["a star", 'export * from "./unread";\nexport * from "./shop.client";', true],
+      ["a list", 'export type { Address } from "./shop.client";', true],
+      ["an import and an export", 'import { Address } from "./shop.client";\nexport { type Address };', true],
+      ["another name", 'export { Address as Street, Street as Address } from "./shop.client";', false],
+      ["another module", 'export type { Address } from "./unread";\nexport * from "./shop.client";', false],
+      ["a cycle", 'export * from "./index";', false],
+    ])("follows a barrel that passes the type on by %s", (_, barrel, isProven) => {
+      const index = source(barrel, "web/src/api/index.ts");
+      expect(prove('import type { Address } from "@/api";', index)).toBe(isProven);
+      expect(prove('import type { Address } from "@/api";')).toBe(false);
+    });
+
+    it("follows a default export under the name of its type", () => {
+      const model = (text: string) => source(text, "web/src/models/user.ts");
+      const form = source(
+        'import User from "../models/user";\nexport const save = (user: User) => client.postMedication({ daysOfWeek: user.days });',
+        "web/src/features/form.ts",
+      );
+      const isProven = (text: string) => findSentLiterals({ ...QUERY, sources: [form, model(text)] }).ok;
+      expect(isProven("export default interface User { days: string[] }")).toBe(true);
+      expect(isProven("interface User { days: string[] }\nexport default User;")).toBe(true);
+      expect(
+        isProven(
+          "export interface User { days: string[] }\nexport default interface Row { days?: string[] }",
+        ),
+      ).toBe(false);
+    });
+
+    it("reads the types of a member where the member is declared", () => {
+      const form = (head: string) =>
+        source(`${head}\nexport interface Form { address: Address }`, "web/src/features/order/types.ts");
+      const save = source(
+        'import { Form } from "./types";\nexport const send = (form: Form) => client.postMedication({ daysOfWeek: form.address.street });',
+        "web/src/features/order/send.ts",
+      );
+      const isProven = (head: string) =>
+        findSentLiterals({
+          ...QUERY,
+          clientPath: "web/src/api/shop.client.ts",
+          clientTypes,
+          sources: [form(head), save],
+        }).ok;
+      expect(isProven('import { Address } from "@/api/shop.client";')).toBe(true);
+      expect(isProven('import { Address } from "@/types/address";')).toBe(false);
+      expect(isProven("")).toBe(false);
+    });
+
+    it("does not take a type of the sources for one the generated client imports", () => {
+      const pet = { isOptional: false, isNullable: false, valueTypes: ["Kind"], line: 1 };
+      const types = new Map([["Pet", new Map([["kind", pet]])]]);
+      const save = source(
+        'import { Pet } from "./client";\nexport const save = (pet: Pet) => client.postMedication({ daysOfWeek: pet.kind });',
+      );
+      const kind = source('export type Kind = "cat" | "dog";', "app/kind.ts");
+      const query = { ...QUERY, clientTypes: types, sources: [save, kind] };
+      expect(findSentLiterals(query).ok).toBe(false);
+      expect(findSentLiterals({ ...query, clientLiteralTypes: new Set(["Kind"]), sources: [save] }).ok).toBe(
+        true,
+      );
+    });
+
+    it("reads a schema only where its import leads", () => {
+      const schema = source("export const schema = z.object({ days: z.array(z.string()) });", "app/a.ts");
+      const isProven = (from: string) =>
+        find(
+          schema,
+          source(
+            `import { schema } from "${from}";\ntype Form = z.infer<typeof schema>;\nexport const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`,
+          ),
+        ).ok;
+      expect(isProven("./a")).toBe(true);
+      expect(isProven("./unread")).toBe(false);
     });
   });
 

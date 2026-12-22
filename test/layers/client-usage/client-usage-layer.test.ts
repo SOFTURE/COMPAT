@@ -74,7 +74,13 @@ beforeAll(() => {
       },
       tag: "app-8",
     },
-    { files: { "app/screens/medications.ts": SYNC("@acme/api") }, tag: "app-9" },
+    {
+      files: {
+        "app/screens/medications.ts": SYNC("@acme/api"),
+        "packages/api/client.ts": `${MEDICATION_CLIENT}export interface User { days: DayOfWeek[] }\n`,
+      },
+      tag: "app-9",
+    },
   ]);
 });
 afterAll(() => repo.cleanup());
@@ -447,12 +453,17 @@ describe("client-usage layer with call sites (issue #75)", () => {
   });
 
   it("tells a type of an installed package from one of a package of the repository", async () => {
-    const refine = async (ref: string) =>
-      (await run({ refs: [ref], sources: ["app/screens/**/*.ts"] }, [notNullable])).revisions?.[0]?.finding;
-    const installed = await refine("app-8");
+    const refine = async (ref: string, path: string) => {
+      const generatedClient = { kind: "typescript", path };
+      const client = { refs: [ref], sources: ["app/screens/**/*.ts"], generatedClient };
+      return (await run(client, [notNullable])).revisions?.[0]?.finding;
+    };
+    const installed = await refine("app-8", "app/client.ts");
     expect(installed?.class).toBe("breaking");
     expect(installed?.message).toContain("cannot prove user.days non-null at app/screens/medications.ts:3");
-    expect((await refine("app-9"))?.class).toBe("safe");
+    expect((await refine("app-9", "packages/api/client.ts"))?.class).toBe("safe");
+    // The package holds a `User` nobody read, not the one of the client.
+    expect((await refine("app-9", "app/client.ts"))?.class).toBe("breaking");
   });
 
   it("leaves out the generated client a sources glob matches and says so (issue #82)", async () => {

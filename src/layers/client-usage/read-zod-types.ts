@@ -39,6 +39,10 @@ const VARIABLES = new Set(["const", "let", "var"]);
 /** A schema `const`: its own `z.object` members, or another schema `const` it only refines. */
 type SchemaDefinition = { kind: "object"; members: SchemaMember[] } | { kind: "derived"; from: string };
 
+/** A variable of the sources and the schema it holds, `undefined` when the reader does not read it. */
+type Definition = { path: string; schema: SchemaDefinition | undefined };
+type Definitions = Map<string, Definition>;
+
 /**
  * `type T = z.infer<typeof s>` (or `z.output`, `z.input`) where `s` is a `const` of the sources
  * initialised with `z.object({ ... })`, or with another such `const`, optionally followed by
@@ -46,26 +50,35 @@ type SchemaDefinition = { kind: "object"; members: SchemaMember[] } | { kind: "d
  * follow is left out, so it is never proven non-null; a schema with a spread, or declared more than
  * once, gives no type at all.
  */
-export function readZodTypes(scans: readonly Scan[]): Map<string, Map<string, TypeMember>> {
-  const definitions = new Map<string, SchemaDefinition | undefined>();
-  for (const s of scans) {
+export function readZodTypes(
+  files: readonly { path: string; s: Scan }[],
+  findDeclaringFile: (path: string, name: string) => string | undefined,
+): Map<string, Map<string, TypeMember>> {
+  const definitions: Definitions = new Map();
+  for (const { path, s } of files) {
     for (let index = 0; index < s.tokens.length - 1; index++) {
       if (!VARIABLES.has(s.tokens[index]?.text ?? "") || !isIdentifier(s.tokens[index + 1])) continue;
       const name = (s.tokens[index + 1] as Token).text;
       const isRead = isIdentifier(s.tokens[index], "const") && isPunctuation(s.tokens[index + 2], "=");
       // Any second variable of the name, readable or not, leaves open which one `typeof` means.
       const isSecond = definitions.has(name);
-      definitions.set(name, isRead && !isSecond ? readSchemaDefinition(s, index + 3) : undefined);
+      const schema = isRead && !isSecond ? readSchemaDefinition(s, index + 3) : undefined;
+      definitions.set(name, { path, schema });
     }
   }
-  const schemas = new Map<string, SchemaMember[] | undefined>();
-  for (const name of definitions.keys()) schemas.set(name, resolveSchema(definitions, name));
+  /** The schema `name` means in the file at `path`, when it is declared there or an import leads to its file. */
+  const find = (path: string, name: string) => {
+    const definition = definitions.get(name);
+    return definition !== undefined && findDeclaringFile(path, name) === definition.path
+      ? definition
+      : undefined;
+  };
   const types = new Map<string, Map<string, TypeMember>>();
-  for (const s of scans) {
+  for (const { path, s } of files) {
     for (let index = 0; index < s.tokens.length; index++) {
       const alias = readAlias(s, index);
       if (alias === undefined) continue;
-      const members = schemas.get(alias.schema);
+      const members = resolveSchema(find, path, alias.schema);
       if (members === undefined || types.has(alias.name)) continue;
       types.set(alias.name, toTypeMembers(members, alias.side));
     }
@@ -95,18 +108,22 @@ function readAlias(s: Scan, index: number): { name: string; schema: string; side
   return { name: (t[index + 1] as Token).text, schema: (t[index + 8] as Token).text, side };
 }
 
-/** The members of the schema `name`, following derived schemas once each; `undefined` if they end elsewhere. */
+/**
+ * The members of the schema `name` means in the file at `path`, following derived schemas once each; `undefined` if
+ * they end elsewhere.
+ */
 function resolveSchema(
-  definitions: ReadonlyMap<string, SchemaDefinition | undefined>,
+  find: (path: string, name: string) => Definition | undefined,
+  path: string,
   name: string,
 ): SchemaMember[] | undefined {
   const visited = new Set<string>();
-  let definition = definitions.get(name);
-  while (definition?.kind === "derived" && !visited.has(definition.from)) {
-    visited.add(definition.from);
-    definition = definitions.get(definition.from);
+  let definition = find(path, name);
+  while (definition?.schema?.kind === "derived" && !visited.has(definition.schema.from)) {
+    visited.add(definition.schema.from);
+    definition = find(definition.path, definition.schema.from);
   }
-  return definition?.kind === "object" ? definition.members : undefined;
+  return definition?.schema?.kind === "object" ? definition.schema.members : undefined;
 }
 
 function readSchemaDefinition(s: Scan, start: number): SchemaDefinition | undefined {
