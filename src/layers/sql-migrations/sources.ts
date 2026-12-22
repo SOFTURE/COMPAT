@@ -4,6 +4,7 @@ import { err, ok, type Result } from "../../result.js";
 import { splitStatements } from "../../sql/statements.js";
 import { getCreatedTables, type Migration } from "./classify.js";
 import type { MigrationSource } from "./config.js";
+import { blankDownSections } from "./down-sections.js";
 import { parseEfScript } from "./ef-script.js";
 
 export type ChangedMigration = {
@@ -75,6 +76,11 @@ async function readFolder(
     return err(`no migration file matches ${globs.join(", ")} at revision ${revision.ref}`);
   }
   const toId = (path: string) => path.slice(prefix.length);
+  const toMigration = (path: string, text: string): Migration => ({
+    id: toId(path),
+    path,
+    statements: splitStatements(blankDownSections(text), source.dialect),
+  });
   const revisionSet = new Set(revisionFiles.value);
   const baseMigrations: Migration[] = [];
   const changed: ChangedMigration[] = [];
@@ -82,7 +88,7 @@ async function readFolder(
     const baseText = await readText(base, path);
     if (!baseText.ok) return baseText;
     const text = baseText.value ?? "";
-    baseMigrations.push({ id: toId(path), path, statements: splitStatements(text, source.dialect) });
+    baseMigrations.push(toMigration(path, text));
     if (!revisionSet.has(path)) {
       changed.push({ kind: "removed", migration: toId(path), path, side: "base" });
       continue;
@@ -98,11 +104,7 @@ async function readFolder(
   for (const path of newFiles) {
     const text = await readText(revision, path);
     if (!text.ok) return text;
-    newMigrations.push({
-      id: toId(path),
-      path,
-      statements: splitStatements(text.value ?? "", source.dialect),
-    });
+    newMigrations.push(toMigration(path, text.value ?? ""));
   }
   return ok({
     newMigrations,

@@ -701,7 +701,7 @@ old version).
 | --- | --- |
 | `name` | unique source name |
 | `dialect` | `postgres` or `sqlserver` |
-| `kind: "folder"` | every file under `path` matching `include` (default `["**/*.sql"]`) is one migration, identified by its path relative to `path` |
+| `kind: "folder"` | every file under `path` matching `include` (default `["**/*.sql"]`) is one migration, identified by its path relative to `path`. In a file with sections, what follows a `-- migrate:down` (dbmate) or `-- +goose Down` (goose) line is not read; keep separate down files (`*.down.sql`) out with `include` |
 | `kind: "ef-script"` | `path` is an EF Core idempotent script (`dotnet ef migrations script --idempotent`); each `MigrationId` guard block is one migration. `historyTable` defaults to `__EFMigrationsHistory` |
 | `accept[]` | `{ id, migration, object?, basis?, reason }`; `migration` is the EF migration id or the file path relative to the folder; `object` is `table` or `table.column` as the report shows it; `basis: "migrations-only"` (only for `insert-explicit-id`, below) |
 | `preconditions` | optional `{ run, timeoutSeconds? }`: a command that answers `insert-explicit-id` with production `max(id)` (below) |

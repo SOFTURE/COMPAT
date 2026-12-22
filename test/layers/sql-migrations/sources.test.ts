@@ -106,6 +106,50 @@ describe("readSourceChanges", () => {
     }
   });
 
+  it("does not read the down section of a dbmate or goose migration", async () => {
+    const up = "ALTER TABLE users ADD COLUMN nick text;";
+    const down = "ALTER TABLE users DROP COLUMN nick;";
+    const other = createRepo([
+      {
+        files: {
+          "db/1.sql": "-- migrate:up\nCREATE TABLE users (id int);\n-- migrate:down\nDROP TABLE users;\n",
+        },
+        tag: "v1",
+      },
+      {
+        files: {
+          "db/2.sql": `-- migrate:up transaction:false\r\n${up}\r\n\r\n-- migrate:down\r\n${down}\r\n`,
+          "db/3.sql": `-- +goose Down\n${down}\n-- +goose Up\n${up}\n`,
+        },
+        tag: "v2",
+      },
+    ]);
+    try {
+      const sides = await Promise.all([
+        openRefTree({ repoDir: other.dir, ref: "v1", side: "base", tempRoot }),
+        openRefTree({ repoDir: other.dir, ref: "v2", side: "revision", tempRoot }),
+      ]);
+      if (!sides[0].ok || !sides[1].ok) throw new Error("cannot open refs");
+      const changes = await readSourceChanges({
+        source: source({ kind: "folder", path: "db" }),
+        base: sides[0].value,
+        revision: sides[1].value,
+      });
+      if (!changes.ok) throw new Error(changes.error);
+      const read = changes.value.newMigrations.map(({ id, statements }) => [
+        id,
+        statements.map(({ sql, line }) => `${line}: ${sql}`),
+      ]);
+      expect(read).toEqual([
+        ["2.sql", [`2: ${up.slice(0, -1)}`]],
+        ["3.sql", [`4: ${up.slice(0, -1)}`]],
+      ]);
+      expect([...changes.value.baseTables]).toEqual(["public.users"]);
+    } finally {
+      other.cleanup();
+    }
+  });
+
   it("fails when no file matches at the revision", async () => {
     const changes = await readSourceChanges({
       source: source({ kind: "folder", path: "migrations" }),
