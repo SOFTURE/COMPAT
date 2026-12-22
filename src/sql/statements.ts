@@ -90,11 +90,34 @@ function scanDollarQuote(text: string, start: number): number | null {
   return close === -1 ? text.length : close + tag.length;
 }
 
+const COPY_FROM_STDIN = /^COPY\b.*\bFROM\s+STDIN\b/is;
+const COPY_DATA_END = /^\\\.[ \t]*\r?$/gm;
+
+/** Whether only blanks stand between the start of the line and `index`. */
+function isLineStart(text: string, index: number): boolean {
+  let start = index;
+  while (start > 0 && /[ \t]/.test(text[start - 1] as string)) start -= 1;
+  return start === 0 || text[start - 1] === "\n";
+}
+
+/**
+ * For the `;` at `index` that ends a `COPY ... FROM stdin`, the end of the inline data after it (its `\.`
+ * line included); `null` for any other statement. psql reads those lines as data, not as SQL.
+ */
+function findCopyDataEnd(text: string, statementStart: number, index: number): number | null {
+  if (!COPY_FROM_STDIN.test(text.slice(statementStart, index))) return null;
+  COPY_DATA_END.lastIndex = index;
+  const end = COPY_DATA_END.exec(text);
+  return end === null ? null : end.index + end[0].length;
+}
+
 /** Splits `text` into contiguous ranges of code, strings, quoted identifiers, comments and dollar quotes. */
 function tokenize(text: string, dialect: SqlDialect): Range[] {
   const ranges: Range[] = [];
   let codeStart = 0;
   let index = 0;
+  /** Where the current statement's first character of code or text is; -1 before it. */
+  let statementStart = -1;
   const push = (kind: RangeKind, start: number, end: number): void => {
     if (codeStart < start) ranges.push({ kind: "code", start: codeStart, end: start });
     ranges.push({ kind, start, end });
@@ -118,7 +141,16 @@ function tokenize(text: string, dialect: SqlDialect): Range[] {
       const end = scanDollarQuote(text, index);
       if (end === null) index += 1;
       else push("dollar", index, end);
+    } else if (char === "\\" && dialect === "postgres" && isLineStart(text, index)) {
+      // A psql command (`\set`, `\echo`, `\connect`): it runs in the client and ends with the line.
+      push("comment", index, scanLineComment(text, index));
+    } else if (char === ";" && dialect === "postgres") {
+      const end = statementStart === -1 ? null : findCopyDataEnd(text, statementStart, index);
+      if (end === null) index += 1;
+      else push("comment", index + 1, end);
+      statementStart = -1;
     } else {
+      if (statementStart === -1 && /\S/.test(char as string)) statementStart = index;
       index += 1;
     }
   }

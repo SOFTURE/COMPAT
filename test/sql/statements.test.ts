@@ -94,6 +94,31 @@ describe("splitStatements", () => {
     expect(sqls(`${first};\nDROP TABLE orders;`)).toEqual([first, "DROP TABLE orders"]);
   });
 
+  it("leaves out psql commands and the inline data of COPY in Postgres", () => {
+    const text = [
+      "\\set ON_ERROR_STOP on",
+      "DROP TABLE a;",
+      "  \\echo 'it''s; done'",
+      "-- Data for Name: authors",
+      "COPY public.authors (id, name) FROM stdin;",
+      "1\tO'Brien; x",
+      "2\t$$",
+      "\\.",
+      "",
+      "DROP TABLE b;",
+      "COPY t TO stdout;",
+      "SELECT E'a",
+      "\\n';",
+    ].join("\n");
+    expect(splitStatements(text, "postgres").map(({ sql, line }) => [line, sql])).toEqual([
+      [2, "DROP TABLE a"],
+      [5, "COPY public.authors (id, name) FROM stdin"],
+      [10, "DROP TABLE b"],
+      [11, "COPY t TO stdout"],
+      [12, "SELECT E'a\n\\n'"],
+    ]);
+  });
+
   it("reports the line and offset of each statement's first character", () => {
     const text = "SELECT 1;\n/* a\n multi-line\n comment */\n\n  DROP TABLE x;";
     const statements = splitStatements(text, "postgres");
