@@ -573,7 +573,9 @@ yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative 
 `axios.get("api/pets")`) the reader could not turn into an operation, or `sources` that match no file fail the layer
 and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
 characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read counts as called with every
-method.
+method. A function that only returns a path (`getListPetsUrl` of an orval fetch client) gives it to the functions that
+request it, and counts with every method where `sources` name it; the path in a cache key (`getListPetsQueryKey`) is no
+request.
 
 For a client with `deployedWith: "revision"`, the layer also takes the rollback view. After a rollback the base
 server serves every tab opened since the deploy, so the revision build of the client (its generated client and

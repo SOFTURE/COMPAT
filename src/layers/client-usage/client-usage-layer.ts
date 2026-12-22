@@ -179,7 +179,9 @@ async function readClient(
     usages.push(usage.value.usage);
     notes.push(...usage.value.notes);
   }
-  const counts = usages.map((usage) => usage.model.operations.length).join("/");
+  const counts = usages
+    .map((usage) => usage.model.operations.filter((operation) => !operation.isPathOnly).length)
+    .join("/");
   // Notes that do not name a ref repeat for every ref; one is enough.
   notes.splice(0, notes.length, ...new Set(notes));
   notes.unshift(
@@ -210,7 +212,7 @@ async function readClientRef(
     );
   }
   const notes = model.operations
-    .filter((operation) => operation.method === "*")
+    .filter((operation) => operation.method === "*" && !operation.isPathOnly)
     .map(
       (operation) =>
         `client "${client.name}" at ${tree.ref}: no HTTP method found for ${operation.path} (${path}:${operation.line}); it counts as called with every method`,

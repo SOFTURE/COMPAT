@@ -50,9 +50,11 @@ export type Call = { usage: ClientRefUsage; operations: ClientOperation[] };
 /**
  * Whether the ref's own code calls the operation; without sources every client operation counts. A function
  * the generated client names itself (a hook or a wrapper around the call) counts too: the ref's code calls the
- * wrapper, never the function, so its absence from the sources proves nothing.
+ * wrapper, never the function, so its absence from the sources proves nothing. A function that only returns the path
+ * counts where the ref's code names it, which may then send any request to it.
  */
 export function isCalled(usage: ClientRefUsage, operation: ClientOperation): boolean {
+  if (operation.isPathOnly) return usage.sourceIdentifiers?.has(operation.functionName ?? "") === true;
   if (usage.sourceIdentifiers === undefined || operation.functionName === undefined) return true;
   return (
     usage.sourceIdentifiers.has(operation.functionName) ||

@@ -14,6 +14,11 @@ export type ClientOperation = {
   functionName?: string;
   /** The type of the parameter sent as the request body and its position, when it could be read. */
   body?: { typeName: string; isOptional: boolean; index: number };
+  /**
+   * The function only returns the path (`getListPetsUrl`), and the requests of the client that use it are operations
+   * of their own. It stands for a request of unknown method where the client's own code names it.
+   */
+  isPathOnly?: true;
 };
 
 export type TypeMember = {
@@ -177,9 +182,14 @@ type JoinedPath = {
 /** Reads `"/a/" + id + "/b"` starting at a path literal. */
 function readConcatenatedPath(s: Scan, start: number): JoinedPath {
   const first = s.tokens[start] as Token;
-  const alternatives = readHolePaths(first);
-  let path = readPathText(first) ?? "";
-  let index = start + 1;
+  return readOperands(s, start + 1, { path: readPathText(first) ?? "", alternatives: readHolePaths(first) });
+}
+
+/** Adds the operands `+ id + "/b"` that follow a path from `start` on. */
+function readOperands(s: Scan, start: number, before: Omit<JoinedPath, "end">): JoinedPath {
+  const alternatives = [...before.alternatives];
+  let { path } = before;
+  let index = start;
   while (isPunctuation(s.tokens[index], "+")) {
     index++;
     const operand = s.tokens[index];
@@ -209,15 +219,23 @@ function readConcatenatedPath(s: Scan, start: number): JoinedPath {
   return { path, alternatives, end: index };
 }
 
+/** The holes of a template literal, each with its source and the text on both sides. */
+function findHoles(token: Token): { before: string; source: string; after: string }[] {
+  if (token.holes === undefined) return [];
+  const marks = [...token.text.matchAll(/\$\{\}/g)];
+  return token.holes.map((source, index) => {
+    const start = marks[index]?.index ?? token.text.length;
+    return { before: token.text.slice(0, start), source, after: token.text.slice(start + 3) };
+  });
+}
+
 /**
  * The paths a template literal may stand for besides its own text: a path inside a hole, after the text in front of
  * that hole (`` `${cached ? "/api/pets" : url}` ``).
  */
 function readHolePaths(token: Token): string[] {
   const paths: string[] = [];
-  const positions = [...token.text.matchAll(/\$\{\}/g)].map((match) => match.index);
-  for (const [index, source] of (token.holes ?? []).entries()) {
-    const before = token.text.slice(0, positions[index]);
+  for (const { before, source } of findHoles(token)) {
     for (const inner of tokenize(source, "typescript")) {
       const text = readPathText(inner);
       if (text !== undefined) paths.push(readPath(before + text) ?? text);
@@ -456,7 +474,7 @@ function readBody(s: Scan, declaration: Declaration): ClientOperation["body"] {
     const isStringified =
       isPunctuation(previous, "(") &&
       s.tokens[index - 2]?.text === "stringify" &&
-      isPunctuation(s.tokens[index + 1], ")");
+      [")", ","].some((end) => isPunctuation(s.tokens[index + 1], end));
     const isKeyed = isPunctuation(previous, ":") && BODY_KEYS.has(s.tokens[index - 2]?.text ?? "");
     if (isStringified || isKeyed) sent = token.text;
   }
@@ -491,6 +509,7 @@ type OperationRead = {
 
 function readOperations(s: Scan): OperationRead {
   const operations: ClientOperation[] = [];
+  const returned: ReturnedPath[] = [];
   const read = new Set<number>();
   const declared = new Set<number>();
   // Literals inside a concatenation already read are not operations of their own.
@@ -512,18 +531,173 @@ function readOperations(s: Scan): OperationRead {
       for (const method of methods) operations.push({ method, path, line: token.line });
       continue;
     }
-    const method = readCalleeMethod(s, index) ?? readBlockMethod(s, index) ?? "*";
-    const operation: ClientOperation = { method, path, line: token.line };
     const declaration = findDeclaration(s, index);
-    if (declaration !== undefined) {
-      operation.functionName = declaration.name;
-      declared.add(declaration.nameIndex);
-      const body = readBody(s, declaration);
-      if (body !== undefined) operation.body = body;
-    }
-    for (const item of [path, ...others]) operations.push({ ...operation, path: item });
+    if (declaration !== undefined) declared.add(declaration.nameIndex);
+    const role = declaration === undefined ? undefined : readPathRole(s, index, declaration);
+    if (declaration === undefined || role === undefined) {
+      const request = readRequest(s, index, declaration);
+      for (const item of [path, ...others]) operations.push({ ...request, path: item });
+    } else
+      for (const item of [path, ...others])
+        returned.push({ path: item, line: token.line, declaration, role });
   }
+  operations.push(...readReturnedPaths(s, returned, { operations, declared }));
+  operations.sort((a, b) => a.line - b.line);
   return { operations, read, declared };
+}
+
+/** The request made at `index`, but for its path: the method, and the function around it with its body. */
+function readRequest(
+  s: Scan,
+  index: number,
+  declaration: Declaration | undefined,
+): Omit<ClientOperation, "path"> {
+  const method = readCalleeMethod(s, index) ?? readBlockMethod(s, index) ?? "*";
+  const request: Omit<ClientOperation, "path"> = { method, line: (s.tokens[index] as Token).line };
+  if (declaration === undefined) return request;
+  request.functionName = declaration.name;
+  const body = readBody(s, declaration);
+  if (body !== undefined) request.body = body;
+  return request;
+}
+
+/** A path that a function returns as its value: the URL of a request (`url`) or a part of a cache key (`key`). */
+type ReturnedPath = { path: string; line: number; declaration: Declaration; role: "url" | "key" };
+
+/**
+ * What a path literal is when the function around it returns it and makes no request with it: the URL of
+ * ``getListPetsUrl = () => `/api/pets` ``, or an item of the array a `...Key` function returns
+ * (``getListPetsQueryKey = () => [`/api/pets`]``). `undefined` for any other place, such as an argument.
+ */
+function readPathRole(s: Scan, index: number, declaration: Declaration): ReturnedPath["role"] | undefined {
+  let role: ReturnedPath["role"] = "url";
+  for (let cursor = index - 1; cursor > declaration.paramsClose; cursor--) {
+    const token = s.tokens[cursor] as Token;
+    if (token.kind === "identifier" && token.text === "return") return role;
+    if (token.kind !== "punctuation") continue;
+    if (token.text === "=>") return role;
+    const isComparison = ["=", "!", "<", ">"].some((sign) => isPunctuation(s.tokens[cursor - 1], sign));
+    if (token.text === "=" && isComparison) {
+      while (["=", "!", "<", ">"].some((sign) => isPunctuation(s.tokens[cursor - 1], sign))) cursor--;
+      continue;
+    }
+    if (["=", ";", "{", "}"].includes(token.text)) return undefined;
+    const open = s.match[cursor] ?? -1;
+    if (open >= 0 && open < cursor) cursor = open;
+    else if (token.text === "(") {
+      const before = s.tokens[cursor - 1];
+      const isGroup =
+        before?.kind === "punctuation" ? ![")", "]", ">"].includes(before.text) : before?.text === "return";
+      if (!isGroup) return undefined;
+    } else if (token.text === "[") {
+      if (role === "key" || !/key$/i.test(declaration.name)) return undefined;
+      role = "key";
+    } else if (token.text === "," && role !== "key" && !isInArray(s, cursor)) return undefined;
+  }
+  return undefined;
+}
+
+/** Whether the innermost bracket open at `index` is a `[`. */
+function isInArray(s: Scan, index: number): boolean {
+  for (let cursor = index - 1; cursor >= 0; cursor--) {
+    const open = s.match[cursor] ?? -1;
+    if (open > cursor) return isPunctuation(s.tokens[cursor], "[");
+    if (open >= 0) cursor = open;
+  }
+  return false;
+}
+
+/** How many functions may return each other's path (`getPetUrl` called by `getPhotoUrl`) before the reader gives up. */
+const MAX_RETURNED_THROUGH = 4;
+
+/**
+ * The operations behind the paths that functions return. A URL counts for every function that calls the one returning
+ * it (`fetch(getListPetsUrl(), { method: "GET" })`), with that function's method and body; when a use of it is no
+ * call, or none is found, the function itself stands for a request of unknown method. A cache key is no request
+ * when a request of the client to its path is named in it (`getListPetsQueryKey` of `listPets`); of any other key a
+ * fetcher may take its URL.
+ */
+function readReturnedPaths(
+  s: Scan,
+  returned: readonly ReturnedPath[],
+  { operations, declared }: Pick<OperationRead, "operations" | "declared">,
+): ClientOperation[] {
+  const found: ClientOperation[] = [];
+  const keys = returned.filter(({ role }) => role === "key");
+  const seen = new Set<string>();
+  let urls = returned.filter(({ role }) => role === "url");
+  for (let round = 0; urls.length > 0; round++) {
+    const next: ReturnedPath[] = [];
+    const uses = findCallSites(s, new Set(urls.map(({ declaration }) => declaration.name)), declared);
+    for (const { path, line, declaration } of urls) {
+      const sites = (round < MAX_RETURNED_THROUGH ? (uses.get(declaration.name) ?? []) : [])
+        .map((site) => ({ ...site, caller: findDeclaration(s, site.index) }))
+        .filter(({ caller }) => caller?.nameIndex !== declaration.nameIndex);
+      found.push({
+        method: "*",
+        path,
+        line,
+        functionName: declaration.name,
+        ...(sites.length > 0 ? { isPathOnly: true } : {}),
+      });
+      for (const { index, suffix, caller } of sites) {
+        const joined = normalizePath(path + suffix);
+        const key = JSON.stringify([index, joined]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (caller !== undefined) declared.add(caller.nameIndex);
+        const role = caller === undefined ? undefined : readPathRole(s, index, caller);
+        if (caller === undefined || role === undefined) {
+          found.push({ ...readRequest(s, index, caller), path: joined });
+        } else {
+          const passed = { path: joined, line: (s.tokens[index] as Token).line, declaration: caller, role };
+          (role === "key" ? keys : next).push(passed);
+        }
+      }
+    }
+    urls = next;
+  }
+  const requests = [...operations, ...found].filter(({ method }) => method !== "*");
+  for (const { path, line, declaration } of keys) {
+    const keyName = declaration.name.toLowerCase();
+    const isOfRequest = requests.some(
+      ({ functionName = "?", path: requested }) =>
+        requested === path && keyName.includes(functionName.toLowerCase()),
+    );
+    if (!isOfRequest) found.push({ method: "*", path, line, functionName: declaration.name });
+  }
+  return found;
+}
+
+/** A call of a function that returns a path, and what the caller adds behind that path. */
+type CallSite = { index: number; suffix: string };
+
+/** Every call of the named functions; no entry for a name that is also used other than called. */
+function findCallSites(
+  s: Scan,
+  names: ReadonlySet<string>,
+  declared: ReadonlySet<number>,
+): Map<string, CallSite[]> {
+  const sites = new Map<string, CallSite[]>();
+  const passedOn = new Set<string>();
+  const add = (name: string, site: CallSite) => {
+    const known = sites.get(name);
+    if (known === undefined) sites.set(name, [site]);
+    else known.push(site);
+  };
+  s.tokens.forEach((token, index) => {
+    for (const { source, after } of findHoles(token)) {
+      for (const name of readIdentifiers(source)) if (names.has(name)) add(name, { index, suffix: after });
+    }
+    if (token.kind !== "identifier" || !names.has(token.text) || declared.has(index)) return;
+    const isType = s.tokens[index - 1]?.kind === "identifier" && s.tokens[index - 1]?.text === "typeof";
+    if (isType || isDeclarationName(s, index) || isModuleListName(s, index)) return;
+    const close = isPunctuation(s.tokens[index + 1], "(") ? (s.match[index + 1] ?? -1) : -1;
+    if (close < 0) passedOn.add(token.text);
+    else add(token.text, { index, suffix: readOperands(s, close + 1, { path: "", alternatives: [] }).path });
+  });
+  for (const name of passedOn) sites.delete(name);
+  return sites;
 }
 
 /** Tokens a member or statement can follow, so `name(...): T` after one declares `name` instead of calling it. */
@@ -588,7 +762,9 @@ function isModuleListName(s: Scan, index: number): boolean {
  * client's own code although that code never names it.
  */
 function findReferencedFunctions(s: Scan, { operations, declared }: OperationRead): Set<string> {
-  const names = new Set(operations.flatMap((operation) => operation.functionName ?? []));
+  const names = new Set(
+    operations.flatMap(({ functionName, isPathOnly }) => (isPathOnly ? [] : (functionName ?? []))),
+  );
   const referenced = new Set<string>();
   s.tokens.forEach((token, index) => {
     for (const hole of token.holes ?? []) {

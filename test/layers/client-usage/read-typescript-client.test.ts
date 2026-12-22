@@ -574,6 +574,116 @@ export { ping, PetsClient };
   });
 });
 
+describe("readTypescriptClient functions that return a path", () => {
+  const ORVAL_FETCH = `
+export const getListPetsUrl = (params?: ListPetsParams,) => {
+  const normalizedParams = new URLSearchParams();
+  Object.entries(params || {}).forEach(([key, value]) => { normalizedParams.append(key, value.toString()) });
+  const stringifiedParams = normalizedParams.toString();
+  return stringifiedParams.length > 0 ? \`/api/pets?\${stringifiedParams}\` : \`/api/pets\`
+}
+export const listPets = async (params?: ListPetsParams, options?: RequestInit): Promise<ListPetsResponse> => {
+  return customFetch<ListPetsResponse>(getListPetsUrl(params), { ...options, method: 'GET' });
+}
+export const getListPetsQueryKey = (params?: ListPetsParams,) => {
+  return [\`/api/pets\`, ...(params ? [params]: [])] as const;
+}
+export const useListPets = (params?: ListPetsParams) =>
+  useQuery({ queryKey: getListPetsQueryKey(params), queryFn: () => listPets(params) });
+export const getCreatePetUrl = () => {
+  return \`/api/pets\`
+}
+export const createPet = async (createPetBody: CreatePetBody, options?: RequestInit): Promise<CreatePetResponse> => {
+  const res = await fetch(getCreatePetUrl(), {
+    ...options, method: 'POST', body: JSON.stringify(
+      createPetBody,)
+  });
+  return { data: await res.json() } as CreatePetResponse;
+}
+`;
+  const read = (client: string) =>
+    readTypescriptClient(client).operations.map(
+      ({ method, path, functionName, isPathOnly }) =>
+        `${method} ${path} ${functionName}${isPathOnly ? " (path only)" : ""}`,
+    );
+
+  it("gives an orval fetch client the method, function and body of the request", () => {
+    const model = readTypescriptClient(ORVAL_FETCH);
+    expect(model.operations.filter(({ isPathOnly }) => !isPathOnly)).toEqual([
+      { method: "get", path: "/api/pets", line: 9, functionName: "listPets" },
+      {
+        method: "post",
+        path: "/api/pets",
+        line: 20,
+        functionName: "createPet",
+        body: { typeName: "CreatePetBody", isOptional: false, index: 0 },
+      },
+    ]);
+    expect([...new Set(read(ORVAL_FETCH))].filter((operation) => operation.endsWith("(path only)"))).toEqual([
+      "* /api/pets getListPetsUrl (path only)",
+      "* /api/pets getCreatePetUrl (path only)",
+    ]);
+    expect([...model.referencedFunctions]).toEqual(["listPets"]);
+  });
+
+  const URL = "const getPetUrl = (id: string) => `/api/pets/${id}`;\n";
+  it.each([
+    [
+      "through another function that returns a path",
+      `${URL}const getPhotoUrl = (id: string) => getPetUrl(id) + "/photo";
+export const loadPhoto = (id: string) => axios.get(getPhotoUrl(id));`,
+      [
+        "* /api/pets/{} getPetUrl (path only)",
+        "* /api/pets/{}/photo getPhotoUrl (path only)",
+        "* /photo getPhotoUrl (path only)",
+        "get /photo loadPhoto",
+        "get /api/pets/{}/photo loadPhoto",
+      ],
+    ],
+    [
+      "from a hole, with a path behind it",
+      `${URL}export const tag = (id: string) => fetch(\`\${base}\${getPetUrl(id)}/tags\`, { method: "PUT" });`,
+      ["* /api/pets/{} getPetUrl (path only)", "put /tags tag", "put /api/pets/{}/tags tag"],
+    ],
+    [
+      "after a comparison",
+      `const getUrl = (all: string) => all === "x" ? "/api/all" : "/api/own";
+export const load = (all: string) => axios.get(getUrl(all));`,
+      [
+        "* /api/all getUrl (path only)",
+        "* /api/own getUrl (path only)",
+        "get /api/all load",
+        "get /api/own load",
+      ],
+    ],
+    [
+      "with no method",
+      `${URL}export const load = (id: string) => send(getPetUrl(id));`,
+      ["* /api/pets/{} getPetUrl (path only)", "* /api/pets/{} load"],
+    ],
+  ])("follows a returned path %s", (_, client, operations) => {
+    expect(read(client).sort()).toEqual([...operations].sort());
+  });
+
+  it.each([
+    ["is passed on", `${URL}export const load = createLoader(getPetUrl);`, "* /api/pets/{} getPetUrl"],
+    ["is exported under another name", `${URL}export { getPetUrl as url };`, "* /api/pets/{} getPetUrl"],
+    ["is never called by the client", `export ${URL}`, "* /api/pets/{} getPetUrl"],
+    ["calls itself", 'const f = (): string => f() || "/api/pets";', "* /api/pets f"],
+    ["is no function of a request", 'const f = () => { const p = "/api/pets"; return p; };', "* /api/pets f"],
+  ])("counts a function that returns a path and %s as a request of any method", (_, client, operation) => {
+    expect(read(client)).toContain(operation);
+  });
+
+  it("counts the path of a cache key when no request of its name is known", () => {
+    const key = "export const getPetsKey = () => [`/api/pets`] as const;\n";
+    const create = 'export const createPet = (body: Pet) => axios.post("/api/pets", body);\n';
+    expect(read(`${key}${create}`)).toEqual(["* /api/pets getPetsKey", "post /api/pets createPet"]);
+    const list = 'export const getPets = () => axios.get("/api/pets");\n';
+    expect(read(`${key}${list}`)).toEqual(["get /api/pets getPets"]);
+  });
+});
+
 describe("readTypescriptClient function names", () => {
   const read = (text: string) => readTypescriptClient(text).operations[0];
 

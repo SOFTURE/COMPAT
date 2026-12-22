@@ -608,6 +608,43 @@ export const listMedications = (petId: string) => axios.get(\`/api/pets/\${petId
     });
   });
 
+  describe("a client whose functions take their URL from a function that returns it", () => {
+    const FETCH = `
+export interface CreatePet { name: string }
+export const getListPetsUrl = () => { return \`/api/pets\` }
+export const listPets = (options?: RequestInit) => customFetch<Pet[]>(getListPetsUrl(), { ...options, method: 'GET' });
+export const getCreatePetUrl = () => { return \`/api/pets\` }
+export const createPet = (createPetBody: CreatePet) =>
+  customFetch<Pet>(getCreatePetUrl(), { method: 'POST', body: JSON.stringify(createPetBody) });
+`;
+    const refine = (id: string, sourceIdentifiers?: string[]) =>
+      refineFindings(
+        [finding({ id, subject: "POST /api/pets", message: "the request property `name` changed" })],
+        [
+          usage({
+            model: readTypescriptClient(FETCH),
+            ...(sourceIdentifiers === undefined ? {} : { sourceIdentifiers: new Set(sourceIdentifiers) }),
+          }),
+        ],
+      ).revisions[0]?.finding.class;
+
+    it("calls only the operations whose function the sources name", () => {
+      expect(refine("api-removed-without-deprecation", ["listPets"])).toBe("safe");
+      expect(refine("api-removed-without-deprecation", ["createPet"])).toBe("breaking");
+      expect(refine("api-removed-without-deprecation")).toBe("breaking");
+    });
+
+    it("counts a URL the sources take themselves as called with every method", () => {
+      expect(refine("api-removed-without-deprecation", ["listPets", "getListPetsUrl"])).toBe("breaking");
+      expect(refine("request-property-became-required", ["createPet", "getCreatePetUrl"])).toBe("breaking");
+    });
+
+    it("proves a property from the type of the request's body", () => {
+      expect(refine("request-property-became-required", ["createPet"])).toBe("safe");
+      expect(refine("request-property-became-required")).toBe("safe");
+    });
+  });
+
   it("leaves accepted, safe, other-API, other-layer and non-operation findings alone", () => {
     const findings = [
       finding({ subject: "DELETE /x", accepted: { reason: "reviewed" } }),
