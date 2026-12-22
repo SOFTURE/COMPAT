@@ -133,8 +133,6 @@ export function normalizeSql(text: string, dialect: SqlDialect): string {
   let last = "";
   let pendingSpace = false;
   let index = 0;
-  const closers: Record<string, string> = { "'": "'", '"': '"' };
-  if (dialect === "sqlserver") closers["["] = "]";
   const append = (next: string) => {
     if (pendingSpace && !["", "(", ","].includes(last) && !/^[),]/.test(next)) result += " ";
     pendingSpace = false;
@@ -143,26 +141,8 @@ export function normalizeSql(text: string, dialect: SqlDialect): string {
   };
   while (index < text.length) {
     const char = text[index] as string;
-    const close = closers[char];
-    if (close !== undefined) {
-      let end = index + 1;
-      while (end < text.length) {
-        if (text[end] === close) {
-          if (text[end + 1] === close) {
-            end += 2;
-            continue;
-          }
-          break;
-        }
-        end += 1;
-      }
-      const quoted = text.slice(index, end + 1);
-      append(quoted);
-      index = end + 1;
-      continue;
-    }
-    const quotedEnd = dialect === "postgres" && char === "$" ? scanDollarQuote(text, index) : null;
-    if (quotedEnd !== null) {
+    const quotedEnd = skipLiteral(text, index, dialect);
+    if (quotedEnd !== -1) {
       append(text.slice(index, quotedEnd));
       index = quotedEnd;
       continue;

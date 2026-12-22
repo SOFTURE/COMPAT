@@ -123,6 +123,27 @@ describe("sql-migrations base evidence for explicit-id inserts (issue #130)", ()
     );
   });
 
+  it.each([
+    ["the only writer", [{ ...WRITERS[0], files: ["apps/**/*.cs"] }]],
+    ["one of the writers", [{ ...WRITERS[0], files: ["apps/**/*.cs"] }, ...WRITERS]],
+    ["the last of the writers", [...WRITERS, { ...WRITERS[0], files: ["apps/**/*.cs"] }]],
+  ])("refuses a migrations-only accept when the files of %s match nothing", async (_, writers) => {
+    const { findings, notes } = await run("clean", { writers, accept: ACCEPT });
+    const reason = "the files of the writers of dictionaries.PetBreeds match nothing at the base";
+    expect(findings.map((finding) => [finding.message, finding.accepted])).toEqual([
+      [`${HEAD}; ${BASE_IDS}; ${reason}`, undefined],
+    ]);
+    expect(notes).toContain(
+      `source "db": accept entry insert-explicit-id in 0002.sql accepted nothing; its basis migrations-only does not hold: ${reason}`,
+    );
+  });
+
+  it("still names a writer that it finds next to one without files", async () => {
+    const writers = [{ ...WRITERS[0], files: ["apps/**/*.cs"] }, ...WRITERS];
+    const { findings } = await run("writer", { writers });
+    expect(findings[0]?.message).toContain("writes dictionaries.PetBreeds (src/Admin.cs:2)");
+  });
+
   it("refuses a migrations-only accept without configured writers", async () => {
     const result = await run("clean", { accept: ACCEPT });
     expect(result.findings[0]?.accepted).toBeUndefined();

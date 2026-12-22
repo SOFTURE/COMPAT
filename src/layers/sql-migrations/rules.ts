@@ -1,5 +1,11 @@
 import type { FindingClass } from "../../model/finding.js";
-import { type DynamicSql, findDynamicSql, readQueriedSql, sketchDynamicSql } from "../../sql/dynamic-sql.js";
+import {
+  type DynamicSql,
+  findDynamicSql,
+  hasUnknownPart,
+  readQueriedSql,
+  sketchDynamicSql,
+} from "../../sql/dynamic-sql.js";
 import {
   IDENTIFIER_PATTERN,
   isSessionName,
@@ -332,6 +338,12 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
         mayExist,
       },
     ];
+  }
+  // A type or an ending that only the database knows may say NOT NULL; a name in the definition cannot.
+  const known = definition.replace(/\b(?:REFERENCES|COLLATE|CONSTRAINT)\s+\S+/gi, "");
+  if (!hasValue && !/\bNULL\b/i.test(definition) && hasUnknownPart(known)) {
+    const message = `adds ${object} with a definition that the script does not show: check by hand that it is not NOT NULL without a default, which fails the inserts of old builds`;
+    return [rule("unreadable-sql", table, object, message)];
   }
   const constraintName = NAMED_DEFAULT.exec(column[2] as string);
   return [

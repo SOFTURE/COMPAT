@@ -352,6 +352,9 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
  */
 const TSQL_LINE_STATEMENT =
   /(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|IF|ELSE|WHILE|BEGIN|END|PRINT|DECLARE|EXEC|EXECUTE|RAISERROR|THROW|RETURN|COMMIT|ROLLBACK|GO|CREATE|(?:ALTER|DROP)\s+(?:TABLE|VIEW|PROC|PROCEDURE|FUNCTION|TRIGGER|TYPE|SCHEMA|SEQUENCE|SYNONYM)|SET\s+(?:@|IDENTITY_INSERT\b|NOCOUNT\b|XACT_ABORT\b|ANSI_\w+|QUOTED_IDENTIFIER\b|ARITHABORT\b|LANGUAGE\b|DATEFORMAT\b|DEADLOCK_PRIORITY\b|LOCK_TIMEOUT\b|TRANSACTION\b)(?!\s*=))\b/iy;
+/** T-SQL statements that hold no query of their own on a later line, so a line starting with `SELECT` ends them. */
+const TSQL_HEADER = /\s*(?:SET|DECLARE|PRINT)\b/iy;
+const TSQL_SELECT = /SELECT\b/iy;
 /** T-SQL `UPDATE STATISTICS <table>` refreshes the query planner's statistics; it changes no rows. */
 export const TSQL_UPDATE_STATISTICS = /^UPDATE\s+STATISTICS\b/i;
 const CASE_WORD = /(?:CASE|END)\b/iy;
@@ -377,6 +380,12 @@ export function findNextTsqlStatement(sql: string, from = 0): number {
   let caseDepth = 0;
   let isLineStart = false;
   let index = from;
+  TSQL_HEADER.lastIndex = from;
+  const starts = TSQL_HEADER.test(sql) ? [TSQL_LINE_STATEMENT, TSQL_SELECT] : [TSQL_LINE_STATEMENT];
+  const isStatement = (start: RegExp): boolean => {
+    start.lastIndex = index;
+    return start.test(sql);
+  };
   while (index < sql.length) {
     const char = sql[index] as string;
     const close = closers[char];
@@ -391,8 +400,7 @@ export function findNextTsqlStatement(sql: string, from = 0): number {
       continue;
     }
     if (isLineStart && depth === 0 && caseDepth === 0) {
-      TSQL_LINE_STATEMENT.lastIndex = index;
-      if (TSQL_LINE_STATEMENT.test(sql) && !isAfterOpenClause(sql, index)) return index;
+      if (starts.some(isStatement) && !isAfterOpenClause(sql, index)) return index;
     }
     isLineStart = false;
     if (char === "(") depth += 1;

@@ -333,6 +333,13 @@ describe("matchStatement rules", () => {
     ["postgres", 'ALTER SEQUENCE d."B_Id_seq" RESTART WITH 10', ["sequence-reset d.B.Id 10"]],
     ["postgres", 'ALTER TABLE d."B" ALTER COLUMN "Id" RESTART WITH 10', ["sequence-reset d.B.Id 10"]],
     ["postgres", "SELECT setval('counter', 5)", []],
+    ["postgres", "ALTER TABLE t ADD COLUMN c dynamic_part", ["unreadable-sql needs-action t.c"]],
+    ["postgres", "ALTER TABLE t ADD COLUMN c text dynamic_part", ["unreadable-sql needs-action t.c"]],
+    ["postgres", "ALTER TABLE t ADD COLUMN c dynamic_part NULL", ["add-column safe t.c"]],
+    ["postgres", "ALTER TABLE t ADD COLUMN c dynamic_part NOT NULL DEFAULT 0", ["add-column safe t.c"]],
+    ["postgres", "ALTER TABLE t ADD COLUMN c int DEFAULT dynamic_part", ["add-column safe t.c"]],
+    ["postgres", "ALTER TABLE t ADD COLUMN c int REFERENCES dynamic_part (id)", ["add-column safe t.c"]],
+    ["postgres", "ALTER TABLE t ADD COLUMN dynamic_part int", ["add-column safe t.dynamic_part"]],
     ["postgres", "START TRANSACTION", []],
     ["postgres", "END IF", []],
   ];
@@ -447,6 +454,15 @@ describe("matchStatement wrappers", () => {
     ]);
     expect(match("EXEC(N'ALTER TABLE [Pets] DROP CONSTRAINT [' + @var0 + '];')", "sqlserver")).toEqual([
       "nested ALTER TABLE [Pets] DROP CONSTRAINT [dynamic_part];",
+    ]);
+  });
+
+  it("reports a column whose definition only the database knows", () => {
+    const sql = "EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', t, c, 'text NOT NULL')";
+    const [nested] = matchStatement(sql, "postgres", { identityInsertTables: new Set(), isNested: true });
+    expect(nested).toMatchObject({ kind: "nested" });
+    expect(match((nested as { sql: string }).sql, "postgres")).toEqual([
+      "unreadable-sql needs-action dynamic_part.dynamic_part",
     ]);
   });
 

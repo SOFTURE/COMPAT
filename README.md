@@ -819,8 +819,8 @@ T-SQL that is `DROP CONSTRAINT` of the named default, or of a name that the scri
 constraint without saying whose it is (`EXEC(@sql)`, a `DF__...` name, a lookup by table only), later changes of the
 required columns it adds keep their class.
 
-In T-SQL a statement is recognised after a `;`, a `GO` or at the start of a line, so only the first of several
-statements written on one line without `;` is read.
+In T-SQL a statement is recognised after a `;`, a `GO` or at the start of a line (a `SELECT` there only after a `SET`,
+`DECLARE` or `PRINT`), so only the first of several statements written on one line without `;` is read.
 
 `INSERT ... ON CONFLICT ... DO UPDATE` is `update-data`. `insert-explicit-id` looks at a column
 named `id` (any case) and at inserts under `SET IDENTITY_INSERT ... ON`; it reports the id range and the precondition (for example "production `max(Id) < 418`"). When the same migration later moves the
@@ -867,10 +867,11 @@ count as writers, so `files` may be as wide as `**/*`.
 
 The finding stays `needs-action`. An accept entry with `"basis": "migrations-only"` accepts it only while that
 evidence holds: a `writers` entry is configured for the table, no base file matches it, the base migrations insert
-explicit integer ids into the table, and the highest of them is below the first new id. Once a writer appears or the
-ids move, the entry accepts nothing and a note says why (`its basis migrations-only does not hold: base code writes
-dictionaries.PetBreeds (src/Admin/BreedsController.cs:42)`), so the accept cannot outlive its reason. A finding the
-preconditions command turned `breaking` is never accepted by such an entry.
+explicit integer ids into the table, and the highest of them is below the first new id. Once a writer appears, the
+ids move or the `files` of a writer match nothing at the base, the entry accepts nothing and a note says why (`its
+basis migrations-only does not hold: base code writes dictionaries.PetBreeds (src/Admin/BreedsController.cs:42)`), so
+the accept cannot outlive its reason. A finding the preconditions command turned `breaking` is never accepted by such
+an entry.
 
 ### seed
 

@@ -12,10 +12,13 @@ type Writer = NonNullable<MigrationSource["writers"]>[number];
 type WriterHit = { path: string; line: number; pattern: string };
 
 /**
- * Per table key, what the writer search found at the base: a hit, or `null` when no file matched.
- * A table without a configured writer is absent.
+ * What the search for the writers of a table found: a hit, `null` when no file holds a pattern, or `no-files` when
+ * the globs of a writer match no file, so the search proves nothing.
  */
-type WriterSearch = Map<string, WriterHit | null>;
+type WriterResult = WriterHit | "no-files" | null;
+
+/** Per table key; a table without a configured writer is absent. */
+type WriterSearch = Map<string, WriterResult>;
 
 type FindWritersOptions = {
   writers: Writer[];
@@ -33,18 +36,25 @@ export async function findWriters(options: FindWritersOptions): Promise<Result<W
   for (const writer of options.writers) {
     const key = parseName(writer.table, options.dialect).key;
     if (!options.tables.has(key)) continue;
-    if (search.get(key)) continue;
-    const hit = await findWriter(writer, options);
-    if (!hit.ok) return hit;
-    search.set(key, hit.value);
+    const earlier = search.get(key);
+    if (isHit(earlier)) continue;
+    const found = await findWriter(writer, options);
+    if (!found.ok) return found;
+    // Of several writers of a table, one without files leaves the question open unless another one is found.
+    search.set(key, found.value ?? earlier ?? null);
   }
   return ok(search);
 }
 
-async function findWriter(writer: Writer, options: FindWritersOptions): Promise<Result<WriterHit | null>> {
+function isHit(result: WriterResult | undefined): result is WriterHit {
+  return typeof result === "object" && result !== null;
+}
+
+async function findWriter(writer: Writer, options: FindWritersOptions): Promise<Result<WriterResult>> {
   const { base, migrationPaths } = options;
   const files = await base.listFiles(writer.files);
   if (!files.ok) return err(`cannot list the writers of ${writer.table} at base ${base.ref}: ${files.error}`);
+  if (files.value.length === 0) return ok("no-files");
   for (const path of files.value) {
     if (migrationPaths.has(path)) continue;
     const content = await base.readFile(path);
@@ -91,7 +101,8 @@ export function applyBaseEvidence(classified: ClassifiedFinding[], options: Appl
     const column = insert.ids.column ?? "ids";
     const parts = [describeBaseIds(table, column, baseIds)];
     if (writer === null) parts.push(`no base code outside the migrations matches the writers of ${table}`);
-    if (writer) {
+    if (writer === "no-files") parts.push(`the files of the writers of ${table} match nothing at the base`);
+    if (isHit(writer)) {
       parts.push(`base code outside the migrations writes ${table} (${writer.path}:${writer.line})`);
     }
     item.finding.message = `${item.finding.message}; ${parts.join("; ")}`;
@@ -104,7 +115,7 @@ export function applyBaseEvidence(classified: ClassifiedFinding[], options: Appl
     });
     if (baseIds?.max) item.finding.evidence.push(toEvidence(baseIds.max));
     if (baseIds?.sequenceReset) item.finding.evidence.push(toEvidence(baseIds.sequenceReset));
-    if (writer) item.finding.evidence.push(toEvidence(writer));
+    if (isHit(writer)) item.finding.evidence.push(toEvidence(writer));
     item.basis = getBasis({ table, first: insert.ids.range?.first ?? null, baseIds, writer });
   }
 }
@@ -127,13 +138,16 @@ type GetBasisOptions = {
   /** The first id the new migration inserts, or `null` when its ids cannot be read. */
   first: number | null;
   baseIds: BaseExplicitIds | undefined;
-  writer: WriterHit | null | undefined;
+  writer: WriterResult | undefined;
 };
 
 /** Whether only the base's migrations wrote the table, all of it below the new ids. */
 function getBasis({ table, first, baseIds, writer }: GetBasisOptions): Basis {
   if (first === null) return { holds: false, reason: "the inserted ids cannot be read" };
   if (writer === undefined) return { holds: false, reason: `no writers are configured for ${table}` };
+  if (writer === "no-files") {
+    return { holds: false, reason: `the files of the writers of ${table} match nothing at the base` };
+  }
   if (writer !== null) {
     return { holds: false, reason: `base code writes ${table} (${writer.path}:${writer.line})` };
   }

@@ -1,4 +1,4 @@
-import { NAME_PATTERN, parseName } from "../../sql/identifiers.js";
+import { NAME_PATTERN, parseName, unescapeSqlString } from "../../sql/identifiers.js";
 import { maskLiterals, type SqlDialect } from "../../sql/statements.js";
 import type { ObjectRef } from "./rules.js";
 
@@ -22,16 +22,25 @@ export type Routines = Map<string, Routine[]>;
 
 const ROUTINE_KEY = /^(?:function|procedure):/;
 const POSTGRES_BODY = /\bAS\s+(\$\w*\$)(.*)\1/is;
+/** The older way to write a body, a plain string; a C function names its library and symbol instead (group 2). */
+const POSTGRES_STRING_BODY = /\bAS\s+('(?:[^']|'')*')(\s*,)?/i;
 const POSTGRES_CALL = /^(?:SELECT|PERFORM|CALL)\b/i;
 const CALLED_FUNCTION = new RegExp(`(${NAME_PATTERN})\\s*\\(`, "g");
 const TSQL_CALL = new RegExp(`^EXEC(?:UTE)?\\s+(?:@\\w+\\s*=\\s*)?(${NAME_PATTERN})`, "i");
+
+/** A body given as a plain string, in the shape of a `POSTGRES_BODY` match. */
+function readStringBody(sql: string): string[] | null {
+  const [match, literal = "", symbol] = POSTGRES_STRING_BODY.exec(sql) ?? [];
+  if (match === undefined || symbol !== undefined) return null;
+  return [match, "$string_body$", unescapeSqlString(literal)];
+}
 
 function readBody(sql: string, dialect: SqlDialect): string | null {
   if (dialect === "sqlserver") {
     const as = /\bAS\b/i.exec(maskLiterals(sql, dialect));
     return as && sql.slice(as.index + as[0].length);
   }
-  const body = POSTGRES_BODY.exec(sql);
+  const body = POSTGRES_BODY.exec(sql) ?? readStringBody(sql);
   if (!body) return null;
   const [, tag = "", text = ""] = body;
   // A PL/pgSQL body reads like that of a `DO` block; one in SQL is a plain list of statements.

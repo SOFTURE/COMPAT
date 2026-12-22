@@ -494,6 +494,16 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it.each(["SET NOCOUNT ON", "DECLARE @n int = 1, @m int", "PRINT 'copy'"])(
+    "knows the table of a T-SQL SELECT INTO on the line after %s",
+    (header) => {
+      const sql = `${header}\nSELECT * INTO dbo.Copy FROM dbo.Orders\nDROP TABLE dbo.Copy`;
+      const items = classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" });
+      expect(summary(items)).toEqual(["create-table safe 0002: dbo.Copy", "drop-table safe 0002: dbo.Copy"]);
+      expect(items[0]?.finding.evidence[0]?.line).toBe(2);
+    },
+  );
+
   it("does not read a variable that PL/pgSQL SELECT INTO fills as a table", () => {
     const sql = "DO $$ DECLARE n int; BEGIN SELECT count(*) INTO n FROM pets; DROP TABLE n; END $$;";
     expect(summary(classify([migration("0002", sql)]))).toEqual(["drop-table breaking 0002: n"]);
@@ -696,6 +706,19 @@ describe("classifyMigrations", () => {
         "runs function app.migrate, which these migrations define; its body is not classified: check by hand what it does (the first statement to check is drop-column on users.x)",
       );
       expect(item?.finding.evidence).toEqual([{ ...REVISION, path: "db/A.sql", line: 2 }]);
+    });
+
+    it.each([
+      ["SQL", "LANGUAGE sql AS 'ALTER TABLE users DROP COLUMN x'"],
+      ["PL/pgSQL", "AS 'BEGIN UPDATE users SET a = ''b''; END' LANGUAGE plpgsql"],
+    ])("reads a %s body that is a plain string", (_, body) => {
+      const sql = `CREATE FUNCTION f() RETURNS void ${body};\nSELECT f();\nDROP FUNCTION f();`;
+      expect(summary(check(sql))).toEqual(["unreadable-sql needs-action A: f"]);
+    });
+
+    it("does not read the library and symbol of a C function as a body", () => {
+      const sql = "CREATE FUNCTION f() RETURNS int AS 'DELETE FROM t', 'f' LANGUAGE c;\nSELECT f();";
+      expect(summary(check(sql))).toEqual([]);
     });
 
     it("reports a T-SQL temporary procedure", () => {

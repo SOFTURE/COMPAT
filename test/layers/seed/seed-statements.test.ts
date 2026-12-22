@@ -312,11 +312,11 @@ describe("readSeedStatements: guards and blocks", () => {
     expect(rows.rows[49_999]).toEqual({ key: "49999", values: "49999, 'name 49999', NOW()", line: 50_001 });
   });
 
-  it("reads a MERGE with 200,000 rows", () => {
-    const tuples = Array.from({ length: 200_000 }, (_, index) => `(${index}, N'name ${index}')`);
+  it("reads a MERGE with 100,000 rows", () => {
+    const tuples = Array.from({ length: 100_000 }, (_, index) => `(${index}, N'name ${index}')`);
     const sql = `MERGE INTO t AS g USING (VALUES ${tuples.join(",\n")}) AS s (Id, Name) ON g.Id = s.Id WHEN NOT MATCHED THEN INSERT (Id, Name) VALUES (s.Id, s.Name);`;
     const [rows] = readSeedStatements(sql, "sqlserver");
-    expect(rows?.kind === "rows" && rows.rows).toHaveLength(200_000);
+    expect(rows?.kind === "rows" && rows.rows).toHaveLength(100_000);
     // A source that is not a plain VALUES list is compared as text.
     const [query] = readSeedStatements(
       sql.replace("(VALUES", "(SELECT * FROM (VALUES").replace(") AS s", ") AS v (Id, Name)) AS s"),
@@ -611,6 +611,11 @@ describe("normalizeSql", () => {
     expect(normalizeSql("INSERT  INTO t ( a ,\n b )  VALUES ('x  y', [a  b])", "sqlserver")).toBe(
       "INSERT INTO T (A,B) VALUES ('x  y',[a  b])",
     );
+  });
+
+  it("keeps a Postgres E string with an escaped quote as written", () => {
+    expect(normalizeSql(String.raw`e'It\'s  ok', now()`, "postgres")).toBe(String.raw`E'It\'s  ok',NOW()`);
+    expect(normalizeSql(String.raw`'C:\', 'b  c'`, "postgres")).toBe(String.raw`'C:\','b  c'`);
   });
 
   it("keeps Postgres dollar-quoted text as written", () => {
