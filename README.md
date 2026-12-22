@@ -536,7 +536,9 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   called by <hook> of the generated client` (and the sources use that hook or wrapper), `<function> is used
   without a call at <file:line>`, `<function> also occurs in <file> where the reader reads no code` (a template hole, or
   JSX the scanner lost its way in), `cannot follow the body argument at <file:line>`, `cannot follow <param> past
-  <function> (<file:line>)` or `cannot prove <expr> non-null at <file:line>`. That line is added as evidence, and
+  <function> (<file:line>)` `cannot prove <expr> non-null at <file:line>` or `cannot read all of the code at <file:line>`
+  (the reader knows no JSX, so a file where JSX text may hide code, as after the apostrophe of `Don't` or a lone bracket,
+  proves nothing). That line is added as evidence, and
   the JSON report carries `reclassifyAttempt: { reason, stoppedAt }`. The generated client is never read as client
   code, even when a `sources` glob matches it (a layer note says so), and a method declared with a return type
   (`name(...): AxiosPromise<T> {`) is never read as a call.

@@ -35,8 +35,11 @@ const CHAR_ESCAPES: Record<string, string> = {
   f: "\f",
   v: "\v",
 };
-/** After these tokens a TypeScript `/` starts a regular expression literal, not a division. */
-const REGEX_AFTER_PUNCTUATION = new Set([..."(,=:[!&|?{};+-*%<>~^", "=>"]);
+/**
+ * After these tokens a TypeScript `/` starts a regular expression literal, not a division. Not after `}`, `<` or `>`:
+ * there it closes a JSX tag (`<Icon size={1} />`, `</Text>`) or is JSX text, and no code puts a literal there.
+ */
+const REGEX_AFTER_PUNCTUATION = new Set([..."(,=:[!&|?{;+-*%~^", "=>"]);
 const REGEX_AFTER_KEYWORDS = new Set([
   "return",
   "typeof",
@@ -53,6 +56,16 @@ const REGEX_AFTER_KEYWORDS = new Set([
   "await",
 ]);
 
+/** Words a string may follow without a space, in minified code only. */
+const STRING_AFTER_KEYWORDS = new Set([
+  ...REGEX_AFTER_KEYWORDS,
+  "import",
+  "from",
+  "as",
+  "extends",
+  "default",
+]);
+
 /**
  * Splits C# or TypeScript source into the tokens the enum parser needs. Comments and whitespace
  * are dropped; strings, chars and template literals become one token each, so braces and commas
@@ -63,6 +76,11 @@ export function tokenize(
   language: SourceLanguage,
   /** Called with the `[start, end)` offsets of every comment, for callers that scan the raw text too. */
   onComment?: (start: number, end: number) => void,
+  /**
+   * Called with the line of every place the scanner may have lost its way, so code around it may be missing from the
+   * tokens: a literal or comment that is never closed, and a TypeScript quote where only JSX text has one (`Don't`).
+   */
+  onDoubt?: (line: number) => void,
 ): Token[] {
   const tokens: Token[] = [];
   let index = 0;
@@ -80,6 +98,7 @@ export function tokenize(
 
   /** Reads a quoted literal starting at `index` (on the opening quote) and returns its content. */
   const readQuoted = (quote: string, allowEscapes: boolean): string => {
+    const startLine = line;
     advance(1);
     let content = "";
     while (index < text.length && text[index] !== quote) {
@@ -99,6 +118,7 @@ export function tokenize(
       advance(1);
     }
     isUnterminated = text[index] !== quote;
+    if (isUnterminated) onDoubt?.(startLine);
     advance(1);
     return content;
   };
@@ -131,6 +151,7 @@ export function tokenize(
     } else if (char === "/" && next === "*") {
       const start = index;
       const end = text.indexOf("*/", index + 2);
+      if (end === -1) onDoubt?.(startLine);
       advance(end === -1 ? text.length - index : end + 2 - index);
       onComment?.(start, index);
     } else if (language === "csharp" && /^[$@]*"/.test(text.slice(index, index + 8))) {
@@ -152,6 +173,7 @@ export function tokenize(
         ...(template.holes.length > 0 ? { isInterpolated: true, holes: template.holes } : {}),
       });
     } else if (char === '"' || char === "'") {
+      if (language === "typescript" && isTextBefore(tokens.at(-1))) onDoubt?.(startLine);
       const content = readQuoted(char, true);
       tokens.push({
         kind: "string",
@@ -183,6 +205,7 @@ export function tokenize(
    * comments and template literals of their own: `` `/a/${encodeURIComponent(`${id}`)}/b` ``.
    */
   function readTemplate(): { text: string; holes: string[] } {
+    const startLine = line;
     advance(1);
     let content = "";
     const holes: string[] = [];
@@ -205,6 +228,7 @@ export function tokenize(
       content += text[index];
       advance(1);
     }
+    if (index >= text.length) onDoubt?.(startLine);
     advance(1);
     return { text: content, holes };
   }
@@ -237,6 +261,13 @@ export function tokenize(
       if (current === "}") depth--;
       advance(1);
     }
+  }
+
+  /** Whether the quote at `index` follows a word or a `}` directly, as in `Don't` and `{name}'s` of JSX text. */
+  function isTextBefore(previous: Token | undefined): boolean {
+    const before = text[index - 1] ?? "";
+    if (before === "}") return true;
+    return IDENTIFIER_PART.test(before) && !STRING_AFTER_KEYWORDS.has(previous?.text ?? "");
   }
 
   function isRegexStart(previous: Token | undefined): boolean {
@@ -346,6 +377,7 @@ export function tokenize(
   function skipRegex(): void {
     advance(1);
     let isInClass = false;
+    let isClosed = false;
     while (index < text.length && text[index] !== "\n") {
       const current = text[index];
       if (current === "\\") {
@@ -355,8 +387,10 @@ export function tokenize(
       if (current === "[") isInClass = true;
       if (current === "]") isInClass = false;
       advance(1);
-      if (current === "/" && !isInClass) break;
+      isClosed = current === "/" && !isInClass;
+      if (isClosed) break;
     }
+    if (!isClosed) onDoubt?.(line);
     readWhile(/[A-Za-z]/);
   }
 

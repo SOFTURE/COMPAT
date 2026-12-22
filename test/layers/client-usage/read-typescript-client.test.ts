@@ -339,6 +339,16 @@ export type Either = MedicationBase | Audit;
     expect(model.operations).toEqual([{ method: "*", path: "/api/pets/{}", line: 1 }]);
   });
 
+  it("trusts no function and no type of a client whose brackets do not balance", () => {
+    const client = `
+export interface Pet { name: string }
+export const addPet = (body: Pet) => axios.post("/api/pets", { data: body });`;
+    expect(readTypescriptClient(client).operations[0]).toMatchObject({ functionName: "addPet" });
+    const model = readTypescriptClient(`${client}\n}`);
+    expect(model.operations).toEqual([{ method: "post", path: "/api/pets", line: 3 }]);
+    expect(model.types.size).toBe(0);
+  });
+
   it("reads nothing from a file without path literals", () => {
     expect(readTypescriptClient("export const x = 'application/json';").operations).toEqual([]);
     expect(readTypescriptClient("").operations).toEqual([]);

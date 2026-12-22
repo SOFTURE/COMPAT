@@ -614,6 +614,64 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
     expect(find(hook, proven, source(`const ${name} = ${value};\n${use}`, "app/b.ts")).ok).toBe(false);
   });
 
+  describe("a file with JSX", () => {
+    const screen = (jsx: string, props = "days", value = "days") =>
+      source(
+        `
+const describeDays = (days: string[]) => days.join(", ");
+export function Screen({ petId, ${props} }: Props) {
+  const save = (weekdays: string[]) => client.postMedication({ daysOfWeek: ${value} });
+  return (
+    <View>
+      ${jsx}
+    </View>
+  );
+}`,
+        "app/screen.tsx",
+      );
+    const stopAt = (reason: string, line: number) =>
+      err({ reason: `${reason} at app/screen.tsx:${line}`, site: { path: "app/screen.tsx", line } });
+
+    it.each([
+      ["a list on one line", "{tags.map((tag) => <Tag key={tag.id} tag={tag} />)}"],
+      ["a tag closed after an expression", "{isOpen ? <Tag tag={first} /> : null}"],
+      ["a slash between expressions", "<Text>{price}/{unit} and {age} / {limit}</Text>"],
+    ])("sees the props and the parameters around %s", (_, jsx) => {
+      expect(find(screen(jsx))).toEqual(stopAt("cannot prove days non-null", 4));
+      expect(find(screen(jsx, "tags", "weekdays")).ok).toBe(true);
+    });
+
+    it.each([
+      ["an apostrophe", "<Text>You don't have any</Text>"],
+      ["two apostrophes on a line", "<Text>It's {petId} that isn't</Text>"],
+      ["an apostrophe after an expression", "<Text>{petId}'s days</Text>"],
+      ["a quote nobody closes", "<Text>5 o 'clock</Text>"],
+      ["a bracket", "<Text>Done :)</Text>"],
+      ["an address", "<Text>See https://example.com/a</Text>"],
+      ["a backtick", "<Text>a ` b</Text>"],
+      ["a slash after a colon", "<Text>Days: / none"],
+    ])("proves nothing when JSX text holds %s", (_, jsx) => {
+      expect(find(screen(jsx, "tags", "weekdays"))).toMatchObject({
+        error: { reason: expect.stringMatching(/^cannot read all of the code at app\/screen\.tsx:\d+$/) },
+      });
+    });
+
+    it("takes no type and no hook result from a file it cannot read as a whole", () => {
+      const lost = "\nconst Empty = () => <Text>You don't have any</Text>;";
+      const types = "export type Form = { days: string[] };";
+      const save = source("const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });");
+      expect(find(source(types, "app/form.tsx"), save).ok).toBe(true);
+      expect(find(source(types + lost, "app/form.tsx"), save).ok).toBe(false);
+      const hook = source(
+        "const useSave = () => useMutation({ mutationFn: (body: AddMedication) => client.postMedication(body) });",
+        "app/hook.ts",
+      );
+      const use = "const saving = useSave();\nsaving.mutate({ daysOfWeek: [] });";
+      expect(find(hook, source(use, "app/a.tsx")).ok).toBe(true);
+      expect(find(hook, source(use + lost, "app/a.tsx")).ok).toBe(false);
+    });
+  });
+
   it("stops when the client function is also called by its name as a string", () => {
     const proven = source("client.postMedication({ daysOfWeek: [] });");
     const named = source('client["postMedication"]({});', "app/named.ts");

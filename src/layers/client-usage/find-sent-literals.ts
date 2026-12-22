@@ -10,7 +10,7 @@ import {
   readTypeShape,
   readTypes,
   type Scan,
-  scan,
+  scanSource,
   type TypeMember,
   UNREAD_TYPE,
 } from "./read-typescript-client.js";
@@ -48,6 +48,8 @@ type File = {
   hidden: Set<string>;
   /** Strings that may name a called member (`api["createPet"]`), with their token index. */
   named: Map<string, number>;
+  /** The first line where the scan may have lost code; nothing in such a file is proven. */
+  doubtLine: number | undefined;
 };
 /** Tokens `[start, end)` of one file. */
 type Range = { file: File; start: number; end: number };
@@ -95,8 +97,9 @@ function scanSources(sources: readonly SourceFile[]): File[] {
   let files = scans.get(sources);
   if (files === undefined) {
     files = sources.map((source) => {
-      const s = scan(source.text);
-      return { path: source.path, s, hidden: readHiddenWords(source.text), named: findNamedMembers(s) };
+      const { s, doubtLine } = scanSource(source.text);
+      const hidden = readHiddenWords(source.text);
+      return { path: source.path, s, hidden, named: findNamedMembers(s), doubtLine };
     });
     scans.set(sources, files);
   }
@@ -125,6 +128,8 @@ function getContext(query: SentQuery): Context {
   return context;
 }
 
+const isWhollyRead = (file: File) => file.doubtLine === undefined;
+
 /** The types of the generated client and of the sources, without the names declared more than once. */
 function readContext(query: SentQuery): Context {
   const files = scanSources(query.sources);
@@ -135,15 +140,18 @@ function readContext(query: SentQuery): Context {
     const { imported, exported } = readExternalNames(file.s, query.installedPackages);
     externalNames.set(file.path, imported);
     for (const name of exported) passedOn.add(name);
+    if (file.doubtLine !== undefined) continue;
     for (const [name, members] of readTypes(file.s)) {
       if (!types.has(name)) types.set(name, hideExternalTypes(members, imported));
     }
   }
-  for (const [name, members] of readZodTypes(files.map((file) => file.s))) {
+  for (const [name, members] of readZodTypes(files.filter(isWhollyRead).map((file) => file.s))) {
     if (!types.has(name)) types.set(name, members);
   }
   const literalTypes = new Set(query.clientLiteralTypes);
-  for (const file of files) for (const name of readLiteralTypes(file.s)) literalTypes.add(name);
+  for (const file of files.filter(isWhollyRead)) {
+    for (const name of readLiteralTypes(file.s)) literalTypes.add(name);
+  }
   for (const name of [...findAmbiguousTypeNames(files, query), ...passedOn]) {
     types.delete(name);
     literalTypes.delete(name);
@@ -260,6 +268,10 @@ function stopAt(range: { file: File }, index: number, reason: string): { ok: fal
   return err({ reason: `${reason} at ${site.path}:${site.line}`, site });
 }
 
+function stopInDoubt(path: string, line: number): { ok: false; error: SentStop } {
+  return err({ reason: `cannot read all of the code at ${path}:${line}`, site: { path, line } });
+}
+
 /** The expression as source-like text: `data.daysOfWeek`, `a ?? undefined`. */
 function formatExpression(expression: Range): string {
   const range = trim(expression);
@@ -294,7 +306,10 @@ function isIdentifier(token: Token | undefined, text?: string): boolean {
   return token?.kind === "identifier" && (text === undefined || token.text === text);
 }
 
-/** The `(` of every call of `name` in the sources; a stop where `name` is also used other than called. */
+/**
+ * The `(` of every call of `name` in the sources; a stop where `name` is also used other than called, and where the
+ * file that calls it is not read as a whole.
+ */
 function findCalls(context: Context, name: string, declared?: Range): Result<Range[], SentStop> {
   const calls: Range[] = [];
   for (const file of context.files) {
@@ -305,6 +320,7 @@ function findCalls(context: Context, name: string, declared?: Range): Result<Ran
       if (isPunctuation(tokens[index + 1], "(")) {
         const close = match[index + 1] ?? -1;
         if (close >= 0 && !isDeclaration(file, index, close)) {
+          if (file.doubtLine !== undefined) return stopInDoubt(file.path, file.doubtLine);
           calls.push({ file, start: index + 1, end: close + 1 });
           continue;
         }
@@ -708,6 +724,7 @@ function findMutateCalls(context: Context, hook: string): Range[] | undefined {
         if (isImported(file, index) || readFunctionName(file, index + 1) === hook) continue;
         return undefined;
       }
+      if (!isWhollyRead(file)) return undefined;
       const target = tokens[index - 2];
       let names: number[];
       if (isIdentifier(target) && DECLARE.has(tokens[index - 3]?.text ?? "")) {

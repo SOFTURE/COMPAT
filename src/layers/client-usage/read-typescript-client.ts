@@ -1,4 +1,5 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
+import { createLineLocator } from "../text.js";
 import { HTTP_METHODS, type HttpMethod, normalizePath } from "./paths.js";
 
 /** One HTTP call a generated client can make. `method` is `*` when no method could be read for the path. */
@@ -83,8 +84,33 @@ export type Scan = {
   paren: Int32Array;
 };
 
-export function scan(text: string): Scan {
+function scan(text: string): Scan {
   return scanTokens(tokenize(text, "typescript"));
+}
+
+/**
+ * The scan of a source, and the first line where the scanner may have lost its way: a literal nobody closed, an
+ * apostrophe of JSX text, a `//` that opens no comment, or brackets that do not balance. Functions, scopes and names
+ * around such a place may be missing from the scan, so it proves nothing about the file.
+ */
+export function scanSource(text: string): { s: Scan; doubtLine: number | undefined } {
+  const doubts: number[] = [];
+  const getLine = createLineLocator(text);
+  const tokens = tokenize(
+    text,
+    "typescript",
+    (start) => {
+      if (!isCommentStart(text, start)) doubts.push(getLine(start));
+    },
+    (line) => doubts.push(line),
+  );
+  const s = scanTokens(tokens);
+  const open = tokens.findIndex(
+    (token, index) =>
+      token.kind === "punctuation" && "()[]{}".includes(token.text) && (s.match[index] ?? -1) < 0,
+  );
+  if (open >= 0) doubts.push((tokens[open] as Token).line);
+  return { s, doubtLine: doubts.length === 0 ? undefined : Math.min(...doubts) };
 }
 
 export function scanTokens(tokens: Token[]): Scan {
@@ -1005,11 +1031,22 @@ function findGenericEnd(tokens: Token[], open: number): number {
  * Reads a generated TypeScript client (NSwag, swaggie, orval, axios or fetch style, openapi-typescript
  * `paths`). Every path literal becomes an operation; one whose method cannot be read gets `*`, so a
  * reader miss counts as "called", never as "not called". Template holes read as path parameters,
- * nested template literals included. A URL string no operation was read from lands in `unreadUrls`.
+ * nested template literals included. A URL string no operation was read from lands in `unreadUrls`. In a client the
+ * scanner may have lost its way in, no function and no type is trusted: every operation counts as called.
  */
 export function readTypescriptClient(text: string): ClientModel {
-  const s = scan(text);
+  const { s, doubtLine } = scanSource(text);
   const read = readOperations(s);
+  if (doubtLine !== undefined) {
+    return {
+      operations: read.operations.map(({ method, path, line }) => ({ method, path, line })),
+      unreadUrls: findUnreadUrls(s, read.read),
+      types: new Map(),
+      literalTypes: new Set(),
+      referencedFunctions: new Set(),
+      wrappers: new Map(),
+    };
+  }
   const referencedFunctions = findReferencedFunctions(s, read);
   return {
     operations: read.operations,
