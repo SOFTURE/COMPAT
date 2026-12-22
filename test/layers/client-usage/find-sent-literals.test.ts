@@ -238,6 +238,7 @@ const onSubmit = async (data: MedicationFormData) => {
       ["z.output and a default", "z.array(z.string()).default([])", "output"],
       ["z.infer and a required member", "z.array(z.nativeEnum(DayOfWeek))", "infer"],
       ["an optional member with a default", "z.array(z.string()).optional().default([])", "output"],
+      ["z.output and a prefault", "z.array(z.string()).prefault([])", "output"],
     ])("proves a member read through %s", (_, days, side) => {
       expect(find(schema(days, side), screen)).toEqual(ok([{ path: "app/medications.ts", line: 3 }]));
     });
@@ -245,6 +246,9 @@ const onSubmit = async (data: MedicationFormData) => {
     it.each([
       ["z.input, where a default leaves the member optional", "z.array(z.string()).default([])", "input"],
       ["an optional member", "z.array(z.string()).optional()", "output"],
+      ["a member that may be left out", "z.array(z.string()).exactOptional()", "output"],
+      ["z.input, where a prefault leaves the member optional", "z.array(z.string()).prefault([])", "input"],
+      ["a function applied to the member", "z.array(z.string()).apply((days) => days.optional())", "output"],
       ["a nullable member", "z.array(z.string()).nullable().default([])", "output"],
       ["a transformed member", 'z.string().transform((value) => value.split(","))', "output"],
       ["a union", "z.union([z.array(z.string()), z.null()])", "output"],

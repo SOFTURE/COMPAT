@@ -33,7 +33,7 @@ const NON_NULLISH_BASES = new Set([
   "set",
 ]);
 /** Member calls whose result the reader does not follow. */
-const UNFOLLOWED_CALLS = new Set(["transform", "pipe", "catch", "or", "and", "promise"]);
+const UNFOLLOWED_CALLS = new Set(["transform", "pipe", "catch", "or", "and", "promise", "apply"]);
 
 const VARIABLES = new Set(["const", "let", "var"]);
 
@@ -234,8 +234,10 @@ function toTypeMembers(members: readonly SchemaMember[], side: Side): Map<string
     let isOptional = false;
     let isNullable = false;
     for (const call of member.calls) {
-      if (call.name === "optional" || call.name === "nullish") isOptional = true;
+      if (["optional", "exactOptional", "nullish"].includes(call.name)) isOptional = true;
       if (call.name === "nullable" || call.name === "nullish") isNullable = true;
+      // The value of `prefault` is parsed like one that was sent, so the output is what the schema before it gives.
+      if (call.name === "prefault" && side === "input") isOptional = true;
       if (call.name !== "default") continue;
       // A default fills a missing value in the output; the input may still leave it out.
       isOptional = side === "input";
