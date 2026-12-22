@@ -307,7 +307,8 @@ left out only when every schema of that request or response could be resolved; t
 contradict each other and references to other files stay as they are written, and their breaks stay `breaking`.
 
 Types that a base type names in `discriminator.mapping` (inheritance as .NET generators write it) are compared as if
-the base type listed them in a `oneOf`, also where an endpoint uses a class in the middle of the hierarchy. What counts
+the base type listed them in a `oneOf`, also where an endpoint uses a class in the middle of the hierarchy, and a `oneOf`
+of such types without a discriminator of its own takes the keys of their base type. What counts
 for a client is the discriminator key, not the schema name: a type that got another name under the same key, or a class of
 its own where two unions shared one, is no break, its other changes are reported, and the same type under another key is
 `breaking`. A type that is new under such a base type in a response is `needs-action`; in a `oneOf` that the spec writes
@@ -329,8 +330,9 @@ Parameters declared for a whole path count for each of its operations (`--flatte
 
 Not compared, because oasdiff does not: `servers`, `callbacks`, `style` and `explode`, a parameter described by
 `content`, the header name of an `apiKey` scheme, `additionalProperties` that becomes `false`, an operation that loses
-its own `security: []` under a global requirement, and the removal of an operation whose `x-sunset` date has passed or
-that is marked `x-stability-level: alpha`.
+its own `security: []` under a global requirement, the type and the enum values of response headers, limits on the items
+of an array parameter, the items of an array that becomes one of several types, and the removal of an operation whose
+`x-sunset` date has passed or that is marked `x-stability-level: alpha`.
 
 oasdiff also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are
 oasdiff check ids (for example `endpoint-added`, `request-property-became-not-nullable`); see the [oasdiff

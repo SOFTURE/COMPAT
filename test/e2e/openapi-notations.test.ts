@@ -39,6 +39,10 @@ const PAIRS: [name: string, v30: Schema, v31: Schema, changed: Schema][] = [
   ["one value", { ...text, enum: ["a"] }, { ...text, const: "a" }, { ...text, const: "b" }],
   ["one value without a type", { ...text, enum: ["a"] }, { const: "a" }, { const: "b" }],
   ["one number", { ...integer, enum: [1] }, { ...integer, const: 1 }, { ...integer, const: 2 }],
+  ["one number without a type", { ...integer, enum: [1] }, { const: 1 }, { const: 2 }],
+  ["numbers without a type", { ...integer, enum: [1, 2] }, { oneOf: [{ const: 1 }, { const: 2 }] }, integer],
+  ["one fraction without a type", { type: "number", enum: [0.5] }, { const: 0.5 }, { const: 1.5 }],
+  ["one flag without a type", { type: "boolean", enum: [true] }, { const: true }, { const: false }],
   ["one flag", { type: "boolean", enum: [true] }, { type: "boolean", const: true }, text],
   [
     "one value or null",
@@ -172,6 +176,25 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("one type in two notations with 
     expect(await getBreaks(toSpec(V30, { nullable: true }), toSpec(V30, {}))).toEqual([
       "request-property-became-not-nullable",
     ]);
+  });
+
+  it("takes the values of a map written as true for ones that may be null in two 3.0 specs", async () => {
+    const nullable = map({ ...text, nullable: true });
+    expect(await getBreaks(toSpec(V30, map(true)), toSpec(V30, nullable))).toEqual([
+      "request-property-type-changed",
+    ]);
+    expect(await getBreaks(toSpec(V30, nullable), toSpec(V30, map(true)))).toEqual([
+      "response-property-type-changed",
+    ]);
+    for (const same of [map({}), map({ nullable: true })]) {
+      expect(await getBreaks(toSpec(V30, map(true)), toSpec(V30, same))).toEqual([]);
+      expect(await getBreaks(toSpec(V30, same), toSpec(V30, map(true)))).toEqual([]);
+    }
+  });
+
+  it("breaks a request whose number became one of a few values without a type", async () => {
+    const few = toSpec(V31, { oneOf: [{ const: 1 }, { const: 2 }] });
+    expect(await getBreaks(toSpec(V31, integer), few)).toContain("request-property-became-enum");
   });
 
   it("lets the request of a type that allows null take any value", async () => {

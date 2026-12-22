@@ -1,5 +1,6 @@
-import { findHierarchies, type Member } from "./hierarchies.js";
+import { findHierarchies, findInheritedMapping, getAncestors, type Member } from "./hierarchies.js";
 import {
+  ANY_VALUE,
   allowsNull,
   isConstraining,
   isNullOnly,
@@ -75,7 +76,8 @@ const isNullType = (schema: unknown) => isRecord(schema) && isNullOnly(schema);
 /** Reads the types of one document. */
 export function createSchemaReader(document: SchemaDocument): SchemaReader {
   const { schemas } = document.components;
-  const hierarchies = findHierarchies(document);
+  const ancestors = getAncestors(schemas);
+  const hierarchies = findHierarchies(document, ancestors);
   const isVersion30 = String(document.openapi).startsWith("3.0");
   const ids = new WeakMap<Schema, number>();
   const inlineIds = new Map<string, number>();
@@ -150,7 +152,7 @@ export function createSchemaReader(document: SchemaDocument): SchemaReader {
     }
     const parts: Part[] = [];
     for (const value of values) {
-      const schema = isRecord(value) ? value : value === true ? {} : { not: {} };
+      const schema = isRecord(value) ? value : value === true ? ANY_VALUE : { not: {} };
       const name = getRefName(schema);
       const isPlainRef = name !== undefined && Object.hasOwn(schemas, name) && !hasSiblings(schema);
       const [part] = isPlainRef && !hierarchies.has(name) ? getOwn(name).parts : [];
@@ -164,8 +166,15 @@ export function createSchemaReader(document: SchemaDocument): SchemaReader {
   const hasSiblings = (schema: Schema) => !isVersion30 && Object.keys(schema).length > 1;
 
   const readUnion = (schema: Schema, keyword: Union["keyword"], active: Set<string>) => {
-    const mapping = [...getMapping(schema, schemas)];
     const written = schema[keyword] as unknown[];
+    const mapping =
+      schema.discriminator === undefined
+        ? findInheritedMapping(
+            hierarchies,
+            ancestors,
+            written.filter((branch) => !isNullType(branch)).map(getRefName),
+          )
+        : [...getMapping(schema, schemas)];
     const listed = new Set(written.flatMap((branch) => getRefName(branch) ?? []));
     const { propertyName } = isRecord(schema.discriminator) ? schema.discriminator : {};
     const announced = typeof propertyName === "string" ? { propertyName } : {};

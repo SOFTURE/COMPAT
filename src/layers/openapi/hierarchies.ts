@@ -9,10 +9,12 @@ export type Member = { key?: string; name: string; isListed: boolean };
 /** Base types by name, with their members. */
 export type Hierarchies = ReadonlyMap<string, Member[]>;
 
+/** For every component, the components it inherits from through `allOf`, the nearest first. */
+export type Ancestors = ReadonlyMap<string, ReadonlySet<string>>;
+
 /** The base types of a document: components whose value is announced to be another component that inherits from them. */
-export function findHierarchies(document: SchemaDocument): Hierarchies {
+export function findHierarchies(document: SchemaDocument, ancestors: Ancestors): Hierarchies {
   const { schemas } = document.components;
-  const ancestors = getAncestors(schemas);
   const inherits = (name: string, from: string) => ancestors.get(name)?.has(from) === true;
   const announced = new Map<string, Member[]>();
   for (const [name, schema] of Object.entries(schemas)) {
@@ -45,8 +47,29 @@ export function findHierarchies(document: SchemaDocument): Hierarchies {
   return hierarchies;
 }
 
-/** Every component a component inherits from through `allOf`, the nearest first. */
-function getAncestors(schemas: SchemaDocument["components"]["schemas"]): Map<string, Set<string>> {
+/**
+ * The keys of the types in a union that has no discriminator itself: a base type of all of them announces its values.
+ * Empty when there is no such base type, and for one type alone, which is a reference in a wrapper.
+ */
+export function findInheritedMapping(
+  hierarchies: Hierarchies,
+  ancestors: Ancestors,
+  names: (string | undefined)[],
+): [key: string, name: string][] {
+  if (names.length < 2) return [];
+  for (const [base, members] of hierarchies) {
+    const inheritsAll = names.every(
+      (name) => name !== undefined && (name === base || ancestors.get(name)?.has(base)),
+    );
+    const keyed = members.flatMap(({ key, name }): [string, string][] =>
+      key !== undefined && names.includes(name) ? [[key, name]] : [],
+    );
+    if (inheritsAll && keyed.length > 0) return keyed;
+  }
+  return [];
+}
+
+export function getAncestors(schemas: SchemaDocument["components"]["schemas"]): Ancestors {
   const getParents = (name: string): string[] => {
     const schema = schemas[name];
     const branches = isRecord(schema) && Array.isArray(schema.allOf) ? schema.allOf : [];

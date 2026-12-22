@@ -86,6 +86,9 @@ export function mergeSchemas(schemas: Schema[]): MergedSchema | undefined {
   return { ...merged, keywords: normalizeContent(keywords) };
 }
 
+/** `true` as a schema: a value of any type, `null` too, which `{}` leaves open in OpenAPI 3.0. */
+export const ANY_VALUE: Schema = { "x-any-value": true };
+
 /** Whether a merged schema allows any value, apart from what it says about `null`. */
 export const isAnyValue = ({ keywords, properties, required, items, values }: MergedSchema): boolean =>
   !isConstraining(keywords) && properties.size + required.size + items.length + values.length === 0;
@@ -203,6 +206,8 @@ function addEnum(keywords: Schema, value: unknown): boolean {
 function inferType({ keywords, properties, required, items, values }: MergedSchema): string | undefined {
   if (properties.size > 0 || required.size > 0 || values.some((value) => value !== true)) return "object";
   if (items.length > 0) return "array";
-  const listed = Array.isArray(keywords.enum) ? keywords.enum : [];
-  return listed.length > 0 && listed.every((item) => typeof item === "string") ? "string" : undefined;
+  const listed: unknown[] = Array.isArray(keywords.enum) ? keywords.enum : [];
+  if (listed.length === 0) return undefined;
+  if (listed.every(Number.isInteger)) return "integer";
+  return ["string", "number", "boolean"].find((type) => listed.every((item) => typeof item === type));
 }

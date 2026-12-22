@@ -262,6 +262,60 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on changed types 
     });
   });
 
+  describe("a union without a discriminator whose types share a base type that has one", () => {
+    const animals = (types: Record<string, string>, extra: Schema = {}, names = Object.values(types)) => {
+      const base = object({ kind: text }, ["kind"], keyed(types));
+      const derived = names.map((name) => [
+        name,
+        { allOf: [ref("Animal"), object({ age: text, ...extra })] },
+      ]);
+      return {
+        value: { oneOf: names.map(ref) },
+        schemas: { Animal: base, ...Object.fromEntries(derived) },
+      };
+    };
+    type Holder = { value: Schema; schemas: Schema };
+    const base = animals({ cat: "Cat", dog: "Dog" });
+    const getSideBreaks = (side: Side, from: Holder, to: Holder) =>
+      getBreaks(toSpec(side, from.value, from), toSpec(side, to.value, to));
+
+    it("has a break when a type is announced by another key", async () => {
+      const other = animals({ feline: "Cat", dog: "Dog" });
+      expect(await getSideBreaks("request", base, other)).toEqual(["request-property-one-of-removed"]);
+      expect(await getSideBreaks("response", base, other)).toEqual(["response-property-one-of-added"]);
+    });
+
+    it("knows a type that changed under another name by its key", async () => {
+      const renamed = animals({ cat: "Kitty", dog: "Hound" }, { nick: text });
+      for (const side of ["request", "response"] as const)
+        expect(await getSideBreaks(side, base, renamed)).toEqual([]);
+    });
+
+    it("is the same when the union has the discriminator too", async () => {
+      const types = { cat: "Cat", dog: "Dog" };
+      const written = { ...base, value: { ...base.value, ...keyed(types) } };
+      for (const side of ["request", "response"] as const) {
+        expect(await getSideBreaks(side, base, written)).toEqual([]);
+        expect(await getSideBreaks(side, written, base)).toEqual([]);
+      }
+    });
+
+    it("keeps one type alone a wrapped reference", async () => {
+      const wrapped = { ...base, value: { readOnly: false, oneOf: [ref("Cat")] } };
+      const plain = { ...base, value: ref("Cat") };
+      for (const side of ["request", "response"] as const) {
+        expect(await getSideBreaks(side, plain, wrapped)).toEqual([]);
+        expect(await getSideBreaks(side, wrapped, plain)).toEqual([]);
+      }
+    });
+
+    it("breaks the response with a new type, as for every written union", async () => {
+      const more = animals({ cat: "Cat", dog: "Dog", bird: "Bird" });
+      expect(await getSideBreaks("response", base, more)).toEqual(["response-property-one-of-added"]);
+      expect(await getSideBreaks("request", base, more)).toEqual([]);
+    });
+  });
+
   describe("what stands beside a union", () => {
     const contact = (properties: Schema) => ({
       ...object({ email: text, phone: text, ...properties }),

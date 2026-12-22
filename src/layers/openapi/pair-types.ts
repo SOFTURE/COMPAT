@@ -64,10 +64,12 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
 
   /**
    * Whether a type leaves open what it says about `null`: a type of any value allows it in 3.1. Between two 3.0 specs a
-   * `nullable: true` that is gone is what the generator meant to say (`object?` in C#).
+   * `nullable: true` that is gone is what the generator meant to say (`object?` in C#), unless the schema is `true`.
    */
-  const isNullOpen = (shape: TypeShape) =>
-    !readers.every(({ isVersion30 }) => isVersion30) && shape.union === undefined && isAnyValue(shape.merged);
+  const isNullOpen = ({ merged, union }: TypeShape) =>
+    union === undefined &&
+    isAnyValue(merged) &&
+    (!readers.every(({ isVersion30 }) => isVersion30) || Object.hasOwn(merged.keywords, "x-any-value"));
 
   const read = (side: 0 | 1, use: TypeUse | undefined) =>
     use === undefined ? undefined : readers[side].read(use);
