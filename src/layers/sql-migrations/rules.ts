@@ -500,7 +500,8 @@ function matchSequenceReset(sql: string, dialect: SqlDialect): SequenceReset | n
     return { kind: "sequence-reset", ...sequence, next: getRestartValue(sequenceRestart[2]) };
   }
   const columnRestart = ALTER_COLUMN_RESTART.exec(sql);
-  if (columnRestart) {
+  // With more actions in the statement the rules must see them, so it does not count as a reset.
+  if (columnRestart && splitTopLevel(sql, dialect).length === 1) {
     return {
       kind: "sequence-reset",
       table: parseName(columnRestart[1] as string, dialect),
@@ -772,7 +773,8 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
           name.display,
           `drops ${kind} ${name.display}: old builds may still use it`,
         ),
-        droppedObject: getObjectKey(kind, name),
+        // A schema dropped with everything in it is not redefined by creating an empty one.
+        ...(kind === "schema" && /\bCASCADE$/i.test(sql) ? {} : { droppedObject: getObjectKey(kind, name) }),
       },
     ];
   }

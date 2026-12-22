@@ -636,8 +636,9 @@ capture nothing at a ref; the `composed` source fails when it builds no code at 
 ### sql-migrations
 
 Classifies the migrations that exist in the revision but not in the base: the ones the deploy will run. A migration
-that the base already had and the revision edits is `migration-modified`, one the revision deletes is
-`migration-removed` (both `needs-action`: production already ran the old version).
+that the base already had and the revision edits is `migration-modified` (`folder` sources only: EF Core rewrites old
+blocks of its script), one the revision deletes is `migration-removed` (both `needs-action`: production already ran the
+old version).
 
 ```json
 {
@@ -684,8 +685,8 @@ when it is a literal, and as far as its literals show it otherwise (`EXECUTE for
 is a `drop-column`, with `dynamic_part` for what only the database knows). Dynamic SQL that shows no such statement
 (`EXEC(@sql)`) is `unreadable-sql`.
 
-Statements on a table created by the same set of new migrations are `safe`. `insert-explicit-id` reports the id
-range and the precondition (for example "production `max(Id) < 418`"). When the same migration later moves the
+Statements on a table created by the same set of new migrations are `safe`. `insert-explicit-id` looks at a column
+named `id` (any case) and at inserts under `SET IDENTITY_INSERT ... ON`; it reports the id range and the precondition (for example "production `max(Id) < 418`"). When the same migration later moves the
 table's identity sequence past those ids (`setval(...)` with `MAX(...)` or a higher literal, `ALTER SEQUENCE ...
 RESTART WITH n`, `ALTER TABLE ... ALTER COLUMN ... RESTART WITH n`), the sequence half of the precondition is
 dropped and that statement is added as evidence.

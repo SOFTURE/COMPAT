@@ -171,6 +171,18 @@ describe("classifyMigrations", () => {
     expect(summary(classify([migration("0002", sql, dialect)], { dialect }))).toEqual(expected);
   });
 
+  it("reports a type change next to an identity restart in one ALTER TABLE", () => {
+    const sql = "ALTER TABLE t ALTER COLUMN a TYPE bigint, ALTER COLUMN id RESTART WITH 10;";
+    expect(summary(classify([migration("0002", sql)]))).toEqual(["change-column-type breaking 0002: t.a"]);
+  });
+
+  it("does not read a schema dropped with CASCADE and created again as redefined", () => {
+    const recreated = (drop: string) =>
+      summary(classify([migration("0002", `${drop}; CREATE SCHEMA app;`)]))[0];
+    expect(recreated("DROP SCHEMA app CASCADE")).toBe("drop-object breaking 0002: app");
+    expect(recreated("DROP SCHEMA app")).toBe("object-redefined needs-action 0002: app");
+  });
+
   it("describes safe follow-ups on a new table without the original rule's risk text", () => {
     const items = classify([
       migration(

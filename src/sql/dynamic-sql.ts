@@ -11,7 +11,7 @@ const TSQL_SP_EXECUTESQL =
 const PLPGSQL_EXECUTE = /^EXECUTE\b\s*/i;
 /** What may follow the literal of a PL/pgSQL `EXECUTE` without changing the executed text. */
 const PLPGSQL_EXECUTE_TAIL = /^(?:$|(?:USING|INTO)\b)/i;
-const DOLLAR_QUOTE = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/;
+const DOLLAR_QUOTE = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
 
 /** A string literal: its unescaped text, the offset of its first character of text, and the index after it. */
 type Literal = { text: string; offset: number; end: number };
@@ -53,6 +53,13 @@ export function skipQuoted(text: string, index: number, dialect: SqlDialect): nu
   return text.length;
 }
 
+/** The tag of a Postgres dollar quote that opens at `index` (`$$`, `$body$`), or `null`. */
+export function findDollarTag(text: string, index: number): string | null {
+  if (/[\w$]/.test(text[index - 1] ?? " ")) return null;
+  DOLLAR_QUOTE.lastIndex = index;
+  return DOLLAR_QUOTE.exec(text)?.[0] ?? null;
+}
+
 /**
  * Reads the string literal starting at `start` (after whitespace): `'...'`, T-SQL `N'...'` or a
  * Postgres dollar quote. `null` for anything else, including Postgres `E'...'`, whose backslash
@@ -67,8 +74,8 @@ function readLiteral(sql: string, start: number, dialect: SqlDialect): Literal |
     if (end > sql.length || sql[end - 1] !== "'" || end - index < 2) return null;
     return { text: sql.slice(index + 1, end - 1).replaceAll("''", "'"), offset: index + 1, end };
   }
-  const tag = dialect === "postgres" ? DOLLAR_QUOTE.exec(sql.slice(index))?.[0] : undefined;
-  if (tag === undefined) return null;
+  const tag = dialect === "postgres" ? findDollarTag(sql, index) : null;
+  if (tag === null) return null;
   const close = sql.indexOf(tag, index + tag.length);
   if (close === -1) return null;
   return { text: sql.slice(index + tag.length, close), offset: index + tag.length, end: close + tag.length };

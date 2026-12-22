@@ -542,4 +542,10 @@ describe("normalizeSql", () => {
       "INSERT INTO T (A,B) VALUES ('x  y',[a  b])",
     );
   });
+
+  it("keeps Postgres dollar-quoted text as written", () => {
+    expect(normalizeSql("values ($$Pay  within 14 days$$, $t$a $$ b$t$, a$b)", "postgres")).toBe(
+      "VALUES ($$Pay  within 14 days$$,$t$a $$ b$t$,A$B)",
+    );
+  });
 });
