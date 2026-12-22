@@ -25,7 +25,7 @@ import {
   readTypeShape,
   type Scan,
 } from "./type-shape.js";
-import { readTypeValues, type TypeValue } from "./type-values.js";
+import { findAliasEnd, readTypeValues, type TypeValue } from "./type-values.js";
 
 /** One HTTP call a generated client can make. `method` is `*` when no method could be read for the path. */
 export type ClientOperation = {
@@ -1317,16 +1317,42 @@ export function readTypescriptClient(text: string): ClientModel {
   };
 }
 
-/** The relative modules whose exports a source passes on: `./pets` of `export * from "./pets"`. */
-export function readPassedOnModules(text: string): string[] {
-  const { tokens } = scan(text);
-  return tokens.flatMap((token, index) => {
-    if (token.kind !== "string" || !/^\.\.?\//.test(token.text) || tokens[index - 1]?.text !== "from")
-      return [];
-    let start = index - 2;
-    while (start >= 0 && !["export", "import", ";"].includes(tokens[start]?.text ?? "")) start--;
-    return tokens[start]?.text === "export" ? [token.text] : [];
-  });
+/** The scan without its `interface` and `type` declarations, whose paths are no requests. */
+function withoutTypes(s: Scan): Scan {
+  const kept: Token[] = [];
+  for (let index = 0; index < s.tokens.length; index++) {
+    const token = s.tokens[index] as Token;
+    const isNamed = token.kind === "identifier" && s.tokens[index + 1]?.kind === "identifier";
+    if (isNamed && token.text === "interface") {
+      let open = index + 2;
+      while (open < s.tokens.length && !["{", "}", ";"].includes(s.tokens[open]?.text ?? "")) open++;
+      if ((s.match[open] ?? -1) > open) {
+        index = s.match[open] as number;
+        continue;
+      }
+    }
+    if (isNamed && token.text === "type") {
+      let equals = index + 2;
+      if (isPunctuation(s.tokens[equals], "<")) equals = findGenericEnd(s.tokens, equals) + 1;
+      if (isPunctuation(s.tokens[equals], "=")) {
+        index = findAliasEnd(s, equals + 1) - 1;
+        continue;
+      }
+    }
+    kept.push(token);
+  }
+  return scanTokens(kept);
+}
+
+/** The scan of a file whose exports a client passes on, and every operation that some code in it may request. */
+export function readPassedOnFile(text: string): { s: Scan; operations: ClientOperation[] } {
+  const { s, doubtLine } = scanSource(text);
+  const code = markConstantHoles(doubtLine === undefined ? withoutTypes(s) : s);
+  const { operations, read } = readOperations(code);
+  const unread = findUnreadUrls(code, read).map(
+    ({ text: url, line }): ClientOperation => ({ method: "*", path: normalizePath(`/${url}`), line }),
+  );
+  return { s, operations: [...operations, ...unread] };
 }
 
 const WORD = /(?<![\w$\u00c0-\uffff])[A-Za-z_$\u00c0-\uffff][\w$\u00c0-\uffff]*/g;

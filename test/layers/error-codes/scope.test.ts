@@ -408,3 +408,15 @@ describe("error-codes returnedBy config", () => {
     ]);
   });
 });
+
+it("keeps the finding of a client that passes on a file nobody finds", () => {
+  const getClass = (isIncomplete: boolean) =>
+    scopeErrorCodes(findings, {
+      returnedBy: config.returnedBy ?? [],
+      clients: config.clients,
+      calls: calls.map((call) => ({ ...call, operations: [], isIncomplete })),
+      results: [openapi],
+    }).findings.find(({ scope, subject }) => scope === "mobile" && subject === "Shop.Cart.NotFound")?.class;
+  expect(getClass(false)).toBe("safe");
+  expect(getClass(true)).toBe("needs-action");
+});

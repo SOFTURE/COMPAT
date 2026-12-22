@@ -42,6 +42,8 @@ export type ClientRefCalls = {
   api: string;
   ref: string;
   operations: { method: string; path: string; pathPattern?: string }[];
+  /** The client passes on a file that is not there, which may request any operation. */
+  isIncomplete?: boolean;
 };
 
 /** Replaces finding `index` of the earlier layer `layer`; only class, message, evidence, `reclassified` and `reclassifyAttempt` may change. */

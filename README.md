@@ -623,8 +623,12 @@ colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole 
 A hole that no parameter of a function fills (`` `/api/${VERSION}/pets` ``) also stands for a literal segment.
 A client that never writes a path with its parameter may write a value there: `/api/settings/theme` then counts for
 `/api/settings/{key}`, and `/api/v1/pets` for `/api/v{version}/pets`.
+A file whose exports the generated client passes on (`export * from "./pets"`, also by an alias or by an import that it
+exports) is not read as a client of its own, unless the configuration names it: an operation that code in it may request
+is never "not called" and keeps its class, and the message and a note name the file. When the file is not there, that
+goes for every operation. `export type` and the types in the file count for nothing.
 It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent,
-yields no operation or passes on the requests of another file (`export * from "./pets"`), a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
+yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
 `axios.get("api/pets")`, or `api.get("pets")` of a client made with axios, ky or got) the reader could not turn into an operation, or `sources` that match no file fail the layer
 and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
 characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read, or may be

@@ -145,6 +145,9 @@ export function scopeErrorCodes(
       unscoped.add(finding.scope);
       return finding;
     }
+    // A client that passes on a file nobody finds may call any operation.
+    if (refs.some(({ api, isIncomplete }) => isIncomplete && entries.some((entry) => entry.api === api)))
+      return finding;
     const unknown = entries.filter(({ api }) => !knownApis.has(api));
     if (unknown.length > 0) {
       for (const { api } of unknown) unknownApis.add(api);

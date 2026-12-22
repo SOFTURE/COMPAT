@@ -7,11 +7,13 @@ import {
   type Call,
   type ClientRefUsage,
   capEvidence,
+  describePassedOn,
   findAlwaysSent,
   findCalls,
   findFirstStop,
   formatRefs,
   readPropertyPath,
+  toCallEvidence,
   toEvidence,
 } from "./refine.js";
 
@@ -84,10 +86,10 @@ function refineRollbackFinding(finding: Finding, usages: readonly ClientRefUsage
   return {
     ...finding,
     class: "rollback-risk",
-    message: `${finding.message}; after a rollback the base server gets ${what} from ${refs}, which deploys with the server (client-usage)${note}`,
+    message: `${finding.message}; after a rollback the base server gets ${what} from ${refs}, which deploys with the server (client-usage)${describePassedOn(risky)}${note}`,
     evidence: capEvidence(finding, [
       ...(stoppedAt === undefined ? [] : [stoppedAt]),
-      ...risky.flatMap((call) => call.operations.map((item) => toEvidence(call.usage, item.line))),
+      ...risky.flatMap((call) => call.operations.map((item) => toCallEvidence(call.usage, item))),
     ]),
     reclassified: {
       from: finding.class,

@@ -1,4 +1,3 @@
-import { posix } from "node:path";
 import { openRefTree, type RefTree } from "../../git/ref-tree.js";
 import type { Finding, LayerResult } from "../../model/finding.js";
 import { formatResolvers, resolveRefList } from "../../resolve/ref-list.js";
@@ -14,14 +13,15 @@ import {
 } from "./config.js";
 import { type BranchTarget, findEnumBranches } from "./find-enum-branches.js";
 import type { SourceFile } from "./find-sent-literals.js";
-import { readClientPackages } from "./module-names.js";
+import { createModuleFinder, readClientPackages, readPassedOnModules } from "./module-names.js";
 import {
   readIdentifiers,
   readMemberUses,
-  readPassedOnModules,
+  readPassedOnFile,
   readTypescriptClient,
+  scanSource,
 } from "./read-typescript-client.js";
-import { type ClientRefUsage, formatRefs, isCalled, refineFindings } from "./refine.js";
+import { type ClientRefUsage, formatRefs, isCalled, type PassedOnFile, refineFindings } from "./refine.js";
 import { findExposedFindings, getBranchKey, refineExposedFindings, toBranchTarget } from "./refine-enums.js";
 import { isRollbackCandidate, refineRollbackFindings } from "./refine-rollback.js";
 
@@ -121,9 +121,11 @@ export const clientUsageLayer = defineLayer({
       client: usage.client,
       api: usage.api,
       ref: usage.ref,
-      operations: usage.model.operations
-        .filter((operation) => isCalled(usage, operation))
-        .map(({ method, path, pathPattern }) => ({ method, path, ...(pathPattern && { pathPattern }) })),
+      operations: [
+        ...usage.model.operations.filter((operation) => isCalled(usage, operation)),
+        ...(usage.passedOn ?? []).flatMap(({ operations = [] }) => operations),
+      ].map(({ method, path, pathPattern }) => ({ method, path, ...(pathPattern && { pathPattern }) })),
+      ...(usage.passedOn?.some(({ operations }) => operations === undefined) ? { isIncomplete: true } : {}),
     }));
     return { layer: CLIENT_USAGE_LAYER, status: "ran", findings: [], notes, revisions, calls };
   },
@@ -212,45 +214,41 @@ type RefReadOptions = {
 const listClientPaths = (clients: readonly ClientConfig[]) =>
   new Set(clients.map((client) => client.generatedClient.path));
 
-const MODULE_ENDINGS = [
-  ".ts",
-  ".tsx",
-  ".mts",
-  ".d.ts",
-  ".js",
-  ".mjs",
-  "/index.ts",
-  "/index.d.ts",
-  "/index.js",
-];
+const SCRIPT_OR_COMPONENT = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 
 /**
- * The first module whose exports the client at `path` passes on, directly or through others, and that holds requests
- * of its own or is not there; `undefined` when all of them only declare types and values.
+ * The files whose exports the client passes on, directly or through others, with the operations that code in them may
+ * request. A file that is not there may request any; one that requests nothing is left out.
  */
-async function findPassedOnRequests(
+async function readPassedOnFiles(
   tree: RefTree,
   { path, text, clientPaths }: { path: string; text: string; clientPaths: ReadonlySet<string> },
-  seen: Set<string> = new Set([path]),
-): Promise<Result<string | undefined>> {
-  for (const specifier of readPassedOnModules(text)) {
-    const module = posix.join(posix.dirname(path), specifier).replace(/(?:\.d)?\.[cm]?[jt]sx?$/, "");
-    let found: { path: string; text: string } | undefined;
-    for (const ending of MODULE_ENDINGS) {
-      const read = await tree.readFile(`${module}${ending}`);
+): Promise<Result<PassedOnFile[]>> {
+  const pending = readPassedOnModules(scanSource(text).s).map((specifier) => ({ from: path, specifier }));
+  if (pending.length === 0) return ok([]);
+  const paths = await tree.listFiles(["**/*"]);
+  if (!paths.ok) return paths;
+  const packages = await readClientPackages(tree);
+  if (!packages.ok) return packages;
+  const { findModules, isPackage } = createModuleFinder(paths.value, packages.value);
+  const files: PassedOnFile[] = [];
+  const seen = new Set([path]);
+  for (const { from, specifier } of pending) {
+    const modules = findModules(from, specifier);
+    // Without manifests nothing tells a package from an alias that has no marker.
+    const isLocal = /^\.\.?(?:\/|$)|^(?:@\/|[~#$])/.test(specifier) || packages.value !== undefined;
+    if (modules.length === 0 && isLocal && !isPackage(specifier)) files.push({ path: specifier });
+    for (const module of modules) {
+      if (seen.has(module) || clientPaths.has(module) || !SCRIPT_OR_COMPONENT.test(module)) continue;
+      seen.add(module);
+      const read = await tree.readFile(module);
       if (!read.ok) return read;
-      if (read.value === null) continue;
-      found = { path: `${module}${ending}`, text: read.value };
-      break;
+      const { s, operations } = readPassedOnFile(read.value ?? "");
+      if (operations.length > 0) files.push({ path: module, operations });
+      pending.push(...readPassedOnModules(s).map((next) => ({ from: module, specifier: next })));
     }
-    if (found === undefined) return ok(module);
-    if (seen.has(found.path) || clientPaths.has(found.path)) continue;
-    seen.add(found.path);
-    if (readTypescriptClient(found.text).operations.length > 0) return ok(found.path);
-    const inner = await findPassedOnRequests(tree, { ...found, clientPaths }, seen);
-    if (!inner.ok || inner.value !== undefined) return inner;
   }
-  return ok(undefined);
+  return ok(files);
 }
 
 async function readClientRef(
@@ -273,19 +271,19 @@ async function readClientRef(
       `${model.unreadUrls.length} request URL(s) in ${path} could not be read, first "${firstUnread.text}" at line ${firstUnread.line}; their operations would count as not called`,
     );
   }
-  const passedOn = await findPassedOnRequests(tree, { path, text: text.value, clientPaths });
+  const passedOn = await readPassedOnFiles(tree, { path, text: text.value, clientPaths });
   if (!passedOn.ok) return passedOn;
-  if (passedOn.value !== undefined) {
-    return err(
-      `${path} passes on the requests of ${passedOn.value}, which is not read; its operations would count as not called`,
-    );
-  }
   const notes = model.operations
     .filter((operation) => operation.method === "*" && !operation.isPathOnly)
     .map(
       (operation) =>
         `client "${client.name}" at ${tree.ref}: no HTTP method found for ${operation.path} (${path}:${operation.line}); it counts as called with every method`,
     );
+  if (passedOn.value.length > 0) {
+    notes.push(
+      `client "${client.name}" at ${tree.ref}: ${path} passes on the exports of ${passedOn.value.map((file) => file.path).join(", ")}, which are not read; an operation that they may request keeps its class`,
+    );
+  }
   const usage: ClientRefUsage = {
     client: client.name,
     api: client.api,
@@ -293,6 +291,7 @@ async function readClientRef(
     commit: tree.commit,
     clientPath: path,
     model,
+    ...(passedOn.value.length === 0 ? {} : { passedOn: passedOn.value }),
     ...(client.deployedWith === undefined ? {} : { deployedWith: client.deployedWith }),
   };
   if (client.sources !== undefined) {
