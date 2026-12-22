@@ -154,6 +154,8 @@ const KINDS: Record<string, Kind> = {
 };
 
 type Way = {
+  /** Production may not have run the files, so they count as new, with findings of their own. */
+  isOutside?: true;
   base(folder: string, kind: Kind): Files;
   revision(folder: string, kind: Kind): Files;
 };
@@ -180,8 +182,13 @@ const WAYS: Record<string, Way> = {
     base: atRoot,
     revision: (folder, { init, more }) => ({ [`${folder}/V1__all.sql`]: `${init}\n${more}` }),
   },
-  "move to a source that had a file": { base: withFirst(inOther), revision: withFirst(atRoot) },
+  "move to a source that had a file": {
+    isOutside: true,
+    base: withFirst(inOther),
+    revision: withFirst(atRoot),
+  },
   "move into a folder of a source that had a file": {
+    isOutside: true,
     base: withFirst(inOther),
     revision: withFirst(files((folder) => `${folder}/2024`)),
   },
@@ -212,7 +219,10 @@ describe("sql-migrations: what the base's migrations made is old, however their 
         ({ scope, id, class: level, subject }) => `${scope}: ${id} ${level} ${subject.split(": ")[1]}`,
       ),
     ).toEqual(kinds.map(([name, { finding }]) => `${name}: ${finding}`));
-    expect(findings.filter(({ id }) => id === "add-required-column")).toEqual([]);
+    const required = findings.filter(({ id }) => id === "add-required-column");
+    expect(required.map(({ scope }) => scope)).toEqual(
+      way.isOutside ? ["required_column", "tsql_default"] : [],
+    );
   });
 
   it("when the blocks of an EF script get another migration id", async () => {
@@ -284,16 +294,22 @@ describe("sql-migrations: migrations in another folder", () => {
     expect(notes).toEqual(['source "app": 1 new migration(s), 1 statement(s) read']);
   });
 
-  it("names every folder that the revision merged into the source", async () => {
+  it("names every folder outside the source that files came from, and counts the files as new", async () => {
     const { findings, notes } = await check(
       { "db/1_a.sql": "SELECT 1;", "x/2_b.sql": TABLE, "y/3_c.sql": DROP, "y/4_d.sql": "SELECT 4;" },
       { "db/1_a.sql": "SELECT 1;", "db/2_b.sql": TABLE, "db/3_c.sql": DROP, "db/4_d.sql": "SELECT 5;" },
       [SOURCE],
     );
-    expect(list(findings)).toEqual(["migration-modified needs-action 4_d.sql"]);
+    expect(list(findings)).toEqual([
+      "create-table safe 2_b.sql: t",
+      "drop-column breaking 3_c.sql: t.legacy",
+    ]);
+    const outside = (from: string) =>
+      `source "app": 1 migration(s) came from ${from}); production may or may not have run them, so they count as new, and what they create as old for the others`;
     expect(notes).toEqual([
-      'source "app": 0 new migration(s), 0 statement(s) read',
-      'source "app": the revision moved the folder; the base\'s migrations are in db, y, x',
+      'source "app": 3 new migration(s), 3 statement(s) read',
+      outside("x, outside the source at the base (2_b.sql"),
+      outside("y, outside the source at the base (3_c.sql"),
     ]);
   });
 
@@ -329,5 +345,128 @@ describe("sql-migrations: migrations in another folder", () => {
       [SOURCE],
     );
     expect(findings).toEqual([]);
+  });
+});
+
+describe("sql-migrations: files kept outside the source until their release", () => {
+  const SOURCE = { name: "app", dialect: "postgres", kind: "folder", path: "db/migrations" };
+  const FIRST = "db/migrations/V1__init.sql";
+  const DROP = "ALTER TABLE t DROP COLUMN legacy;";
+  const INVOICES = "CREATE TABLE invoices (id int, n text);";
+  const getClasses = (findings: { scope: string; id: string; class: string; subject: string }[]) =>
+    findings.map((finding) => `${finding.scope}: ${finding.id} ${finding.class} ${finding.subject}`);
+
+  type Case = { from: Files; to: Files; source?: object; expected: string[] };
+  /** Every case has `FIRST` at both refs. */
+  const CASES: Record<string, Case> = {
+    "a Flyway file": {
+      from: { "db/contract/V3__drop.sql": DROP },
+      to: { "db/migrations/V3__drop.sql": DROP },
+      expected: ["drop-column breaking V3__drop.sql: t.legacy"],
+    },
+    "one of two files with a timestamp": {
+      from: { "db/pending/20240301_drop.sql": DROP, "db/pending/20240401_x.sql": "DROP TABLE t;" },
+      to: { "db/migrations/20240301_drop.sql": DROP, "db/pending/20240401_x.sql": "DROP TABLE t;" },
+      expected: ["drop-column breaking 20240301_drop.sql: t.legacy"],
+    },
+    "a Prisma folder": {
+      from: { "db/contract/20240301_drop/migration.sql": DROP },
+      to: { "db/migrations/20240301_drop/migration.sql": DROP },
+      expected: ["drop-column breaking 20240301_drop/migration.sql: t.legacy"],
+    },
+    "a file that goes to a folder of the source": {
+      from: { "db/later/V3__drop.sql": DROP },
+      to: { "db/migrations/2024/V3__drop.sql": DROP },
+      expected: ["drop-column breaking 2024/V3__drop.sql: t.legacy"],
+    },
+    "a file beside an ordinary new one": {
+      from: { "db/later/V4__drop.sql": DROP },
+      to: { "db/migrations/V3__i.sql": "CREATE INDEX i ON t (id);", "db/migrations/V4__drop.sql": DROP },
+      expected: ["create-index safe V3__i.sql: t", "drop-column breaking V4__drop.sql: t.legacy"],
+    },
+    "a file that was edited on the way, beside one that was not": {
+      from: { "db/later/V3__a.sql": "SELECT 1;", "db/later/V4__drop.sql": "SELECT 2;" },
+      to: { "db/migrations/V3__a.sql": "SELECT 1;", "db/migrations/V4__drop.sql": DROP },
+      expected: ["drop-column breaking V4__drop.sql: t.legacy"],
+    },
+    "a file that `include` left out": {
+      from: { "db/contract/V3__inv.sql": INVOICES },
+      to: { "db/migrations/V3__inv.sql": INVOICES, "db/migrations/V4__drop.sql": "DROP TABLE invoices;" },
+      source: { path: "db", include: ["migrations/**/*.sql"] },
+      expected: [
+        "create-table safe migrations/V3__inv.sql: invoices",
+        "drop-table breaking migrations/V4__drop.sql: invoices",
+      ],
+    },
+    "a file whose table a new one changes": {
+      from: { "db/drafts/V2__inv.sql": INVOICES },
+      to: {
+        "db/migrations/V2__inv.sql": INVOICES,
+        "db/migrations/V3__n.sql": "ALTER TABLE invoices ALTER COLUMN n SET NOT NULL;",
+      },
+      expected: ["create-table safe V2__inv.sql: invoices", "set-not-null breaking V3__n.sql: invoices.n"],
+    },
+    "a file that made a column before it was edited": {
+      from: { "db/later/V2__a.sql": "SELECT 1;", "db/later/V3__c.sql": "ALTER TABLE t ADD COLUMN c int;" },
+      to: {
+        "db/migrations/V2__a.sql": "SELECT 1;",
+        "db/migrations/V3__c.sql": "ALTER TABLE t ADD COLUMN c int; ALTER TABLE t DROP COLUMN c;",
+      },
+      expected: ["add-column safe V3__c.sql: t.c", "drop-column breaking V3__c.sql: t.c"],
+    },
+    "a file that changes only what it makes": {
+      from: {
+        "db/later/V2__own.sql": `${INVOICES} ALTER TABLE invoices ALTER COLUMN n SET NOT NULL; CREATE VIEW v AS SELECT 1; ALTER VIEW v RENAME TO w; CREATE TYPE e AS ENUM ('a'); ALTER TYPE e RENAME VALUE 'a' TO 'b'; ALTER TABLE t ADD COLUMN c int; ALTER TABLE t ALTER COLUMN c TYPE bigint;`,
+      },
+      to: {
+        "db/migrations/V2__own.sql": `${INVOICES} ALTER TABLE invoices ALTER COLUMN n SET NOT NULL; CREATE VIEW v AS SELECT 1; ALTER VIEW v RENAME TO w; CREATE TYPE e AS ENUM ('a'); ALTER TYPE e RENAME VALUE 'a' TO 'b'; ALTER TABLE t ADD COLUMN c int; ALTER TABLE t ALTER COLUMN c TYPE bigint;`,
+      },
+      expected: [
+        "create-table safe V2__own.sql: invoices",
+        "set-not-null safe V2__own.sql: invoices.n",
+        "add-column safe V2__own.sql: t.c",
+        "change-column-type safe V2__own.sql: t.c",
+      ],
+    },
+  };
+
+  it.each(Object.entries(CASES))("gives the findings of a new migration for %s", async (_, item) => {
+    const first = { [FIRST]: "CREATE TABLE t (id int, legacy text);" };
+    const { findings, notes } = await check({ ...first, ...item.from }, { ...first, ...item.to }, [
+      { ...SOURCE, ...item.source },
+    ]);
+    expect(getClasses(findings)).toEqual(item.expected.map((finding) => `app: ${finding}`));
+    expect(notes?.filter((note) => note.includes("outside the source at the base"))).toHaveLength(1);
+  });
+
+  it("judges the file that each of two sources gives the other", async () => {
+    const init = {
+      "a/V1__t.sql": "CREATE TABLE t (id int, legacy text);",
+      "b/V1__u.sql": "CREATE TABLE u (id int);",
+    };
+    const { findings } = await check(
+      { ...init, "a/V2__drop.sql": DROP, "b/V3__gone.sql": "DROP TABLE u;" },
+      { ...init, "b/V2__drop.sql": DROP, "a/V3__gone.sql": "DROP TABLE u;" },
+      ["a", "b"].map((name) => ({ ...SOURCE, name, path: name })),
+    );
+    expect(getClasses(findings)).toEqual([
+      "a: drop-table breaking V3__gone.sql: u",
+      "a: migration-removed needs-action V2__drop.sql",
+      "b: drop-column breaking V2__drop.sql: t.legacy",
+      "b: migration-removed needs-action V3__gone.sql",
+    ]);
+  });
+
+  it("reads them as new when the source moves in the same release", async () => {
+    const init = { "V1__a.sql": "CREATE TABLE t (id int, legacy text);", "V2__b.sql": "SELECT 2;" };
+    const inFolder = (folder: string) =>
+      Object.fromEntries(Object.entries(init).map(([name, sql]) => [`${folder}/${name}`, sql]));
+    const { findings, notes } = await check(
+      { ...inFolder("old"), "contract/V3__drop.sql": DROP },
+      { ...inFolder("db/migrations"), "db/migrations/V3__drop.sql": DROP },
+      [SOURCE],
+    );
+    expect(getClasses(findings)).toEqual(["app: drop-column breaking V3__drop.sql: t.legacy"]);
+    expect(notes?.[1]).toBe('source "app": the revision moved the folder; the base\'s migrations are in old');
   });
 });

@@ -761,9 +761,13 @@ blocks of its script), one the revision deletes is `migration-removed` (both `ne
 old version). An edited repeatable migration of Flyway or Evolve (`R__views.sql`) runs again on the deploy, so what its
 statements do gives findings too, unless the base's version of the file gives the same one.
 
-When the revision moved a folder source, or merged another folder into it, the base's migrations are read from the old
-folder too: one whose files are gone from the revision and that holds a migration with the same path inside it, or the
-same name, and the same content. A migration that moved to another folder inside the source (`V1__init.sql` to
+When the revision moved a folder source, so that the base has no migration at its path, the base's migrations are read
+from the old folder: the one whose files are gone from the revision and that holds most migrations with the same path
+inside it, or the same name, and the same content. A file that comes from any other folder (`db/contract/V3__drop.sql`
+kept there until its release, or a folder merged into the source) counts as new, because git does not show whether
+production ran it: its statements give findings. What it creates counts as old for the other new migrations, so a later
+`DROP` of it keeps its class. A note names such files and their folder; accept the findings of those that production
+has run. A migration that moved to another folder inside the source (`V1__init.sql` to
 `2024/V1__init.sql`) with the same name and content counts as deployed: its statements give no findings, only one
 `migration-removed`, because a tool that knows migrations by their path may run it again. The name is the file name of
 Flyway and Evolve, otherwise the path from the last part with a digit (`20240101_init/migration.sql`).

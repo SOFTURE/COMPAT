@@ -10,13 +10,15 @@ import {
   getBaseExplicitIds,
   getCreatedColumns,
   getCreatedObjects,
+  getCreatedTables,
   getNamedDefaults,
   type Migration,
   SQL_MIGRATIONS_LAYER,
 } from "./classify.js";
 import { type MigrationSource, type SqlMigrationsConfig, sqlMigrationsConfigSchema } from "./config.js";
+import { addPossibleDefaults, PossibleBase } from "./possible-base.js";
 import { applyPreconditions, getPreconditionTables, readMaxIds } from "./preconditions.js";
-import { type ChangedMigration, readSourceChanges } from "./sources.js";
+import { type ChangedMigration, type OutsideMigration, readSourceChanges } from "./sources.js";
 
 /** Id of the finding for a source whose migrations the base does not have. */
 export const BASE_MIGRATIONS_MISSING = "base-migrations-missing";
@@ -61,7 +63,7 @@ async function checkSource(
 ): Promise<Result<SourceOutcome>> {
   const changes = await readSourceChanges({ source, base: context.base, revision: context.revision });
   if (!changes.ok) return changes;
-  const { newMigrations, changed, baseTables, baseMigrations, movedFrom } = changes.value;
+  const { newMigrations, changed, baseTables, baseMigrations, movedFrom, fromOutside = [] } = changes.value;
   const classifyOptions = {
     sourceName: source.name,
     dialect: source.dialect,
@@ -69,7 +71,7 @@ async function checkSource(
     baseTables,
     baseColumns: getCreatedColumns(baseMigrations, source.dialect),
     baseObjects: getCreatedObjects(baseMigrations, source.dialect),
-    baseDefaults: getNamedDefaults(baseMigrations, source.dialect),
+    ...readPossibleBase(source, baseMigrations, fromOutside),
     revision: context.revision,
   };
   const classified = classifyMigrations(classifyOptions);
@@ -90,8 +92,9 @@ async function checkSource(
     ...(movedFrom === undefined
       ? []
       : [
-          `source "${source.name}": the revision moved the folder; the base's migrations are in ${movedFrom.join(", ")}`,
+          `source "${source.name}": the revision moved the folder; the base's migrations are in ${movedFrom}`,
         ]),
+    ...describeOutside(source, fromOutside),
     ...(isBaseMissing
       ? [`source "${source.name}": the base holds no migration of this source, so all of them count as new`]
       : []),
@@ -107,6 +110,40 @@ async function checkSource(
     }),
   ];
   return { ok: true, value: { findings, notes } };
+}
+
+/** The base for the statements of the new migrations, with what migrations from outside the source may have made. */
+function readPossibleBase(source: MigrationSource, base: Migration[], outside: OutsideMigration[]) {
+  const { dialect } = source;
+  // One by one: production may have run any of them without the others.
+  const possible = outside.map(({ migration, movedTo }) => ({
+    migration: movedTo,
+    tables: getCreatedTables([migration], dialect),
+    columns: getCreatedColumns([migration], dialect),
+    objects: getCreatedObjects([migration], dialect),
+  }));
+  const defaults = outside.map(({ migration }) => getNamedDefaults([migration], dialect));
+  return {
+    baseDefaults: addPossibleDefaults(getNamedDefaults(base, dialect), defaults),
+    possibleBase: new PossibleBase(possible),
+  };
+}
+
+/** Files that a note names at most. */
+const MAX_LISTED_FILES = 5;
+
+/** One note for every folder outside the source that new migrations come from. */
+function describeOutside(source: MigrationSource, outside: OutsideMigration[]): string[] {
+  return [...new Set(outside.map(({ folder }) => folder))].flatMap((folder) => {
+    const names = outside.flatMap((item) =>
+      item.folder === folder && item.movedTo !== null ? [item.movedTo] : [],
+    );
+    if (names.length === 0) return [];
+    const more = names.length > MAX_LISTED_FILES ? ` and ${names.length - MAX_LISTED_FILES} more` : "";
+    return [
+      `source "${source.name}": ${names.length} migration(s) came from ${folder}, outside the source at the base (${names.slice(0, MAX_LISTED_FILES).join(", ")}${more}); production may or may not have run them, so they count as new, and what they create as old for the others`,
+    ];
+  });
 }
 
 type AddBaseEvidenceOptions = { classified: ClassifiedFinding[]; baseMigrations: Migration[] };
