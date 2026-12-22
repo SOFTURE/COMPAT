@@ -5,6 +5,7 @@ import type { LockedVersion, NpmLockfile } from "./lockfile.js";
 import { readNugetLock } from "./read-nuget-lock.js";
 import { readPackageLock } from "./read-package-lock.js";
 import { readPnpmLock } from "./read-pnpm-lock.js";
+import { compareVersions, parseVersion } from "./versions.js";
 
 /** In one folder `package-lock.json` is tried before `pnpm-lock.yaml`. */
 const NPM_LOCKFILES = ["package-lock.json", "pnpm-lock.yaml"] as const;
@@ -88,7 +89,9 @@ export async function resolveNpm(options: ResolveOptions): Promise<Result<Resolv
       const locked = lockfile.resolveDirect(importer, declaration.name);
       if (locked === undefined) continue;
       declarations.push(toDeclaration("npm", path, locked, "lockfile"));
-      replaced.add(getReplacedKey(manifest, "npm", declaration.name));
+      if (!isAboveLocked(declaration, [locked.version])) {
+        replaced.add(getReplacedKey(manifest, "npm", declaration.name));
+      }
     }
   }
   const lockfiles = [...used].sort();
@@ -97,6 +100,14 @@ export async function resolveNpm(options: ResolveOptions): Promise<Result<Resolv
     declarations.push(...lockfile.watched.map((locked) => toDeclaration("npm", path, locked, "transitive")));
   }
   return ok({ declarations, lockfiles, replaced });
+}
+
+/** Whether the manifest asks for a version above every one its lockfile holds for the package. */
+function isAboveLocked(declaration: Declaration, locked: readonly string[]): boolean {
+  if (declaration.unresolved !== undefined) return false;
+  const wanted = parseVersion(declaration.version);
+  const held = locked.map(parseVersion);
+  return wanted !== null && held.every((version) => version !== null && compareVersions(wanted, version) > 0);
 }
 
 type PairedNpmLockfile = { path: string; lockfile: NpmLockfile; importer: string };
@@ -142,7 +153,22 @@ export async function resolveNuget(options: ResolveOptions): Promise<Result<Reso
     declarations.push(...read.value.direct.map((locked) => toDeclaration("nuget", path, locked, "lockfile")));
     const manifests = options.files.filter((file) => getFolder(file) === getFolder(path));
     for (const manifest of manifests) {
-      for (const locked of read.value.direct) replaced.add(getReplacedKey(manifest, "nuget", locked.name));
+      for (const { name } of read.value.direct) {
+        // A project may lock one version per target framework.
+        const key = getReplacedKey(manifest, "nuget", name);
+        const held = read.value.direct.filter(
+          (locked) => getReplacedKey(manifest, "nuget", locked.name) === key,
+        );
+        const isStale = options.declared.some(
+          (declaration) =>
+            getReplacedKey(declaration.path, "nuget", declaration.name) === key &&
+            isAboveLocked(
+              declaration,
+              held.map((locked) => locked.version),
+            ),
+        );
+        if (!isStale) replaced.add(key);
+      }
     }
     declarations.push(
       ...read.value.watched.map((locked) => toDeclaration("nuget", path, locked, "transitive")),
@@ -154,7 +180,9 @@ export async function resolveNuget(options: ResolveOptions): Promise<Result<Reso
 /**
  * The resolved versions, and the declared ones no lockfile replaced: a range in a manifest says least what runs
  * once its own lockfile pins it. A manifest without a lockfile, or one whose lockfile does not resolve the
- * package, keeps its declared version, so an upgrade there is not hidden by the lockfile of another project.
+ * package, keeps its declared version, so an upgrade there is not hidden by the lockfile of another project. So
+ * does one that asks for more than its lockfile holds: the lockfile is stale, and an unlocked restore ships the
+ * declared version.
  */
 export function preferResolved(
   declared: Declaration[],

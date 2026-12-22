@@ -1001,7 +1001,8 @@ reported, and a `watch` package installed only as a dependency of another one is
 (the message says `resolved from lockfile` or `transitive, resolved from lockfile`; evidence points at the
 lockfile entry). Other transitive packages are not read. A lockfile speaks for its own project only: when it resolves
 a package at a ref, the versions declared by the manifest it locks (the `package.json` it installs, the MSBuild files
-in the folder of the `packages.lock.json`) are not compared at that ref. A project without a lockfile, and a
+in the folder of the `packages.lock.json`) are not compared at that ref, unless
+the manifest asks for more than the lockfile holds (a stale lockfile). A project without a lockfile, and a
 `Directory.Packages.props` in another folder, still compare by what they declare, so an upgrade there is reported
 even when another project locks the same package. Without a lockfile, or with `lockfiles: false` on a source, a
 range compares by its lower bound (`^1.2.3`, `[1.2,2.0)`). When projects declare several versions of one package, a version that went down anywhere is a
