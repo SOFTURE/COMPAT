@@ -4,6 +4,7 @@ import type { RefTree } from "../../git/ref-tree.js";
 import type { CommandOutput, Side } from "../../model/finding.js";
 import {
   type BackgroundProcess,
+  describeExit,
   findFreePort,
   startBackgroundProcess,
 } from "../../process/background-process.js";
@@ -12,7 +13,8 @@ import { onInterrupt } from "../../process/interrupt.js";
 import type { Redact } from "../../process/redact.js";
 import { describeProcessError, getTailLines, runProcess } from "../../process/run-process.js";
 import { err, ok, type Result } from "../../result.js";
-import { type BehaviourConfig, PORT_PLACEHOLDER } from "./config.js";
+import { PORT_PLACEHOLDER } from "../port-url.js";
+import type { BehaviourConfig } from "./config.js";
 import { describeObserved, expandIdentity, matchesIdentity } from "./stack-identity.js";
 import {
   findResultFiles,
@@ -231,7 +233,7 @@ async function startStack(
   const outcome = await pollUrl({
     url: context.withPort(start.ready),
     deadline: Date.now() + start.timeoutSeconds * 1000,
-    getStopReason: () => describeExit(app),
+    getStopReason: () => describeExit(app, "the app"),
   });
   if (outcome.status === "ready") return ok(undefined);
   const reason =
@@ -436,10 +438,4 @@ async function stopStack(
     logName: getLogName(options, "stop", side),
   });
   return stopped.ok ? undefined : stopped.error;
-}
-
-function describeExit(app: BackgroundProcess): string | null {
-  const exit = app.getExit();
-  if (exit === null) return null;
-  return exit.signal ? `the app was stopped by ${exit.signal}` : `the app exited ${exit.code ?? 1}`;
 }

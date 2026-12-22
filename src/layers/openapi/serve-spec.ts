@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { RefTree } from "../../git/ref-tree.js";
 import {
   type BackgroundProcess,
+  describeExit,
   findFreePort,
   isAcceptingConnections,
   withBackgroundProcess,
@@ -10,7 +11,8 @@ import {
 import { pollUrl } from "../../process/http-poll.js";
 import { getTailLines } from "../../process/run-process.js";
 import { err, ok, type Result } from "../../result.js";
-import { PORT_PLACEHOLDER, type ServeSource } from "./config.js";
+import { PORT_PLACEHOLDER } from "../port-url.js";
+import type { ServeSource } from "./config.js";
 import { redactUrl } from "./safe-path.js";
 
 const DEFAULT_SERVE_TIMEOUT_SECONDS = 180;
@@ -130,7 +132,7 @@ async function serveSpec(
           headers: portHeaders,
           deadline,
           accept: wait.accept,
-          getStopReason: () => describeExit(app),
+          getStopReason: () => describeExit(app, "app"),
         });
         const shownUrl = getServeDisplayPath(wait.url);
         if (outcome.status === "stopped") {
@@ -145,7 +147,7 @@ async function serveSpec(
         }
         body = outcome.body;
       }
-      const exit = describeExit(app);
+      const exit = describeExit(app, "app");
       if (exit !== null) {
         return err(
           `${exit} by the time ${displayPath} answered, so the spec came from another process${outputTail(app)}`,
@@ -195,12 +197,6 @@ export function isOpenapiDocument(body: string): boolean {
   } catch {
     return /^["']?(openapi|swagger)["']?\s*:/m.test(body);
   }
-}
-
-function describeExit(app: BackgroundProcess): string | null {
-  const exit = app.getExit();
-  if (exit === null) return null;
-  return exit.signal ? `app was stopped by ${exit.signal}` : `app exited ${exit.code ?? 1}`;
 }
 
 function outputTail(app: BackgroundProcess): string {

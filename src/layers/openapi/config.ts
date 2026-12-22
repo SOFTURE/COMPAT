@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { portUrl } from "../port-url.js";
 
 const RESERVED_OASDIFF_ARGS = ["--format", "-f", "--fail-on", "-o"];
 
@@ -11,25 +12,6 @@ const relativePath = z
 const httpUrl = z.url({ protocol: /^https?$/ });
 
 const timeoutSeconds = z.number().int().positive().max(7200);
-
-/** The placeholder replaced by the free port picked for each side of a `serve` source. */
-export const PORT_PLACEHOLDER = "{port}";
-
-const isHttpUrl = (value: string): boolean => {
-  try {
-    return ["http:", "https:"].includes(new URL(value).protocol);
-  } catch {
-    return false;
-  }
-};
-
-/** An http(s) URL that may contain `{port}`. */
-const portUrl = z
-  .string()
-  .refine(
-    (url) => isHttpUrl(url.replaceAll(PORT_PLACEHOLDER, "1")),
-    "must be an http(s) URL; '{port}' is allowed",
-  );
 
 const serveSourceSchema = z.strictObject({
   kind: z.literal("serve"),

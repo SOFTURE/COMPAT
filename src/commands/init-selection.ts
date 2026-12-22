@@ -181,7 +181,8 @@ async function filterFilesWithKeys(
   return ok(matching);
 }
 
-async function readAll(tree: RefTree, paths: string[]): Promise<Result<Map<string, string>>> {
+/** Reads each path; a path missing at the ref is skipped. */
+export async function readAll(tree: RefTree, paths: string[]): Promise<Result<Map<string, string>>> {
   const texts = new Map<string, string>();
   for (const path of paths) {
     const text = await tree.readFile(path);

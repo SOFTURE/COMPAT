@@ -1,14 +1,12 @@
 import { z } from "zod";
 import { globSchema } from "../../git/glob.js";
+import { portUrl } from "../port-url.js";
 
 export const RESULTS_KINDS = ["junit", "trx"] as const;
 
 export type ResultsKind = (typeof RESULTS_KINDS)[number];
 
 export const BEHAVIOUR_FINDING_IDS = ["base-test-failed"] as const;
-
-/** Stands for the free port of the stack run in `run` and `ready`. */
-export const PORT_PLACEHOLDER = "{port}";
 
 const DEFAULT_START_TIMEOUT_SECONDS = 1800;
 const DEFAULT_TEST_TIMEOUT_SECONDS = 3600;
@@ -24,22 +22,6 @@ const MAX_RETRIES = 5;
 
 const side = z.enum(["base", "revision"]);
 const timeoutSeconds = z.number().int().positive().max(MAX_TIMEOUT_SECONDS);
-const isHttpUrl = (value: string): boolean => {
-  try {
-    return ["http:", "https:"].includes(new URL(value).protocol);
-  } catch {
-    return false;
-  }
-};
-
-/** An http(s) URL that may contain `{port}`. */
-const portUrl = z
-  .string()
-  .refine(
-    (url) => isHttpUrl(url.replaceAll(PORT_PLACEHOLDER, "1")),
-    "must be an http(s) URL; '{port}' is allowed",
-  );
-
 const globs = z.union([globSchema, z.array(globSchema).min(1)]);
 
 const startCommandSchema = z

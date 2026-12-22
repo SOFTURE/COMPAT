@@ -17,6 +17,7 @@ import {
   findMobileApps,
   isInFolderOf,
   isTestPath,
+  readAll,
 } from "./init-selection.js";
 
 type InitOptions = {
@@ -84,6 +85,16 @@ function takeUniqueName(wanted: string, used: Set<string>): string {
   return name;
 }
 
+/**
+ * A repository path as one word of a shell command: left as it is when it is plain, in double quotes when it
+ * only has spaces and the like (`sh` and `cmd` both read them), else in single quotes.
+ */
+function quoteShellPath(path: string): string {
+  if (/^[\w./@:+,%=-]+$/.test(path)) return path;
+  if (!/["$`\\!]/.test(path)) return `"${path}"`;
+  return `'${path.replaceAll("'", "'\\''")}'`;
+}
+
 const stripExtension = (path: string) => basename(path).replace(/\.[^.]+$/, "");
 
 function disabled(name: string, example: Record<string, unknown>, why: string): StarterLayer {
@@ -107,17 +118,6 @@ async function detectOpenapi(tree: RefTree): Promise<Result<StarterLayer>> {
 const folderOf = (path: string) => posix.dirname(path);
 const isInside = (path: string, folder: string) => folder === "." || path.startsWith(`${folder}/`);
 
-/** Reads each path; a path missing at the ref is skipped. */
-async function readFiles(tree: RefTree, paths: string[]): Promise<Result<Map<string, string>>> {
-  const texts = new Map<string, string>();
-  for (const path of paths) {
-    const text = await tree.readFile(path);
-    if (!text.ok) return text;
-    if (text.value !== null) texts.set(path, text.value);
-  }
-  return ok(texts);
-}
-
 /**
  * The projects among `candidates` whose own C# files call a spec registration method. A file belongs
  * to the project in its nearest enclosing folder, so a nested project's files are not counted twice.
@@ -135,7 +135,7 @@ async function findRegisteringProjects(
     const owner = projectFolders.find((folder) => isInside(path, folder));
     return owner !== undefined && candidateByFolder.has(owner);
   });
-  const texts = await readFiles(tree, owned);
+  const texts = await readAll(tree, owned);
   if (!texts.ok) return texts;
   const registering = new Set<string>();
   for (const [path, text] of texts.value) {
@@ -151,7 +151,7 @@ async function findRegisteringProjects(
 async function findSharedSolution(tree: RefTree, projects: string[]): Promise<Result<string | null>> {
   const solutions = await listSourceFiles(tree, SOLUTION_GLOBS);
   if (!solutions.ok) return solutions;
-  const texts = await readFiles(tree, solutions.value);
+  const texts = await readAll(tree, solutions.value);
   if (!texts.ok) return texts;
   const matching = [...texts.value.entries()]
     .filter(([path, text]) =>
@@ -170,7 +170,7 @@ async function findSharedSolution(tree: RefTree, projects: string[]): Promise<Re
 async function detectServedOpenapi(tree: RefTree): Promise<Result<StarterLayer>> {
   const projects = await listSourceFiles(tree, ["**/*.csproj"]);
   if (!projects.ok) return projects;
-  const texts = await readFiles(tree, projects.value);
+  const texts = await readAll(tree, projects.value);
   if (!texts.ok) return texts;
   const referencing = [...texts.value.entries()].filter(([, text]) => RUNTIME_SPEC_PACKAGE.test(text));
   const executable = referencing
@@ -214,13 +214,16 @@ async function detectServedOpenapi(tree: RefTree): Promise<Result<StarterLayer>>
     name: takeUniqueName(stripExtension(path), used),
     source: {
       kind: "serve",
-      run: `dotnet run${build} --no-launch-profile --project ${path}`,
+      run: `dotnet run${build} --no-launch-profile --project ${quoteShellPath(path)}`,
       url: "http://127.0.0.1:{port}/swagger/v1/swagger.json",
       env: { ASPNETCORE_URLS: "http://127.0.0.1:{port}", ASPNETCORE_ENVIRONMENT: "Development" },
       timeoutSeconds: 300,
     },
   }));
-  const setup = solution.value === null ? {} : { setup: { run: `dotnet build ${solution.value} -c Debug` } };
+  const setup =
+    solution.value === null
+      ? {}
+      : { setup: { run: `dotnet build ${quoteShellPath(solution.value)} -c Debug` } };
   const fallback =
     registering.value.size === 0
       ? "; none registers a spec in its own files, so all executable ones are kept"

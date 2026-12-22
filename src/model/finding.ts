@@ -78,7 +78,3 @@ export function getClassRank(findingClass: FindingClass): number {
 export function compareClass(a: FindingClass, b: FindingClass): number {
   return getClassRank(a) - getClassRank(b);
 }
-
-export function isFindingClass(value: string): value is FindingClass {
-  return (FINDING_CLASSES as readonly string[]).includes(value);
-}

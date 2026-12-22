@@ -108,6 +108,13 @@ export function startBackgroundProcess(
   });
 }
 
+/** How `subject` ended (`the app exited 3`, `the app was stopped by SIGKILL`), or `null` while it runs. */
+export function describeExit(started: BackgroundProcess, subject: string): string | null {
+  const exit = started.getExit();
+  if (exit === null) return null;
+  return exit.signal ? `${subject} was stopped by ${exit.signal}` : `${subject} exited ${exit.code ?? 1}`;
+}
+
 /** Runs `use` with a started background process and always stops the process afterwards. */
 export async function withBackgroundProcess<T>(
   options: BackgroundProcessOptions,
