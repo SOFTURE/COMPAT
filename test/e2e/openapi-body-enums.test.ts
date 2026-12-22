@@ -50,6 +50,18 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))(
       expect(findings[0]?.class).toBe("breaking");
     });
 
+    it("writes a whole number as the spec does", async () => {
+      const [base, revision] = [
+        [0, 1],
+        [0, 1, 200],
+      ].map((listed) => toSpec(STATUS, { type: "integer", enum: listed })) as [object, object];
+      expect((await compare(base, revision)).map(({ message }) => message)).toEqual([
+        "added the new `200` enum value to the response body for the response status `200`",
+      ]);
+      const versions = await compare(toSpec(STATUS), toSpec(STATUS, values("New", "Paid", "2.00")));
+      expect(versions[0]?.message).toContain("`2.00`");
+    });
+
     it("reports one value once, however many media types return it", async () => {
       const mediaTypes = ["text/plain", "application/json", "text/json"];
       const base = toSpec(STATUS, undefined, mediaTypes);
