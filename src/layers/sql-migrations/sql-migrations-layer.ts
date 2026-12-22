@@ -81,7 +81,11 @@ async function checkSource(
   classified.push(...changed.map((item) => describeChange(context, source, item)));
   const preconditionNotes = await resolvePreconditions(context, source, classified);
   // Only inserts the preconditions command left open need the evidence of the base.
-  const baseEvidence = await addBaseEvidence(context, source, { classified, baseMigrations });
+  const baseEvidence = await addBaseEvidence(context, source, {
+    classified,
+    baseMigrations,
+    fromOutside,
+  });
   if (!baseEvidence.ok) return baseEvidence;
   const { findings, usage } = applyAccept(classified, source.accept ?? []);
   const rerunCount = newMigrations.filter((migration) => migration.previous !== undefined).length;
@@ -146,7 +150,11 @@ function describeOutside(source: MigrationSource, outside: OutsideMigration[]): 
   });
 }
 
-type AddBaseEvidenceOptions = { classified: ClassifiedFinding[]; baseMigrations: Migration[] };
+type AddBaseEvidenceOptions = {
+  classified: ClassifiedFinding[];
+  baseMigrations: Migration[];
+  fromOutside: OutsideMigration[];
+};
 
 /**
  * Adds to explicit-id inserts what the base's migrations wrote into the table and, for tables with
@@ -155,7 +163,7 @@ type AddBaseEvidenceOptions = { classified: ClassifiedFinding[]; baseMigrations:
 async function addBaseEvidence(
   context: LayerContext<SqlMigrationsConfig>,
   source: MigrationSource,
-  { classified, baseMigrations }: AddBaseEvidenceOptions,
+  { classified, baseMigrations, fromOutside }: AddBaseEvidenceOptions,
 ): Promise<Result<void>> {
   const tables = new Set(
     classified.flatMap((item) =>
@@ -163,12 +171,14 @@ async function addBaseEvidence(
     ),
   );
   if (tables.size === 0) return { ok: true, value: undefined };
+  // The folder that a file came from may hold other scripts, such as a seed, and those are writers.
+  const moved = fromOutside.filter(({ movedTo }) => movedTo !== null).map(({ migration }) => migration);
   const writers = await findWriters({
     writers: source.writers ?? [],
     tables,
     dialect: source.dialect,
     base: context.base,
-    migrationPaths: new Set(baseMigrations.map((migration) => migration.path)),
+    migrationPaths: new Set([...baseMigrations, ...moved].map((migration) => migration.path)),
   });
   if (!writers.ok) return writers;
   applyBaseEvidence(classified, {

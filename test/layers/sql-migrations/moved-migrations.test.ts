@@ -415,6 +415,19 @@ describe("sql-migrations: files kept outside the source until their release", ()
       },
       expected: ["add-column safe V3__c.sql: t.c", "drop-column breaking V3__c.sql: t.c"],
     },
+    "a column that a later file renames and another drops": {
+      from: { "db/later/V2__c.sql": "ALTER TABLE t ADD COLUMN c int;" },
+      to: {
+        "db/migrations/V2__c.sql": "ALTER TABLE t ADD COLUMN c int;",
+        "db/migrations/V3__rename.sql": "ALTER TABLE t RENAME COLUMN c TO d;",
+        "db/migrations/V4__drop.sql": "ALTER TABLE t DROP COLUMN d;",
+      },
+      expected: [
+        "add-column safe V2__c.sql: t.c",
+        "rename-column breaking V3__rename.sql: t.c",
+        "drop-column breaking V4__drop.sql: t.d",
+      ],
+    },
     "a file that changes only what it makes": {
       from: {
         "db/later/V2__own.sql": `${INVOICES} ALTER TABLE invoices ALTER COLUMN n SET NOT NULL; CREATE VIEW v AS SELECT 1; ALTER VIEW v RENAME TO w; CREATE TYPE e AS ENUM ('a'); ALTER TYPE e RENAME VALUE 'a' TO 'b'; ALTER TABLE t ADD COLUMN c int; ALTER TABLE t ALTER COLUMN c TYPE bigint;`,
@@ -439,6 +452,47 @@ describe("sql-migrations: files kept outside the source until their release", ()
     expect(getClasses(findings)).toEqual(item.expected.map((finding) => `app: ${finding}`));
     expect(notes?.filter((note) => note.includes("outside the source at the base"))).toHaveLength(1);
   });
+
+  it.each<[string, Files, string, boolean]>([
+    ["", {}, "no base code outside the migrations matches the writers of t", true],
+    [
+      ", unlike a seed in the folder they came from",
+      { "db/contract/seed.sql": "INSERT INTO t (id) VALUES (3);" },
+      "base code outside the migrations writes t (db/contract/seed.sql:1)",
+      false,
+    ],
+  ])(
+    "does not take them for writers of a table outside the migrations%s",
+    async (_, more, message, isAccepted) => {
+      const insert = "INSERT INTO t (id) VALUES (2);";
+      const base = {
+        [FIRST]: "CREATE TABLE t (id int); INSERT INTO t (id) VALUES (1);",
+        "src/app.ts": "export {};",
+        ...more,
+      };
+      const { findings } = await check(
+        { ...base, "db/contract/V2__two.sql": insert },
+        { ...base, "db/migrations/V2__two.sql": insert },
+        [
+          {
+            ...SOURCE,
+            writers: [{ table: "t", files: ["db/**/*.sql", "src/**"], patterns: ["INSERT INTO t "] }],
+            accept: [
+              {
+                id: "insert-explicit-id",
+                migration: "V2__two.sql",
+                basis: "migrations-only",
+                reason: "dictionary rows",
+              },
+            ],
+          },
+        ],
+      );
+      expect(getClasses(findings)).toEqual(["app: insert-explicit-id needs-action V2__two.sql: t"]);
+      expect(findings[0]?.message).toContain(message);
+      expect(findings[0]?.accepted !== undefined).toBe(isAccepted);
+    },
+  );
 
   it("judges the file that each of two sources gives the other", async () => {
     const init = {

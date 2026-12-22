@@ -130,9 +130,9 @@ type LocatedMatch = {
 };
 
 /**
- * Statement positions across all new migrations of a source, where each object is defined (by key), which ones are
- * new, which names a rename made, and which names older objects lost (by key); `treatsAllAsOld` leaves the lists of
- * new things empty. `existing` holds the objects that these migrations defined and did not drop.
+ * Statement positions across all new migrations of a source, where each object is defined (by name key), which ones
+ * are new, which names a rename made, and which names older objects lost (by name key); `treatsAllAsOld` leaves the
+ * lists of new things empty. `existing` holds the objects that these migrations defined and did not drop.
  */
 type Walk = {
   order: number;
@@ -170,12 +170,17 @@ const createWalk = ({
   treatsAllAsOld,
 });
 
+/** The key of an object's name: a query reads a view and a materialized view of one name alike. */
+function getNameKey({ key }: ObjectRef): string {
+  return key.replace(/^materialized view:/, "view:");
+}
+
 /**
  * Whether an older object has the name, or had it. Only the base shows that when a statement dropped the object
  * without naming it (`DROP ... CASCADE`, dynamic SQL).
  */
 function isOldObject(walk: Walk, object: ObjectRef): boolean {
-  return walk.oldNames.has(object.key) || walk.baseObjects.has(object);
+  return walk.oldNames.has(getNameKey(object)) || walk.baseObjects.has(object);
 }
 
 /**
@@ -219,7 +224,7 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     const defined = getDefinedObject(statement.sql, dialect);
     if (defined !== null) {
       const { object } = defined;
-      walk.definedAt.set(object.key, walk.order);
+      walk.definedAt.set(getNameKey(object), walk.order);
       walk.existing.add(object);
       trackRoutine(walk.routines, { object, display: defined.display, sql: statement.sql, dialect });
       // Behind a condition or an exception handler the statement may meet an existing object.
@@ -270,7 +275,7 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
             walk.newObjects.add(defined.object);
           }
           if ((walk.renamedTo.delete(match.droppedObject) && !mayBeOlder) || isNew) continue;
-          walk.oldNames.add(match.droppedObject.key);
+          walk.oldNames.add(getNameKey(match.droppedObject));
         }
         if (!isSessionName(match.table, dialect)) locate(match);
         if (match === UNREADABLE_SQL || (match.kind === "rule" && dropsUnknownDefault(match))) {
@@ -536,7 +541,7 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
       if (match.kind === "routine-use") {
         const { routine, isCall } = match;
         // A routine that a later statement defines again is a redefinition, not a helper.
-        const isGone = isCall || (walk.definedAt.get(routine.object.key) ?? 0) < order;
+        const isGone = isCall || (walk.definedAt.get(getNameKey(routine.object)) ?? 0) < order;
         if (isGone && !routineUses.has(routine))
           routineUses.set(routine, { migration, evidence, sql, isCall });
         continue;
@@ -590,15 +595,14 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
       const isRedefined =
         match.droppedObject !== undefined &&
         match.isCascade !== true &&
-        (walk.definedAt.get(match.droppedObject.key) ?? 0) > order;
+        (walk.definedAt.get(getNameKey(match.droppedObject)) ?? 0) > order;
+      const mayBeOlder = possibleBase.hasColumn(migration.id, match);
       const isNewColumn =
-        !options.treatsAllAsOld &&
-        isAddedColumnChange(addedColumns, match, baseColumns) &&
-        !possibleBase.hasColumn(migration.id, match);
+        !options.treatsAllAsOld && isAddedColumnChange(addedColumns, match, baseColumns) && !mayBeOlder;
       const newObject = isNewTable ? "table" : isNewColumn ? "column" : null;
       const finding = buildFinding({ options, migration, match, evidence, newObject, isRedefined });
       // Columns of a table created by these migrations need no tracking: no old build uses the table.
-      if (!isCreated) trackColumnRule(addedColumns, { match, finding, evidence, baseColumns });
+      if (!isCreated) trackColumnRule(addedColumns, { match, finding, evidence, baseColumns, mayBeOlder });
       trackTableRule(addedColumns, match);
       defaults.trackRule(match, sql);
       const item = { finding, migration: migration.id, object: match.object };

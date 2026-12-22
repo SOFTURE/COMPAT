@@ -480,6 +480,46 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it.each<[string, string, string[]]>([
+    [
+      "a materialized view for a view",
+      "DROP VIEW v; CREATE MATERIALIZED VIEW v AS SELECT 1;",
+      ["object-redefined needs-action 0002: v"],
+    ],
+    [
+      "a view for a materialized view",
+      "DROP MATERIALIZED VIEW v; CREATE VIEW v AS SELECT 1;",
+      ["object-redefined needs-action 0002: v"],
+    ],
+    [
+      "a materialized view that is renamed to the name",
+      "CREATE MATERIALIZED VIEW n AS SELECT 1; ALTER VIEW v RENAME TO o; ALTER MATERIALIZED VIEW n RENAME TO v; DROP VIEW o;",
+      ["object-redefined needs-action 0002: v"],
+    ],
+    [
+      "a materialized view that is dropped for good",
+      "DROP VIEW v; CREATE MATERIALIZED VIEW v AS SELECT 1; DROP MATERIALIZED VIEW v;",
+      ["object-redefined needs-action 0002: v", "drop-object breaking 0002: v"],
+    ],
+    [
+      "a materialized view that is renamed away",
+      "DROP VIEW v; CREATE MATERIALIZED VIEW v AS SELECT 1; ALTER MATERIALIZED VIEW v RENAME TO w;",
+      ["object-redefined needs-action 0002: v", "drop-object breaking 0002: v"],
+    ],
+    [
+      "a table",
+      "DROP VIEW v; CREATE TABLE v (a int);",
+      ["drop-object breaking 0002: v", "create-table safe 0002: v"],
+    ],
+    [
+      "a materialized view of another schema",
+      "DROP VIEW v; CREATE MATERIALIZED VIEW s.v AS SELECT 1;",
+      ["drop-object breaking 0002: v"],
+    ],
+  ])("judges a view that gives way to %s", (_, sql, expected) => {
+    expect(summary(classify([migration("0002", sql)]))).toEqual(expected);
+  });
+
   it("reads a type replaced through renames as a redefinition and ignores the name of the new one", () => {
     const sql = [
       "CREATE TYPE \"Status_new\" AS ENUM ('a');",

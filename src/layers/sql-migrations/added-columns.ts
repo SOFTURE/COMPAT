@@ -95,7 +95,14 @@ function moveEntry<T>(entries: Map<string, T>, from: string, to: string): void {
   entries.set(to, entry);
 }
 
-type TrackRuleOptions = { match: RuleMatch; finding: Finding; evidence: Evidence; baseColumns: BaseColumns };
+type TrackRuleOptions = {
+  match: RuleMatch;
+  finding: Finding;
+  evidence: Evidence;
+  baseColumns: BaseColumns;
+  /** Whether a migration that production may have run already made the column. */
+  mayBeOlder: boolean;
+};
 
 /** Whether the rule changes a column that the new migrations added, in a way only a build that knows the column notices. */
 export function isAddedColumnChange(
@@ -129,7 +136,7 @@ export function trackTableRule(columns: AddedColumns, { rule, table, renamedTo }
 /** Records what a matched rule does to the added columns; the rules of one release come in run order. */
 export function trackColumnRule(
   columns: AddedColumns,
-  { match, finding, evidence, baseColumns }: TrackRuleOptions,
+  { match, finding, evidence, baseColumns, mayBeOlder }: TrackRuleOptions,
 ): void {
   if (match.table === null || match.column === undefined) return;
   const table = columns.get(match.table.key) ?? { added: new Map(), replaced: new Set() };
@@ -165,7 +172,7 @@ export function trackColumnRule(
   else if (match.rule === "rename-column" && match.renamedColumn !== undefined) {
     const renamed = match.renamedColumn.toLowerCase();
     moveEntry(table.added, name, renamed);
-    column.mayExist ||= table.replaced.has(renamed);
+    column.mayExist ||= mayBeOlder || table.replaced.has(renamed);
   } else if (match.rule === "drop-default") column.defaultDrop = evidence;
   else if (match.rule === "drop-not-null") column.isRequired = false;
   // A change to NOT NULL has its own finding; one that leaves NULL allowed ends the requirement.
