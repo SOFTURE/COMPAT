@@ -57,11 +57,32 @@ function describeBump(from: Version, to: Version): string {
 }
 
 /**
+ * Whether the declarations differ only because files are gone from the revision (a deleted project). Every file still
+ * there declares what it declared, so nothing was upgraded or downgraded.
+ */
+function isOnlyFileRemoval(
+  before: Declaration[],
+  after: Declaration[],
+  revisionFiles: ReadonlySet<string>,
+): boolean {
+  const kept = before.filter(({ path }) => revisionFiles.has(path));
+  if (kept.length === before.length) return false;
+  const describe = (declarations: Declaration[]) =>
+    JSON.stringify(declarations.map(({ path, version }) => [path, version]).sort());
+  return describe(kept) === describe(after);
+}
+
+/**
  * Compares the versions of one package declared at both refs. Several versions at a ref (one per
  * project) compare by their lowest and highest: a version that went down anywhere is a downgrade,
  * otherwise the jump from the lowest base to the highest revision version decides the class.
  */
-function compareDeclarations(before: Declaration[], after: Declaration[]): Verdict | null {
+function compareDeclarations(
+  before: Declaration[],
+  after: Declaration[],
+  revisionFiles: ReadonlySet<string>,
+): Verdict | null {
+  if (isOnlyFileRemoval(before, after, revisionFiles)) return null;
   const beforeVersions = uniqueVersions(before);
   const afterVersions = uniqueVersions(after);
   if (JSON.stringify(beforeVersions) === JSON.stringify(afterVersions)) return null;
@@ -127,6 +148,8 @@ type ClassifyOptions = {
   revisionTree: RefTree;
   watch: WatchEntry[];
   ignore: string[];
+  /** The manifests and lockfiles read at the revision; a base file missing here was deleted. */
+  revisionFiles: ReadonlySet<string>;
 };
 
 /** The distinct versions of one package at each ref; empty on the side where it is not declared. */
@@ -164,7 +187,7 @@ export function classifyPackages(options: ClassifyOptions): Classified {
         message: `no longer declared (was ${listVersions(before.declarations)})`,
       };
     } else {
-      verdict = compareDeclarations(before.declarations, after.declarations);
+      verdict = compareDeclarations(before.declarations, after.declarations, options.revisionFiles);
     }
     if (verdict === null) continue;
     let findingClass = verdict.class;

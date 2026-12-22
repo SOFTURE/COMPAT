@@ -1,4 +1,5 @@
-import { getIndent, isBlank, maskYamlComments, unquote } from "./yaml-text.js";
+import { readEnvironmentEntries } from "./compose-environment.js";
+import { getIndent, isBlank, maskYamlComments } from "./yaml-text.js";
 
 /**
  * A key a compose service sets in its `environment`, with the 1-based line of the entry and the value as
@@ -12,8 +13,9 @@ const KEY_LINE =
 
 /**
  * Reads the `environment` of one service under the top-level `services` of a compose file:
- * `- KEY=value`, `- KEY`, `KEY: value` and a one-line flow list or mapping. Returns `null` when the
- * file has no such service. Anchors, merge keys and `env_file` are not followed.
+ * `- KEY=value`, `- KEY`, `KEY: value`, a flow list or mapping, an alias (`*env`) and merge keys (`<<: *env`), the
+ * entries of the service itself first. Returns `null` when the file has no such service. A whole service merged
+ * with `<<`, `extends` and `env_file` are not followed.
  */
 export function readServiceEnvironment(text: string, service: string): ServiceVariable[] | null {
   const masked = maskYamlComments(text);
@@ -31,13 +33,11 @@ export function readServiceEnvironment(text: string, service: string): ServiceVa
     name: "environment",
   });
   if (environment === null) return [];
-  const header = KEY_LINE.exec(lines[environment] as string);
-  const inline = (header?.[5] ?? "").trim();
-  if (inline !== "") return readFlow(inline, environment + 1);
-  return readBlock(lines, structural, {
-    from: environment + 1,
-    parentIndent: getIndent(lines[environment] as string),
-  });
+  const line = lines[environment] as string;
+  const rest = (KEY_LINE.exec(line)?.[5] ?? "").trim();
+  return readEnvironmentEntries(masked, { line: environment, indent: getIndent(line), rest }).map(
+    ({ key, line, value }) => ({ key, line: line + 1, value }),
+  );
 }
 
 type ChildSearch = { from: number; parentIndent: number; name: string };
@@ -60,67 +60,4 @@ function findChild(
     if (match !== null && (match[2] ?? match[3] ?? match[4] ?? "").trim() === name) return index;
   }
   return null;
-}
-
-function readBlock(
-  lines: string[],
-  structural: (index: number) => boolean,
-  { from, parentIndent }: { from: number; parentIndent: number },
-): ServiceVariable[] {
-  const variables: ServiceVariable[] = [];
-  let childIndent: number | null = null;
-  for (let index = from; index < lines.length; index += 1) {
-    if (!structural(index)) continue;
-    const line = lines[index] as string;
-    const indent = getIndent(line);
-    const isItem = /^ *- /.test(line);
-    if (indent < parentIndent || (indent === parentIndent && !isItem)) break;
-    childIndent ??= indent;
-    if (indent !== childIndent) continue;
-    const entry = isItem ? readEntry(line.slice(indent + 2)) : readMappingEntry(line);
-    if (entry !== null) variables.push({ ...entry, line: index + 1 });
-  }
-  return variables;
-}
-
-/** Reads `[A=1, B]` or `{A: 1, B: 2}` written on one line. */
-function readFlow(text: string, line: number): ServiceVariable[] {
-  const isMapping = text.startsWith("{");
-  if (!isMapping && !text.startsWith("[")) return [];
-  return text
-    .slice(1, text.lastIndexOf(isMapping ? "}" : "]"))
-    .split(",")
-    .map((entry) => (isMapping ? readFlowMappingEntry(entry) : readEntry(entry)))
-    .filter((entry): entry is EntryText => entry !== null)
-    .map((entry) => ({ ...entry, line }));
-}
-
-type EntryText = { key: string; value: string | null };
-
-/** A sequence entry `KEY=value`, `KEY` or a quoted form. */
-function readEntry(entry: string): EntryText | null {
-  const text = unquote(entry.trim());
-  const separator = text.indexOf("=");
-  const key = (separator === -1 ? text : text.slice(0, separator)).trim();
-  if (!/^[A-Za-z_][\w.:-]*$/.test(key)) return null;
-  return { key, value: separator === -1 ? null : text.slice(separator + 1).trim() };
-}
-
-function readMappingEntry(line: string): EntryText | null {
-  const match = KEY_LINE.exec(line);
-  const key = match === null ? "" : (match[2] ?? match[3] ?? match[4] ?? "").trim();
-  return key === "" ? null : { key, value: readScalar(match?.[5]) };
-}
-
-function readFlowMappingEntry(entry: string): EntryText | null {
-  const separator = entry.indexOf(":");
-  const key = unquote((separator === -1 ? entry : entry.slice(0, separator)).trim());
-  if (key === "") return null;
-  return { key, value: separator === -1 ? null : readScalar(entry.slice(separator + 1)) };
-}
-
-/** A mapping value as written, unquoted; an empty or null value is `null`. */
-function readScalar(text: string | undefined): string | null {
-  const value = unquote((text ?? "").trim());
-  return /^(?:~|null|Null|NULL)?$/.test(value) ? null : value;
 }

@@ -593,6 +593,7 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
     ["a member deleted from it", "delete body.daysOfWeek;\nclient.postMedication(body);"],
     ["a member written to it", "body.daysOfWeek = undefined;\nclient.postMedication(body);"],
     ["a computed member written to it", "body[key] = undefined;\nclient.postMedication(body);"],
+    ["another object assigned to it", "Object.assign(body, patch);\nclient.postMedication(body);"],
   ])("does not take a const literal for a body with %s", (_, use) => {
     expect(find(source(`const body = { daysOfWeek: [] };\n${use}`)).ok).toBe(false);
     expect(find(source("const body = { daysOfWeek: [] };\nclient.postMedication(body);")).ok).toBe(true);
@@ -611,6 +612,34 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
     const proven = source("const create = useCreate();\ncreate.mutate({ daysOfWeek: [] });", "app/a.ts");
     expect(find(hook, proven).ok).toBe(true);
     expect(find(hook, proven, source(`const ${name} = ${value};\n${use}`, "app/b.ts")).ok).toBe(false);
+  });
+
+  it("stops when the client function is also called by its name as a string", () => {
+    const proven = source("client.postMedication({ daysOfWeek: [] });");
+    const named = source('client["postMedication"]({});', "app/named.ts");
+    expect(find(proven, named)).toEqual(
+      err({
+        reason: "postMedication is used without a call at app/named.ts:1",
+        site: { path: "app/named.ts", line: 1 },
+      }),
+    );
+  });
+
+  it.each([
+    ["a default import of another name", 'import submit from "./save";\nsubmit({});', false],
+    ["a namespace import", 'import * as api from "@/app/save";\napi.default({});', false],
+    ["a renamed default", 'import { default as submit } from "./save.js";\nsubmit({});', false],
+    ["a dynamic import", 'const { default: submit } = await import("./save");\nsubmit({});', false],
+    ["a default import of its own name", 'import save from "./save";', true],
+    ["an import of another export", 'import { limits } from "./save";', true],
+    ["an unrelated string", 'track("save");\nimport other from "./other";', true],
+  ])("follows a default-exported wrapper only without %s", (_, text, isProven) => {
+    const wrapper = source(
+      "export default async function save(body: AddMedication) { await client.postMedication(body); }",
+      "app/save.ts",
+    );
+    const caller = source('import save from "./save";\nsave({ daysOfWeek: [] });', "app/a.ts");
+    expect(find(wrapper, caller, source(text, "app/b.ts")).ok).toBe(isProven);
   });
 
   it("does not follow two variables that lead to each other forever", () => {

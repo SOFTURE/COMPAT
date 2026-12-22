@@ -2,6 +2,7 @@ import { err, ok, type Result } from "../../result.js";
 import type { Token } from "../persisted-enums/tokenize.js";
 import { readExternalNames } from "./external-packages.js";
 import {
+  findNamedMembers,
   isPunctuation,
   readDeclaredTypeNames,
   readHiddenWords,
@@ -40,8 +41,14 @@ type SentQuery = {
   installedPackages?: ReadonlySet<string> | undefined;
 };
 
-/** `hidden`: words that also occur where the scan read no code, so a use of them may be missing from it. */
-type File = { path: string; s: Scan; hidden: Set<string> };
+type File = {
+  path: string;
+  s: Scan;
+  /** Words that also occur where the scan read no code, so a use of them may be missing from it. */
+  hidden: Set<string>;
+  /** Strings that may name a called member (`api["createPet"]`), with their token index. */
+  named: Map<string, number>;
+};
 /** Tokens `[start, end)` of one file. */
 type Range = { file: File; start: number; end: number };
 type Types = Map<string, Map<string, TypeMember>>;
@@ -87,11 +94,10 @@ const scans = new WeakMap<readonly SourceFile[], File[]>();
 function scanSources(sources: readonly SourceFile[]): File[] {
   let files = scans.get(sources);
   if (files === undefined) {
-    files = sources.map((source) => ({
-      path: source.path,
-      s: scan(source.text),
-      hidden: readHiddenWords(source.text),
-    }));
+    files = sources.map((source) => {
+      const s = scan(source.text);
+      return { path: source.path, s, hidden: readHiddenWords(source.text), named: findNamedMembers(s) };
+    });
     scans.set(sources, files);
   }
   return files;
@@ -309,6 +315,8 @@ function findCalls(context: Context, name: string, declared?: Range): Result<Ran
       if (isImported(file, index) && !isIdentifier(tokens[index + 1], "as")) continue;
       return stopAt({ file }, index, `${name} is used without a call`);
     }
+    const named = file.named.get(name);
+    if (named !== undefined) return stopAt({ file }, named, `${name} is used without a call`);
     if (file.hidden.has(name)) {
       return err({ reason: `${name} also occurs in ${file.path} where the reader reads no code` });
     }
@@ -467,13 +475,18 @@ function resolveConst(file: File, name: string): Range[] | undefined {
 
 /**
  * Whether the identifier at `index` is bound without a `const name =`, or names an object that is changed:
- * `delete body.days`, `body.days = undefined`, `body[key] = value`.
+ * `delete body.days`, `body.days = undefined`, `body[key] = value`, `Object.assign(body, patch)`.
  */
 function isRebound(file: File, index: number): boolean {
   const { tokens, match } = file.s;
   if (CHAIN_LINKS.has(tokens[index - 1]?.text ?? "") && tokens[index - 1]?.kind === "punctuation")
     return false;
   if (isUntypedBinding(file, index)) return true;
+  const isAssigned =
+    isPunctuation(tokens[index - 1], "(") &&
+    isIdentifier(tokens[index - 2], "assign") &&
+    isIdentifier(tokens[index - 4], "Object");
+  if (isAssigned) return true;
   let cursor = index + 1;
   for (;;) {
     if (isPunctuation(tokens[cursor], ".") && isIdentifier(tokens[cursor + 1])) cursor += 2;
@@ -615,10 +628,11 @@ function findCallers(
   let calls: Result<Range[], SentStop> | undefined;
   if (node.name === "mutationFn") {
     const hook = findEnclosingFunctions(file, node.open).find((outer) => outer.name !== undefined);
-    if (hook?.name === undefined) return undefined;
+    if (hook?.name === undefined || isImportedOtherwise(context, file, hook)) return undefined;
     const mutations = findMutateCalls(context, hook.name);
     calls = mutations === undefined ? undefined : ok(mutations);
   } else {
+    if (isImportedOtherwise(context, file, node)) return undefined;
     const nameIndex = findNameIndex(file, node.open);
     calls = findCalls(
       context,
@@ -634,6 +648,39 @@ function findCallers(
     callers.push(argument);
   }
   return ok(callers);
+}
+
+/** The last part of a module path without its extension; the folder for an `index` file. */
+function getModuleName(path: string): string {
+  const segments = path.split("/").map((segment) => segment.replace(/\.(?:[cm]?[jt]sx?|vue|svelte)$/, ""));
+  return (segments.at(-1) === "index" ? segments.at(-2) : segments.at(-1)) ?? "";
+}
+
+/**
+ * Whether a function is `export default function name(...)` and another file may import it under a name of its own
+ * (`import submit from "./save"`), whose calls are never looked for.
+ */
+function isImportedOtherwise(context: Context, file: File, node: FunctionNode): boolean {
+  const nameIndex = findNameIndex(file, node.open);
+  if (nameIndex === undefined || !isIdentifier(file.s.tokens[nameIndex - 1], "function")) return false;
+  const isAsync = isIdentifier(file.s.tokens[nameIndex - 2], "async");
+  if (!isIdentifier(file.s.tokens[nameIndex - (isAsync ? 3 : 2)], "default")) return false;
+  const moduleName = getModuleName(file.path);
+  return context.files.some(({ s: { tokens } }) =>
+    tokens.some((token, index) => {
+      if (token.kind !== "string" || getModuleName(token.text) !== moduleName) return false;
+      if (!isIdentifier(tokens[index - 1], "from")) {
+        return isPunctuation(tokens[index - 1], "(") && isIdentifier(tokens[index - 2], "import");
+      }
+      let start = index - 2;
+      while (start >= 0 && !["import", "export"].includes(tokens[start]?.text ?? "")) start--;
+      const first = tokens[start + 1];
+      const isOwnName =
+        isIdentifier(first, node.name) || isPunctuation(first, "{") || isIdentifier(first, "type");
+      const hasDefault = tokens.slice(start + 1, index - 1).some((part) => isIdentifier(part, "default"));
+      return !isOwnName || hasDefault;
+    }),
+  );
 }
 
 function findNameIndex(file: File, open: number): number | undefined {

@@ -1038,9 +1038,20 @@ export function isPlainString(token: Token): boolean {
   );
 }
 
-/** Whether a `//` or `/*` at `start` can open a comment; the `//` of a URL in JSX text (`https://...`) cannot. */
+/** An opening tag and the JSX text after it, up to the end: `<Text style={a}>see `. */
+const JSX_TEXT_BEFORE = /<[A-Za-z](?:[^\n]*[^/=\s])?>[^<>]*$/;
+
+/**
+ * Whether a `//` or `/*` at `start` can open a comment. The `//` of a URL in JSX text (`https://...`) or between an
+ * opening tag and a closing one (`<Text>a // b</Text>`) cannot, and neither can the `/*` of `image/*`.
+ */
 export function isCommentStart(text: string, start: number): boolean {
-  return text[start - 1] !== ":";
+  const previous = text[start - 1] ?? "";
+  if (previous === ":") return false;
+  if (text[start + 1] === "*") return !/[\w*]/.test(previous);
+  const lineEnd = text.indexOf("\n", start);
+  if (!text.slice(start, lineEnd < 0 ? text.length : lineEnd).includes("</")) return true;
+  return !JSX_TEXT_BEFORE.test(text.slice(text.lastIndexOf("\n", start) + 1, start));
 }
 
 /**
@@ -1067,13 +1078,43 @@ export function readHiddenWords(text: string): Set<string> {
 }
 
 /**
- * Every identifier in a TypeScript source, for finding which client functions it references. Words the
- * tokenizer did not read as code count too: a reader miss must read as "called".
+ * The strings by which a source may reach a member, with their token index: `api["createPet"]`, and every string that
+ * is a name where a member is called by a computed key (`api[operation](body)`).
+ */
+export function findNamedMembers(s: Scan): Map<string, number> {
+  /** Whether the `[` at `open` reads a member of the value before it; elsewhere it opens an array. */
+  const isAccess = (open: number) => {
+    const before = s.tokens[open - 1];
+    if (before?.kind === "punctuation") return [")", "]", "?.", "!"].includes(before.text);
+    return before?.kind === "identifier" && !["return", "of", "in", "case", "await"].includes(before.text);
+  };
+  const hasComputedCall = s.tokens.some(
+    (token, index) =>
+      isPunctuation(token, "]") &&
+      isPunctuation(s.tokens[index + 1], "(") &&
+      s.tokens[index - 1]?.kind !== "string" &&
+      isAccess(s.match[index] ?? 0),
+  );
+  const names = new Map<string, number>();
+  s.tokens.forEach((token, index) => {
+    if (!isPlainString(token) || !/^[A-Za-z_$][\w$]*$/.test(token.text) || names.has(token.text)) return;
+    const isMember =
+      isPunctuation(s.tokens[index - 1], "[") &&
+      isPunctuation(s.tokens[index + 1], "]") &&
+      isAccess(index - 1);
+    if (isMember || hasComputedCall) names.set(token.text, index);
+  });
+  return names;
+}
+
+/**
+ * Every identifier in a TypeScript source, for finding which client functions it references, and the members it
+ * names by a string. Words the tokenizer did not read as code count too: a reader miss must read as "called".
  */
 export function readIdentifiers(text: string): Set<string> {
   const identifiers = readHiddenWords(text);
-  for (const token of tokenize(text, "typescript")) {
-    if (token.kind === "identifier") identifiers.add(token.text);
-  }
+  const s = scan(text);
+  for (const token of s.tokens) if (token.kind === "identifier") identifiers.add(token.text);
+  for (const name of findNamedMembers(s).keys()) identifiers.add(name);
   return identifiers;
 }

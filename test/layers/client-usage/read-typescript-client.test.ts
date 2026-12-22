@@ -537,6 +537,38 @@ describe("readIdentifiers", () => {
     expect(readIdentifiers(`return (\n  ${line}\n);`).has("resendCode")).toBe(true);
   });
 
+  it.each([
+    ["a double slash of JSX text", `<p>a // b</p><B onPress={() => api.resendCode(phone)} />`],
+    [
+      "a media type after an apostrophe",
+      `<p>Don't</p><input accept='image/*' onChange={() => api.resendCode(file)} />`,
+    ],
+  ])("collects an identifier after %s", (_, line) => {
+    expect(readIdentifiers(`return (\n  ${line}\n);`).has("resendCode")).toBe(true);
+  });
+
+  it.each([
+    ["a trailing comment", "const page: Promise<Pet> = load(); // resendCode was here"],
+    ["a comment after a tag", 'const b = <B a="1" />; // <A>resendCode</A>'],
+    ["a JSX comment", "<A>\n  {/* <B onPress={api.resendCode} /> */}\n</A>"],
+    ["a comment with JSX", "// <A>x // y</A> resendCode"],
+  ])("leaves out a name in %s", (_, text) => {
+    expect(readIdentifiers(text).has("resendCode")).toBe(false);
+  });
+
+  it.each([
+    ["a member read by a string", 'api["resendCode"](phone);'],
+    ["a member of a call read by a string", 'useApi()["resendCode"](phone);'],
+    ["a string of a file that calls a computed member", 'const name = "resendCode"; api[name](phone);'],
+  ])("collects %s", (_, text) => {
+    expect(readIdentifiers(text).has("resendCode")).toBe(true);
+  });
+
+  it("does not take a string of an array for a member", () => {
+    const text = 'const keys = ["resendCode"]; const first = keys[0]; load(["resendCode"]);';
+    expect(readIdentifiers(text).has("resendCode")).toBe(false);
+  });
+
   it("collects identifiers inside template holes, nested ones included", () => {
     const identifiers = readIdentifiers("const a = `${petsClient.getPet(`${toId(id)}`)}`;");
     expect([...identifiers]).toEqual(expect.arrayContaining(["petsClient", "getPet", "toId", "id"]));

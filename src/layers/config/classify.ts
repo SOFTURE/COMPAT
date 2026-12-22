@@ -69,15 +69,21 @@ const MESSAGES: Record<ConfigFindingId, string> = {
     "the revision no longer reads the key; keep the value in production while a rollback to the base is possible",
 };
 
+/** The message of `config-key-default-removed` when the value came from the compose service, not from the file. */
+const DEPLOY_VALUE_REMOVED =
+  "the deploy set the key at the base and no longer does, and the revision still reads it without a default; the value must exist in production before the deploy";
+
 /**
  * What one source says about one key: the finding id and the declarations that prove it.
  * `overridden` marks a key that needs a value which the compose service of every declaration sets.
+ * `isDeployValue` marks a key whose value at the base came from the compose service.
  */
 type SourceVerdict = {
   id: ConfigFindingId;
   base: SourcedDeclaration[];
   revision: SourcedDeclaration[];
   overridden: boolean;
+  isDeployValue?: boolean;
 };
 
 /**
@@ -99,10 +105,15 @@ export function addDeclarations(
 }
 
 /** The message of a finding, plus the spellings of the key when any differs from the subject. */
-function getMessage(id: ConfigFindingId, subject: string, declarations: SourcedDeclaration[]): string {
+function getMessage(
+  { id, isDeployValue }: Pick<SourceVerdict, "id" | "isDeployValue">,
+  subject: string,
+  declarations: SourcedDeclaration[],
+): string {
+  const message = isDeployValue === true ? DEPLOY_VALUE_REMOVED : MESSAGES[id];
   const spellings = [...new Set(declarations.map((declaration) => declaration.key))].sort(compareText);
-  if (spellings.every((spelling) => spelling === subject)) return MESSAGES[id];
-  return `${MESSAGES[id]} (spelled ${spellings.join(", ")})`;
+  if (spellings.every((spelling) => spelling === subject)) return message;
+  return `${message} (spelled ${spellings.join(", ")})`;
 }
 
 function withoutDefault(declarations: SourcedDeclaration[]): SourcedDeclaration[] {
@@ -131,8 +142,20 @@ function classifyInUnit(before: SourcedDeclaration[], after: SourcedDeclaration[
       : { id: "config-key-added-optional", base: [], revision: after, overridden: false };
   }
   if (after.length === 0) return { id: "config-key-removed", base: before, revision: [], overridden: false };
-  if (withoutDefault(before).length > 0) return null;
   const required = withoutDefault(after);
+  const neededBefore = withoutDefault(before);
+  if (neededBefore.length > 0) {
+    // The key needs a value at both refs; only a deploy that stops setting it is a change.
+    const unset = required.filter((declaration) => declaration.override === undefined);
+    if (unset.length === 0 || !isOverridden(neededBefore)) return null;
+    return {
+      id: "config-key-default-removed",
+      base: neededBefore,
+      revision: unset,
+      overridden: false,
+      isDeployValue: true,
+    };
+  }
   if (required.length > 0) {
     return {
       id: "config-key-default-removed",
@@ -150,6 +173,9 @@ function classifyInUnit(before: SourcedDeclaration[], after: SourcedDeclaration[
 function isOverridden(declarations: SourcedDeclaration[]): boolean {
   return declarations.every((declaration) => declaration.override !== undefined);
 }
+
+const getOverrides = (declarations: SourcedDeclaration[]) =>
+  declarations.flatMap((declaration) => declaration.override ?? []);
 
 /** Names the compose services that set the key, or those that should but do not. */
 function describeServices(declarations: SourcedDeclaration[], overridden: boolean): string {
@@ -217,6 +243,7 @@ function groupByUnit(
 type MergedVerdict = {
   id: ConfigFindingId;
   overridden: boolean;
+  isDeployValue: boolean;
   sources: Set<string>;
   base: SourcedDeclaration[];
   revision: SourcedDeclaration[];
@@ -249,10 +276,12 @@ export function classifyKeys({
     for (const unit of new Set([...before.keys(), ...after.keys()])) {
       const verdict = classifyInUnit(before.get(unit) ?? [], after.get(unit) ?? []);
       if (verdict === null) continue;
-      const group = `${verdict.id}${verdict.overridden ? ":overridden" : ""}`;
+      const isDeployValue = verdict.isDeployValue === true;
+      const group = `${verdict.id}${verdict.overridden ? ":overridden" : ""}${isDeployValue ? ":deploy" : ""}`;
       const merged = verdicts.get(group) ?? {
         id: verdict.id,
         overridden: verdict.overridden,
+        isDeployValue,
         sources: new Set<string>(),
         base: [],
         revision: [],
@@ -274,7 +303,6 @@ export function classifyKeys({
     for (const merged of ordered) {
       const findingClass = getVerdictClass(merged);
       if (getClassRank(findingClass) !== topRank) continue;
-      const overrides = merged.revision.flatMap((declaration) => declaration.override ?? []);
       findings.push({
         layer: CONFIG_LAYER,
         scope: [...merged.sources].sort(compareText).join(", "),
@@ -282,12 +310,13 @@ export function classifyKeys({
         subject: key,
         class: findingClass,
         message:
-          getMessage(merged.id, key, [...(base.get(key) ?? []), ...(revision.get(key) ?? [])]) +
+          getMessage(merged, key, [...(base.get(key) ?? []), ...(revision.get(key) ?? [])]) +
           describeServices(merged.revision, merged.overridden),
         evidence: [
           ...toEvidence(baseTree, merged.base),
+          ...toSortedEvidence(baseTree, merged.isDeployValue ? getOverrides(merged.base) : []),
           ...toEvidence(revisionTree, merged.revision),
-          ...toSortedEvidence(revisionTree, overrides),
+          ...toSortedEvidence(revisionTree, getOverrides(merged.revision)),
         ],
       });
     }

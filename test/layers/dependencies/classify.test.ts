@@ -36,7 +36,7 @@ function index(...entries: Entry[]): PackageIndex {
   return result;
 }
 
-type Options = { watch?: WatchEntry[]; ignore?: string[] };
+type Options = { watch?: WatchEntry[]; ignore?: string[]; revisionFiles?: string[] };
 
 const classify = (base: PackageIndex, revision: PackageIndex, options: Options = {}) =>
   classifyPackages({
@@ -46,10 +46,40 @@ const classify = (base: PackageIndex, revision: PackageIndex, options: Options =
     revisionTree: tree("revision"),
     watch: options.watch ?? [],
     ignore: options.ignore ?? [],
+    revisionFiles: new Set(options.revisionFiles ?? ["Directory.Packages.props"]),
   });
 const summary = (findings: Finding[]) => findings.map((f) => `${f.subject} ${f.id} ${f.class}`);
 
 describe("classifyPackages", () => {
+  describe("a project deleted in the revision", () => {
+    const base = index(["Npgsql", "8.0.0", "src/Old/Old.csproj"], ["Npgsql", "9.0.0", "src/Api/Api.csproj"]);
+
+    it("gives no finding when the other projects declare what they declared", () => {
+      const revision = index(["Npgsql", "9.0.0", "src/Api/Api.csproj"]);
+      expect(classify(base, revision, { revisionFiles: ["src/Api/Api.csproj"] }).findings).toEqual([]);
+    });
+
+    it("still reports a project that moves to the version of another one", () => {
+      const both = ["src/Old/Old.csproj", "src/Api/Api.csproj"];
+      const central = index(["Npgsql", "9.0.0", "src/Api/Api.csproj"]);
+      expect(summary(classify(base, central, { revisionFiles: both }).findings)).toEqual([
+        "Npgsql dependency-upgraded needs-action",
+      ]);
+      const upgraded = index(["Npgsql", "10.0.0", "src/Api/Api.csproj"]);
+      expect(summary(classify(base, upgraded, { revisionFiles: ["src/Api/Api.csproj"] }).findings)).toEqual([
+        "Npgsql dependency-upgraded needs-action",
+      ]);
+      const moved = index(
+        ["Npgsql", "9.0.0", "src/Api/Api.csproj"],
+        ["Npgsql", "9.0.0", "src/New/New.csproj"],
+      );
+      const files = ["src/Api/Api.csproj", "src/New/New.csproj"];
+      expect(summary(classify(base, moved, { revisionFiles: files }).findings)).toEqual([
+        "Npgsql dependency-upgraded needs-action",
+      ]);
+    });
+  });
+
   it("classifies upgrades by semver and leaves unchanged packages out", () => {
     const { findings } = classify(
       index(

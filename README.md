@@ -584,7 +584,8 @@ copied or destructured into (`const kind = x.property; switch (kind)`), and a sc
 (`z.enum([...])`). A
 TypeScript cast (`map[x.property as Kind]`, `x.property!`), parentheses, a call around or on the property
 (`String(x.property) === ...`, `map[x.property.toLowerCase()]`) and a fallback (`map[x.property ?? "Other"]`) leave the
-operand or index a branch; a member read from it at the end (`x.property.length`, `load(x.property).id`) does not. A line that looks like a branch and holds the property or enum name where the scanner read no code (inside a template
+operand or index a branch; a member read from it at the end (`x.property.length`, `load(x.property).id`) does not. A
+line that looks like a branch and holds the property or enum name where the scanner read no code (inside a template
 literal, after a literal it lost) counts as a branch too, so a scanner miss never reads as "does not branch".
 
 Common property names (`type`, `status`) also appear on unrelated objects, so a comparison with a string literal
@@ -890,7 +891,7 @@ Reports configuration keys the revision needs that production may not have.
 | `compose` | `${VAR}` interpolation in compose files (default `files`: `**/{docker-compose,compose}{,.*}.{yml,yaml}`); `${VAR:-x}` has a default, `${VAR}` and `${VAR:?msg}` are required. Block scalars (`\|`, `>`) and multi-line quoted scalars are read, a `#` inside them is text. Pass-through `environment` entries (`- KEY`, `[KEY]`, `KEY:`, `KEY: ~`, also through `*alias` and `<<: *alias`) are required: the host supplies the value |
 | `dotenv` | keys of `.env` examples (default `files`: `**/.env.{example,sample,template,dist}`, `**/{example,sample}.env`); with `valuesAreDefaults: false` (the default) every key is required, with `true` a key with a value has a default |
 | `regex` | your own pattern over `files`: named group `key` and an optional `default`; `flags` from `i`, `m`, `s`, `u`; `comments` `none`, `hash` or `slash` blanks comments first. `key` builds the key from several named groups instead, e.g. `"{section}__{member}"`; a group can also come from `enclosing`, a pattern whose nearest match before the key lends its groups (the settings class around a member). A placeholder nothing fills stays empty |
-| `appsettings` | .NET `appsettings*.json` `files` (comments and trailing commas allowed); each leaf is a key named by its configuration path (`Stripe:SecretKey`, arrays by index: `Stripe:Plans:0:ProductId`). A value matching `placeholder` (case-insensitive regex, default `placeholder\|set-via-env\|changeme\|^$`) or `null` has no default, so a real value replaced by a placeholder is `config-key-default-removed` and a new placeholder key `config-key-added-required`; other values are defaults. `environment` (e.g. `"Production"`) layers the sibling `appsettings.{environment}.json` over each file. `service` names the compose service that runs the app: a key without a default that its `environment` sets (`Stripe__SecretKey=...`) is `safe`, with the compose line as evidence, and one it does not set names the service; the service must exist in `composeFiles` in the revision. `composeFiles` defaults to the `files` of the layer's `compose` sources, so a local-dev compose with the same service name is not read as the deploy; only without a `compose` source does it default to every compose file (`**/{docker-compose,compose}{,.*}.{yml,yaml}`). When the service is in more than one of those files, their entries are merged (the first file in listing order wins per key) and a note names the files |
+| `appsettings` | .NET `appsettings*.json` `files` (comments and trailing commas allowed); each leaf is a key named by its configuration path (`Stripe:SecretKey`, arrays by index: `Stripe:Plans:0:ProductId`). A value matching `placeholder` (case-insensitive regex, default `placeholder\|set-via-env\|changeme\|^$`) or `null` has no default, so a real value replaced by a placeholder is `config-key-default-removed` and a new placeholder key `config-key-added-required`; other values are defaults. `environment` (e.g. `"Production"`) layers the sibling `appsettings.{environment}.json` over each file. `service` names the compose service that runs the app: a key without a default that its `environment` sets (`Stripe__SecretKey=...`) is `safe`, with the compose line as evidence, and one it does not set names the service; the service must exist in `composeFiles` in the revision. `composeFiles` defaults to the `files` of the layer's `compose` sources, so a local-dev compose with the same service name is not read as the deploy; only without a `compose` source does it default to every compose file (`**/{docker-compose,compose}{,.*}.{yml,yaml}`). When the service is in more than one of those files, their entries are merged (the first file in listing order wins per key) and a note names the files. Aliases and merge keys of the `environment` itself (`environment: *env`, `<<: *env`) are followed; a whole service merged with `<<`, `extends` and `env_file` are not |
 
 Upgrading from 0.2.x: the `compose` source now also reads block scalars, multi-line quoted scalars and pass-through
 `environment` entries, so a check that passed before may report keys it missed; record intended ones in `accept`.
@@ -962,7 +963,7 @@ leaves the findings as they were.
 | Finding id | Class |
 | --- | --- |
 | `config-key-added-required` | `needs-action`: the value must exist in production before the deploy |
-| `config-key-default-removed` | `needs-action` |
+| `config-key-default-removed` | `needs-action`; also when the compose `service` of an `appsettings` source set the key at the base and no longer does |
 | `config-key-added-optional` | `safe` |
 | `config-key-default-changed` | `safe` |
 | `config-key-removed` | `safe` |
@@ -1016,7 +1017,8 @@ the manifest asks for more than the lockfile holds (a stale lockfile). A project
 `Directory.Packages.props` in another folder, still compare by what they declare, so an upgrade there is reported
 even when another project locks the same package. Without a lockfile, or with `lockfiles: false` on a source, a
 range compares by its lower bound (`^1.2.3`, `[1.2,2.0)`). When projects declare several versions of one package, a version that went down anywhere is a
-downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class. The
+downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class;
+deleting a manifest is no change of the versions the others declare. The
 layer fails when no dependency file matches at either ref, a `package.json` is not valid JSON, or a lockfile cannot
 be read or has a version this list does not support (set `lockfiles: false` on the source to skip lockfiles).
 
