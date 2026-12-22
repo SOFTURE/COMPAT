@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSamePath } from "../../../src/layers/client-usage/paths.js";
+import { isSamePath, normalizePath } from "../../../src/layers/client-usage/paths.js";
 import {
   readIdentifiers,
   readTypescriptClient,
@@ -428,6 +428,22 @@ export const petApi = { createPet };`;
     expect(revisions[0]?.finding.message).toContain("called by mobile@2.2.4");
   });
 
+  it("counts an operation as called when the client writes its path parameters with a colon", () => {
+    const model = readTypescriptClient(`
+const endpoints = makeApi([
+  { method: "delete", path: "/api/pets/:petId", alias: "deletePet", requestFormat: "json", response: z.void() },
+  { method: "get", path: "/api/pets/:petId/files/:file-name", alias: "getFile", response: File },
+  { method: "get", path: "/api/pets", alias: "listPets", response: z.array(Pet) },
+]);`);
+    const refine = (subject: string) =>
+      refineFindings([finding({ id: "api-path-removed-without-deprecation", subject })], [usage({ model })])
+        .revisions[0]?.finding.class;
+    expect(refine("DELETE /api/pets/{petId}")).toBe("breaking");
+    expect(refine("GET /api/pets/{petId}/files/{fileName}")).toBe("breaking");
+    expect(refine("GET /api/pets/{petId}")).toBe("safe");
+    expect(refine("POST /api/pets/{petId}:archive")).toBe("safe");
+  });
+
   it("uses sources to tell called functions from generated ones", () => {
     const subject = "POST /api/pets/{petId}/medications";
     const removed = finding({ id: "api-path-removed-without-deprecation", subject });
@@ -499,5 +515,16 @@ describe("isSamePath", () => {
     ["/apipets", "/api/pets", false],
   ])("%s against %s is %s", (client, spec, expected) => {
     expect(isSamePath(client, spec)).toBe(expected);
+  });
+});
+
+describe("normalizePath", () => {
+  it.each([
+    ["/api/Pets/{PetId}/x/", "/api/pets/{}/x"],
+    ["/api/pets/:petId/x?a=1", "/api/pets/{}/x"],
+    ["/api/pets/{petId}:archive", "/api/pets/{}:archive"],
+    ["/api/pets:batchGet", "/api/pets:batchget"],
+  ])("reads %s as %s", (path, expected) => {
+    expect(normalizePath(path)).toBe(expected);
   });
 });

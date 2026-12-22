@@ -2,8 +2,11 @@ export const HTTP_METHODS = ["get", "put", "post", "delete", "options", "head", 
 
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 
+/** A path parameter in the colon form of Zodios, ts-rest and Express (`:petId`), at the start of a segment. */
+const COLON_PARAMETER = /^:[A-Za-z_][\w-]*/;
+
 /**
- * `/api/pets/${petId}/x?a=1` and `/api/Pets/{PetId}/x/` both become `/api/pets/{}/x`: no query,
+ * `/api/pets/${petId}/x?a=1`, `/api/pets/:petId/x` and `/api/Pets/{PetId}/x/` all become `/api/pets/{}/x`: no query,
  * no trailing slash, parameters as `{}`, literal segments lower-cased (ASP.NET routes ignore case).
  */
 export function normalizePath(path: string): string {
@@ -11,6 +14,7 @@ export function normalizePath(path: string): string {
   const segments = withoutQuery
     .split("/")
     .filter((segment) => segment !== "")
+    .map((segment) => segment.replace(COLON_PARAMETER, "{}"))
     .map((segment) =>
       /[{}$]/.test(segment) ? segment.replace(/\$?\{[^}]*\}/g, "{}") : segment.toLowerCase(),
     );
