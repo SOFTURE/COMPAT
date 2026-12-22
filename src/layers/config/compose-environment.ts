@@ -13,7 +13,7 @@ type Context = {
 
 // A key and a value each end at their last character that is no blank, so a long run of blanks is read once.
 const KEY_LINE =
-  /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"](?:[^:#]*[^ \t:#])?))[ \t]*:(?:[ \t]+((?:.*[^ \t\r])?))?[ \t\r]*$/;
+  /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"](?:[^:#]*[^ \t:#])?))[ \t]*:(?:[ \t]+((?:[^\n]*[^ \t\r])?))?[ \t\r]*$/;
 const NULL_VALUE = /^(?:~|null|Null|NULL)?$/;
 const MAX_ALIAS_DEPTH = 8;
 

@@ -91,15 +91,24 @@ function scanSources(sources: readonly SourceFile[]): File[] {
   return files;
 }
 
-/**
- * The object literals a client's own code passes as the request body, when every one of them sets
- * the property to a value that cannot be `undefined` or `null`. A literal is the argument itself, a
- * `const` initialised with one, or one passed through a parameter of the enclosing function: a call of
- * that function, or `mutate`/`mutateAsync` of the hook that holds it as `mutationFn`. When any call,
- * argument or value cannot be followed, the first place the reader stopped, so a resolver miss never
- * proves "always sent".
- */
-export function findSentLiterals(query: SentQuery): Result<SentSite[], SentStop> {
+type CachedContext = Pick<SentQuery, "clientTypes" | "clientLiteralTypes"> & { context: Context };
+
+/** The last context per sources: one client ref asks for many properties of the same generated client. */
+const contexts = new WeakMap<readonly SourceFile[], CachedContext>();
+
+function getContext(query: SentQuery): Context {
+  const { sources, clientTypes, clientLiteralTypes } = query;
+  const cached = contexts.get(sources);
+  if (cached?.clientTypes === clientTypes && cached.clientLiteralTypes === clientLiteralTypes) {
+    return cached.context;
+  }
+  const context = readContext(query);
+  contexts.set(sources, { clientTypes, clientLiteralTypes, context });
+  return context;
+}
+
+/** The types of the generated client and of the sources, without the names declared more than once. */
+function readContext(query: SentQuery): Context {
   const files = scanSources(query.sources);
   const types = new Map(query.clientTypes);
   for (const file of files) {
@@ -114,7 +123,19 @@ export function findSentLiterals(query: SentQuery): Result<SentSite[], SentStop>
     types.delete(name);
     literalTypes.delete(name);
   }
-  const context: Context = { files, types, literalTypes, visiting: new Set() };
+  return { files, types, literalTypes, visiting: new Set() };
+}
+
+/**
+ * The object literals a client's own code passes as the request body, when every one of them sets
+ * the property to a value that cannot be `undefined` or `null`. A literal is the argument itself, a
+ * `const` initialised with one, or one passed through a parameter of the enclosing function: a call of
+ * that function, or `mutate`/`mutateAsync` of the hook that holds it as `mutationFn`. When any call,
+ * argument or value cannot be followed, the first place the reader stopped, so a resolver miss never
+ * proves "always sent".
+ */
+export function findSentLiterals(query: SentQuery): Result<SentSite[], SentStop> {
+  const context = getContext(query);
   const calls = findCalls(context, query.functionName);
   if (!calls.ok) return calls;
   if (calls.value.length === 0) return err({ reason: `no call of ${query.functionName} in sources` });

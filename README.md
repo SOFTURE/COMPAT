@@ -568,7 +568,10 @@ For an `enum-member-exposed-added` finding of an enum exposed through an API wit
 
 A branch is a `switch` over the property (the last segment of the field, compared case-insensitively) or the enum,
 an equality (`===`, `!==`, `==`, `!=`) with an operand ending in the property or naming the enum, `case Enum.X`,
-`Record<Enum, ...>` or `Record<Dto["property"], ...>`, `[key in Enum]`, or an index access `map[x.property]`. A
+`Record<Enum, ...>` or `Record<Dto["property"], ...>`, `[key in Enum]`, or an index access `map[x.property]`.
+Other uses are not branches: `["A", "B"].includes(x.property)`, `map.get(x.property)`, a variable the property was
+copied or destructured into (`const kind = x.property; switch (kind)`), and a schema that lists the values
+(`z.enum([...])`). A
 TypeScript cast (`map[x.property as Kind]`, `x.property!`), parentheses, a call around the operand
 (`String(x.property) === ...`) and a call without arguments on it (`x.property.toLowerCase() === ...`) leave it the
 same operand. A line that looks like a branch and holds the property or enum name where the scanner read no code (inside a template
@@ -630,7 +633,8 @@ A code counts for every client unless a `returnedBy` entry covers it. With one, 
 finding becomes `safe` for a client whose live refs call none of the matching operations, or call them only as
 operations `openapi` reports as `endpoint-added`; the reason names the operations and refs, for example
 `returned only by POST /api/service-vendors (b2b), which mobile@2.0.1 does not call`. A client's calls are what its
-`client-usage` clients' generated clients call, so an API none of them targets counts as not called. A client
+`client-usage` clients' generated clients call, and an API none of them targets proves nothing (it may be a
+typo): its codes keep their findings, and a note names it. A client
 without `client-usage` calls keeps its findings, and a note says so. Every accept entry is noted with the number of
 findings it accepted, or as unused when it matched none; a finding `returnedBy` already made `safe` is not counted,
 so an entry it made redundant reads as unused.

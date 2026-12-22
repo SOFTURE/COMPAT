@@ -94,6 +94,18 @@ describe("findEnumBranches", () => {
     expect(lines('const label = `${n.type === "Reminder" ? "a" : "b"}`;')).toEqual([1]);
   });
 
+  it("does not take an array literal for an index access", () => {
+    expect(lines("useEffect(load, [order.type]);", "const [type] = parts;", "return [n.type];")).toEqual([]);
+    expect(lines("ICONS[n.type];", "icons()[n.type];", "ICONS?.[n.type];")).toEqual([1, 2, 3]);
+  });
+
+  it("does not count a comparison with a number that names no member", () => {
+    const withValues = { ...target, values: ["Reminder", "7"] };
+    expect(findEnumBranches("if (response.type === 401) {}", withValues)).toEqual([]);
+    expect(findEnumBranches("if (response.type === 7) {}", withValues)).toEqual([1]);
+    expect(lines("if (response.type === 401) {}")).toEqual([1]);
+  });
+
   it("counts a branch after an apostrophe of JSX text", () => {
     expect(lines(`<Text>Can't open: {n.type === "Reminder" ? "a" : "b"}</Text>`)).toEqual([1]);
     expect(lines(`<Text>Can't open, don't: {n.type === "Reminder" ? "a" : "b"}</Text>`)).toEqual([1]);

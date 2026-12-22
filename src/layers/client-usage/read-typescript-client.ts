@@ -117,12 +117,17 @@ function toMethod(text: string | undefined): HttpMethod | undefined {
   return (HTTP_METHODS as readonly string[]).includes(lower ?? "") ? (lower as HttpMethod) : undefined;
 }
 
-/** Skips a generic argument list that ends at `close` (a `>`), returning the index of its `<`. */
+/** How many type argument lists the token closes: `>>` is one token. */
+function countClosedAngles(token: Token | undefined): number {
+  return token?.kind === "punctuation" && /^>+$/.test(token.text) ? token.text.length : 0;
+}
+
+/** Skips a generic argument list that ends at `close` (a `>` or `>>`), returning the index of its `<`. */
 function skipGenericBackwards(tokens: Token[], close: number): number {
   let depth = 0;
   for (let index = close; index >= 0; index--) {
-    if (isPunctuation(tokens[index], ">")) depth++;
-    else if (isPunctuation(tokens[index], "<") && --depth === 0) return index;
+    depth += countClosedAngles(tokens[index]);
+    if (isPunctuation(tokens[index], "<") && --depth === 0) return index;
   }
   return -1;
 }
@@ -159,7 +164,7 @@ function readConcatenatedPath(s: Scan, start: number): { path: string; end: numb
 function readCalleeMethod(s: Scan, pathIndex: number): HttpMethod | undefined {
   if (!isPunctuation(s.tokens[pathIndex - 1], "(")) return undefined;
   let callee = pathIndex - 2;
-  if (isPunctuation(s.tokens[callee], ">")) callee = skipGenericBackwards(s.tokens, callee) - 1;
+  if (countClosedAngles(s.tokens[callee]) > 0) callee = skipGenericBackwards(s.tokens, callee) - 1;
   const token = s.tokens[callee];
   return token?.kind === "identifier" ? toMethod(token.text) : undefined;
 }
@@ -272,7 +277,7 @@ function findBodyEnd(s: Scan, close: number): number {
       const token = s.tokens[cursor] as Token;
       if (token.kind !== "punctuation") continue;
       if (token.text === "<") angles++;
-      else if (token.text === ">" || token.text === ">>") angles = Math.max(0, angles - token.text.length);
+      else if (countClosedAngles(token) > 0) angles = Math.max(0, angles - countClosedAngles(token));
       else if (angles > 0) continue;
       else if (token.text === "=>") break;
       else if (token.text === "{" && !TYPE_CONTINUES.has(s.tokens[cursor - 1]?.text ?? "")) break;
@@ -292,7 +297,8 @@ function findBodyEnd(s: Scan, close: number): number {
 
 /**
  * The nearest function or method declared before `index` that contains it: `name(...) {`,
- * `name(...): T {`, `function name(...)`, `name = (...) =>`, `name: async (...) =>`.
+ * `name(...): T {`, `function name(...)`, `name = (...) =>`, `name: async (...) =>`. An option of a call
+ * (`useMutation({ mutationFn: (d) => ... })`) is no function of the client; the one around it is.
  */
 function findDeclaration(s: Scan, index: number): Declaration | undefined {
   for (let open = index - 1; open >= 0; open--) {
@@ -302,14 +308,22 @@ function findDeclaration(s: Scan, index: number): Declaration | undefined {
     const end = findBodyEnd(s, close);
     if (end < index) continue;
     let nameIndex = open - 1;
-    if (isPunctuation(s.tokens[nameIndex], ">")) nameIndex = skipGenericBackwards(s.tokens, nameIndex) - 1;
+    if (countClosedAngles(s.tokens[nameIndex]) > 0) nameIndex = skipGenericBackwards(s.tokens, nameIndex) - 1;
     if (s.tokens[nameIndex]?.text === "async") nameIndex--;
-    if (isPunctuation(s.tokens[nameIndex], "=") || isPunctuation(s.tokens[nameIndex], ":")) nameIndex--;
+    const isKey = isPunctuation(s.tokens[nameIndex], ":");
+    if (isKey || isPunctuation(s.tokens[nameIndex], "=")) nameIndex--;
     const name = s.tokens[nameIndex];
+    if (isKey && isCallOption(s, nameIndex)) continue;
     if (name?.kind !== "identifier" || NOT_A_DECLARATION.has(name.text)) continue;
     return { name: name.text, nameIndex, paramsOpen: open, paramsClose: close, end };
   }
   return undefined;
+}
+
+/** Whether the key at `index` belongs to an object literal passed to a call. */
+function isCallOption(s: Scan, index: number): boolean {
+  const before = s.tokens[(s.block[index] ?? -1) - 1];
+  return isPunctuation(before, "(") || isPunctuation(before, ",");
 }
 
 type Parameter = { name: string; isOptional: boolean; typeTokens: Token[] };
@@ -350,7 +364,7 @@ function findListEnd(s: Scan, start: number, close: number): number {
       continue;
     }
     if (token.text === "<") angles++;
-    else if (token.text === ">" && angles > 0) angles--;
+    else if (countClosedAngles(token) > 0) angles = Math.max(0, angles - countClosedAngles(token));
     else if (token.text === "," && angles === 0) return index;
   }
   return close;
@@ -376,7 +390,7 @@ function splitType(tokens: Token[], separator: "|" | "&"): Token[][] {
   for (const token of tokens) {
     if (token.kind === "punctuation") {
       if ("([{<".includes(token.text)) depth++;
-      else if (")]}".includes(token.text) || /^>+$/.test(token.text)) {
+      else if (")]}".includes(token.text) || countClosedAngles(token) > 0) {
         depth = Math.max(0, depth - token.text.length);
       } else if (token.text === separator && depth === 0) {
         parts.push([]);
@@ -394,7 +408,7 @@ function isOneGroup(tokens: Token[]): boolean {
   for (const [index, token] of tokens.entries()) {
     if (token.kind !== "punctuation") continue;
     if ("([{<".includes(token.text)) depth++;
-    else if (")]}".includes(token.text) || /^>+$/.test(token.text)) depth -= token.text.length;
+    else if (")]}".includes(token.text) || countClosedAngles(token) > 0) depth -= token.text.length;
     if (depth <= 0) return depth === 0 && index === tokens.length - 1;
   }
   return false;
@@ -664,7 +678,7 @@ function skipMember(s: Scan, start: number, close: number): number {
       continue;
     }
     if (token.text === "<") angles++;
-    else if (token.text === ">" && angles > 0) angles--;
+    else if (countClosedAngles(token) > 0) angles = Math.max(0, angles - countClosedAngles(token));
     else if ((token.text === ";" || token.text === ",") && angles === 0) return index + 1;
   }
   return close;
@@ -687,7 +701,7 @@ function findTypeEnd(s: Scan, start: number, close: number): number {
       continue;
     }
     if (token.text === "<") angles++;
-    else if (token.text === ">" && angles > 0) angles--;
+    else if (countClosedAngles(token) > 0) angles = Math.max(0, angles - countClosedAngles(token));
     else if ((token.text === ";" || token.text === ",") && angles === 0) return index;
   }
   return close;
@@ -874,7 +888,8 @@ function findGenericEnd(tokens: Token[], open: number): number {
   let depth = 0;
   for (let index = open; index < tokens.length; index++) {
     if (isPunctuation(tokens[index], "<")) depth++;
-    else if (isPunctuation(tokens[index], ">") && --depth === 0) return index;
+    depth -= countClosedAngles(tokens[index]);
+    if (depth <= 0) return index;
   }
   return tokens.length;
 }

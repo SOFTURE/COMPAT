@@ -62,6 +62,11 @@ describe("readServiceEnvironment", () => {
     expect(readServiceEnvironment("version: '3'\n", "api")).toBeNull();
   });
 
+  it("reads a value with blanks before a line separator character once", () => {
+    const text = `services:\n  api:\n    environment:\n      LABEL:${" ".repeat(300_000)}\u2028x\u2028\n      PASSED:\n`;
+    expect(readServiceEnvironment(text, "api")?.map(({ key }) => key)).toEqual(["LABEL", "PASSED"]);
+  });
+
   it("reads an entry with a long run of blanks once", () => {
     const blanks = " ".repeat(300_000);
     const text = [

@@ -493,6 +493,32 @@ export { ping, PetsClient };
   });
 });
 
+describe("readTypescriptClient function names", () => {
+  const read = (text: string) => readTypescriptClient(text).operations[0];
+
+  it("reads the name and body before nested type arguments", () => {
+    const text = `export const addPet = <TData = AxiosResponse<Array<Pet>>>(pet: Pet): Promise<TData> => {
+  return axios.post("/pets", pet, { data: pet });
+};`;
+    expect(read(text)).toMatchObject({ functionName: "addPet", body: { typeName: "Pet", index: 0 } });
+  });
+
+  it("reads a type with nested type arguments in its parameters", () => {
+    const { types } = readTypescriptClient("type Page<T = Array<Array<Pet>>> = { items: T; total: number };");
+    expect([...(types.get("Page")?.keys() ?? [])]).toEqual(["items", "total"]);
+  });
+
+  it("names the function around an option of a call, not the option", () => {
+    const text = `export function useAddPet() {
+  return useMutation({ mutationFn: (pet: Pet) => api.post("/pets", pet) });
+}`;
+    expect(read(text)?.functionName).toBe("useAddPet");
+    expect(read(`export const pets = { add: (pet: Pet) => api.post("/pets", pet) };`)?.functionName).toBe(
+      "add",
+    );
+  });
+});
+
 describe("readIdentifiers", () => {
   it("collects identifiers, not strings or comments", () => {
     const identifiers = readIdentifiers("// addMedication\nconst a = petsClient.addMedication('listPets');");
