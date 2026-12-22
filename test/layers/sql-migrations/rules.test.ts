@@ -167,6 +167,24 @@ describe("matchStatement rules", () => {
       "ALTER TABLE [Pets] DROP COLUMN [Name], CONSTRAINT [DF_x]",
       ["drop-column breaking Pets.Name"],
     ],
+    [
+      "postgres",
+      "DROP VIEW IF EXISTS order_totals, report.order_lines CASCADE",
+      ["drop-object breaking order_totals", "drop-object breaking report.order_lines"],
+    ],
+    [
+      "postgres",
+      "DROP FUNCTION f(int, text), g(numeric(10, 2))",
+      ["drop-object breaking f", "drop-object breaking g"],
+    ],
+    ["sqlserver", "DROP VIEW a, b\nSELECT c, d FROM e", ["drop-object breaking a", "drop-object breaking b"]],
+    ["sqlserver", "TRUNCATE TABLE a\nSELECT c, d FROM e", ["truncate breaking a"]],
+    ["postgres", "DROP VIEW a, :b", ["drop-object breaking a", "unreadable-sql needs-action DROP VIEW"]],
+    [
+      "postgres",
+      "TRUNCATE a, ONLY b.c RESTART IDENTITY CASCADE",
+      ["truncate breaking a", "truncate breaking b.c"],
+    ],
     ["postgres", "DROP TABLE ${schema}.sessions", ["drop-table breaking ${schema}.sessions"]],
     [
       "postgres",

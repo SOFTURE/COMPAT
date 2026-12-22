@@ -139,8 +139,12 @@ const DROP_TABLE = pattern(
   `^DROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME}(?:\\s*,\\s*${NAME})*)`,
 );
 const OBJECT_KIND = "MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|PROC|TYPE|SEQUENCE|SCHEMA";
-const DROP_OBJECT = pattern(`^DROP\\s+(${OBJECT_KIND})\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME})`);
-const TRUNCATE = pattern(`^TRUNCATE\\s+(?:TABLE\\s+)?(?:ONLY\\s+)?(${NAME})`);
+const DROP_OBJECT = pattern(
+  `^DROP\\s+(${OBJECT_KIND})\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(?=${NAME})(.*)$`,
+);
+const TRUNCATE = pattern(`^TRUNCATE\\s+(?:TABLE\\s+)?(?=(?:ONLY\\s+)?${NOT_A_NAME}${NAME})(.*)$`);
+/** One item of a comma-separated list of names; an argument list, `*` or `CASCADE` may follow the name. */
+const LISTED_NAME = pattern(`^(?:ONLY\\s+)?${NOT_A_NAME}(${NAME})`);
 const UPDATE = pattern(`^UPDATE\\s+${TOP}(?:ONLY\\s+)?(${NAME})`);
 const DELETE = pattern(`^DELETE\\s+${TOP}(?:FROM\\s+)?(?:ONLY\\s+)?(${NAME})`);
 const MERGE = pattern(`^MERGE\\s+${TOP}(?:INTO\\s+)?(${NAME})`);
@@ -631,6 +635,19 @@ function readValues(source: string, index: number, dialect: SqlDialect): string[
   return values;
 }
 
+/** The names of a comma-separated list such as `a, b(int) CASCADE`; `null` for an item whose name cannot be read. */
+function readListedNames(list: string, dialect: SqlDialect): (SqlName | null)[] {
+  const names: (SqlName | null)[] = [];
+  for (const item of splitTopLevel(list, dialect)) {
+    const match = LISTED_NAME.exec(item);
+    names.push(match ? parseName(match[1] as string, dialect) : null);
+    // Other text after a name ends the list: `CASCADE`, or the next statement of a T-SQL script without `;`.
+    const rest = item.slice(match?.[0].length ?? 0).trim();
+    if (rest !== "" && !/^(?:\(.*\)|\*)$/s.test(rest)) break;
+  }
+  return names;
+}
+
 function getObjectKey(kind: string, name: SqlName): string {
   return `${kind
     .replace(/\s+/g, " ")
@@ -828,19 +845,16 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   const dropObject = DROP_OBJECT.exec(sql);
   if (dropObject) {
     const kind = (dropObject[1] as string).replace(/\s+/g, " ").toLowerCase();
-    const name = parseName(dropObject[2] as string, dialect);
-    return [
-      {
-        ...rule(
-          "drop-object",
-          null,
-          name.display,
-          `drops ${kind} ${name.display}: old builds may still use it`,
-        ),
-        // A schema dropped with everything in it is not redefined by creating an empty one.
-        ...(kind === "schema" && /\bCASCADE$/i.test(sql) ? {} : { droppedObject: getObjectKey(kind, name) }),
-      },
-    ];
+    // A schema dropped with everything in it is not redefined by creating an empty one.
+    const isRedefinable = kind !== "schema" || !/\bCASCADE$/i.test(sql);
+    return readListedNames(dropObject[2] as string, dialect).map((name) => {
+      if (name === null) return unreadableName(`DROP ${kind}`);
+      const message = `drops ${kind} ${name.display}: old builds may still use it`;
+      return {
+        ...rule("drop-object", null, name.display, message),
+        ...(isRedefinable ? { droppedObject: getObjectKey(kind, name) } : {}),
+      };
+    });
   }
   if (dialect === "postgres") {
     const reset = matchSequenceReset(sql, dialect);
@@ -885,15 +899,11 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   if (spRename) return matchSpRename(spRename, dialect);
   const truncate = TRUNCATE.exec(sql);
   if (truncate) {
-    const name = parseName(truncate[1] as string, dialect);
-    return [
-      rule(
-        "truncate",
-        name,
-        name.display,
-        `deletes every row of ${name.display}; old builds lose the data they rely on`,
-      ),
-    ];
+    return readListedNames(truncate[1] as string, dialect).map((name) => {
+      if (name === null) return unreadableName("TRUNCATE");
+      const message = `deletes every row of ${name.display}; old builds lose the data they rely on`;
+      return rule("truncate", name, name.display, message);
+    });
   }
   const update = UPDATE.exec(sql);
   if (update) {

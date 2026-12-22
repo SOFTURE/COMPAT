@@ -322,6 +322,11 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it("reports every view of a DROP list that is not created again", () => {
+    const items = classify([migration("0002", "DROP VIEW a, b;\nCREATE VIEW a AS SELECT 1;")]);
+    expect(summary(items)).toEqual(["object-redefined needs-action 0002: a", "drop-object breaking 0002: b"]);
+  });
+
   it("merges single-row explicit-id inserts into one finding per migration and table", () => {
     const sql = [1, 2, 3]
       .map((id) => `INSERT INTO "Breeds" ("Id", "Name") VALUES (${id}, 'b${id}');`)
