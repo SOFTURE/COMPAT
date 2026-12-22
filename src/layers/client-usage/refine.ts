@@ -6,7 +6,7 @@ import { CLIENT_USAGE_LAYER } from "./config.js";
 import type { ObjectMember } from "./declarations.js";
 import { findSentLiterals, type SentSite, type SentStop, type SourceFile } from "./find-sent-literals.js";
 import type { ClientPackages } from "./module-names.js";
-import { isSamePath, parseOperation } from "./paths.js";
+import { fillsParameter, isSamePath, parseOperation } from "./paths.js";
 import {
   ANY_CALLER,
   type ClientModel,
@@ -85,11 +85,19 @@ function mayGetWholeObject(usage: ClientRefUsage, operation: ClientOperation, me
   );
 }
 
+/**
+ * The operations of the ref that may call the one of the spec. A client that never writes the path with its parameter
+ * may write a value there (`/settings/theme`); one that does, as a generated client does, means another path by it.
+ */
 export function findCalls(usage: ClientRefUsage, method: string, path: string): ClientOperation[] {
-  return usage.model.operations.filter(
+  const { operations } = usage.model;
+  const isOfMethod = (operation: ClientOperation) => operation.method === "*" || operation.method === method;
+  const isOfPath = (operation: ClientOperation) => isSamePath(operation.pathPattern ?? operation.path, path);
+  const isWritten = operations.some((operation) => isOfMethod(operation) && isOfPath(operation));
+  return operations.filter(
     (operation) =>
-      (operation.method === "*" || operation.method === method) &&
-      isSamePath(operation.pathPattern ?? operation.path, path) &&
+      isOfMethod(operation) &&
+      (isWritten ? isOfPath(operation) : fillsParameter(operation.path, path)) &&
       isCalled(usage, operation),
   );
 }

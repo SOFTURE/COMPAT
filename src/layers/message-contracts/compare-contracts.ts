@@ -98,7 +98,9 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     for (const baseType of located.type.baseTypes) {
       const base = resolveBaseType(baseType, located, merged);
       if (base === undefined || visiting.has(base.type.fullName)) continue;
-      for (const property of flatten(base, visiting).properties) {
+      const fill = createTypeFiller(base.type.typeParameters, baseType);
+      for (const inherited of flatten(base, visiting).properties) {
+        const property = { ...inherited, type: fill(inherited.type) };
         // A member declared in the derived type wins over the inherited one.
         if (!properties.has(getWireKey(property))) properties.set(getWireKey(property), property);
       }
@@ -164,15 +166,33 @@ function resolveBaseType(
   return local.length === 1 ? local[0] : undefined;
 }
 
-function countTypeArguments(list: string): number {
+const countTypeArguments = (list: string) => splitTypeArguments(list).length;
+
+/** `Order` and `Dictionary<string, int>` of `<Order, Dictionary<string, int>>`. */
+function splitTypeArguments(list: string): string[] {
+  const parts = [""];
   let depth = 0;
-  let commas = 0;
   for (const char of list) {
-    if (char === "<") depth++;
-    else if (char === ">") depth--;
-    else if (char === "," && depth === 1) commas++;
+    if (/[>)\]]/.test(char)) depth--;
+    if (char === "," && depth === 1) parts.push("");
+    else if (depth > 0) parts[parts.length - 1] += char;
+    if (/[<([]/.test(char)) depth++;
   }
-  return commas + 1;
+  return parts.map((part) => part.trim());
+}
+
+/** Writes the type arguments of a base type into the types of its properties: `T` as `Order` for `Envelope<Order>`. */
+function createTypeFiller(parameters: readonly string[], baseType: string): (type: string) => string {
+  const start = baseType.indexOf("<");
+  if (parameters.length === 0 || start === -1) return (type) => type;
+  const names = new Map(splitTypeArguments(baseType.slice(start)).map((part, at) => [parameters[at], part]));
+  return (type) =>
+    type.replace(/(?<![\w.])[A-Za-z_]\w*(?![\w.])(\??)/g, (written: string, mark: string) => {
+      const argument = names.get(written.slice(0, written.length - mark.length));
+      return argument === undefined
+        ? written
+        : argument.replace(/\?$/, "") + (argument.endsWith("?") ? "?" : mark);
+    });
 }
 
 /** Compares the contracts of the two refs. Pure: the layer turns the changes into findings. */

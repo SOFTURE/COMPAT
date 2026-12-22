@@ -668,6 +668,60 @@ const endpoints = makeApi([
     expect(refine("GET /api/pets/mine")).toBe("safe");
   });
 
+  it.each([
+    ["a value for a parameter", "/api/settings/theme", "GET /api/settings/{key}", "breaking"],
+    [
+      "a value behind a prefix the spec lacks",
+      "/gateway/api/settings/theme",
+      "GET /api/settings/{key}",
+      "breaking",
+    ],
+    ["a version", "/api/v1/pets", "GET /api/v{version}/pets", "breaking"],
+    ["another literal", "/api/settings/theme", "GET /api/users/{id}", "safe"],
+    ["a longer path", "/api/settings/theme", "GET /api/settings/{key}/history", "safe"],
+    ["nothing the spec writes out", "/pets", "GET /{id}", "safe"],
+  ])("compares %s that the client writes with the parameters of the spec", (_, path, subject, expected) => {
+    const refine = (client: string) =>
+      refineFindings(
+        [finding({ id: "response-property-removed", subject })],
+        [usage({ model: readTypescriptClient(client) })],
+      ).revisions[0]?.finding.class;
+    expect(refine(`export const load = () => axios.get("${path}");`)).toBe(expected);
+  });
+
+  it("keeps a literal path apart from the one with a parameter when the client has both", () => {
+    const model = readTypescriptClient(`
+export const findPets = () => axios.get("/api/pets/search");
+export const getPet = (id: string) => axios.get(\`/api/pets/\${id}\`);`);
+    const refine = (called: string) =>
+      refineFindings(
+        [finding({ id: "response-property-removed", subject: "GET /api/pets/{petId}" })],
+        [usage({ model, sourceIdentifiers: new Set([called]) })],
+      ).revisions[0]?.finding.class;
+    expect(refine("findPets")).toBe("safe");
+    expect(refine("getPet")).toBe("breaking");
+  });
+
+  it("proves a property that the type of the body inherits", () => {
+    const client = (animal: string) => `
+export interface Animal { ${animal}; tag?: string }
+export interface Dog extends Animal, Named { breed?: string; tag: string }
+export const addDog = (dog: Dog) => axios.post("/api/dogs", dog);`;
+    const refine = (animal: string, property: string) => {
+      const message = `the request property \`${property}\` became required`;
+      const changed = finding({ id: "request-property-became-required", subject: "POST /api/dogs", message });
+      return refineFindings([changed], [usage({ model: readTypescriptClient(client(animal)) })]).revisions[0]
+        ?.finding.class;
+    };
+    expect(refine("name: string", "name")).toBe("safe");
+    expect(refine("name: string", "allOf[#/components/schemas/Animal]/name")).toBe("safe");
+    expect(refine("name?: string", "name")).toBe("breaking");
+    expect(refine("name: string", "tag")).toBe("safe");
+    expect(refine("name: string } namespace B { export interface Animal { name?: string }", "name")).toBe(
+      "breaking",
+    );
+  });
+
   it("counts the root path of the API as called", () => {
     const refine = (client: string) =>
       refineFindings(

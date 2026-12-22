@@ -529,6 +529,7 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   (`useMutation({ mutationFn() { ... } })`), a callback and a named function expression belong to the function around
   them. A default export, a function without such a name and a member of an object that the sources use whole
   (`useQuery(petQueries.list)`, no other request of the object read by its name) count as called.
+  A name that the sources build at runtime (`` client[`get${kind}`]() ``) is not seen.
 - `request-property-became-required`, `new-required-request-property` or `request-property-became-not-nullable`, and
   every calling ref always sends the property (the typed body parameter is not optional and the property is declared
   without `?`, and also without `null` for the not-nullable rule) → `safe`, with the declarations as evidence.
@@ -541,8 +542,8 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   indexed access (`Pet["name"]`), a conditional type, a type parameter and a name declared twice prove nothing.
   The property path of the finding is followed through the types: a property of an object type, `items` out of an array
   (`Line[]`, `Array<Line>`) and `additionalProperties` out of a map (`Record<string, Line>`, `{ [key: string]: Line }`).
-  `allOf[...]` segments are skipped (a generated client flattens allOf into one type or an intersection `A & B`, whose
-  members the reader merges); under `oneOf[...]`, `anyOf[...]` and every other schema keyword (`prefixItems[...]`,
+  `allOf[...]` segments are skipped (a generated client flattens allOf into one type, an intersection `A & B` or an
+  `interface Dog extends Animal`, whose members the reader merges); under `oneOf[...]`, `anyOf[...]` and every other schema keyword (`prefixItems[...]`,
   `not`, `then`, `patternProperties[...]`) the class stays, also for a property that is named like one.
   A client generated from the base spec declares the property as the base allowed it (`prop?: T`), so with `sources`
   the layer also reads the call sites: every call of the client function must pass an object literal (directly, as a
@@ -590,9 +591,11 @@ template literals included (`` `/api/pets/${encodeURIComponent(`${petId}`)}` ``)
 colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole glued to the end of a path
 (`` `/api/pets${query}` ``, `"/api/pets" + query`) may be a query string, so such a call counts for `/api/pets` too.
 A hole that no parameter of a function fills (`` `/api/${VERSION}/pets` ``) also stands for a literal segment.
+A client that never writes a path with its parameter may write a value there: `/api/settings/theme` then counts for
+`/api/settings/{key}`, and `/api/v1/pets` for `/api/v{version}/pets`.
 It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent or
 yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
-`axios.get("api/pets")`) the reader could not turn into an operation, or `sources` that match no file fail the layer
+`axios.get("api/pets")`, or `api.get("pets")` of a client made with axios, ky or got) the reader could not turn into an operation, or `sources` that match no file fail the layer
 and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
 characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read, or may be
 one of several (`method = id ? "PUT" : "POST"`, another request in the same function), counts as called with every

@@ -345,6 +345,21 @@ export interface paths {
 
   it.each([
     [
+      "a client the source creates",
+      'const api = axios.create({ baseURL: "/api" });',
+      'api.get<Pet[]>("pets")',
+    ],
+    ["the library", 'import ky from "ky";', 'ky.delete("pets", { prefixUrl })'],
+  ])("reports a path of one segment that %s requests", (_, setup, call) => {
+    const model = readTypescriptClient(`${setup}\nexport const load = () => ${call};`);
+    expect(model.unreadUrls).toEqual([{ text: "pets", line: 2 }]);
+  });
+
+  it.each([
+    ["the entry of a map", 'new Map().get("pets")'],
+    ["a parameter of a form", 'form.delete("pets")'],
+    ["a header", 'axios.get("/api/pets").then((response) => response.headers.get("etag"))'],
+    [
       "a media type",
       'fetch(url, { headers: { Accept: "text/plain" } }).then((r) => r.headers.get("text/plain"))',
     ],
@@ -409,6 +424,25 @@ export type Either = MedicationBase | Audit;
       ["put", "/api/pets/{}", "updatePet"],
       ["get", "/api/ping", "ping"],
     ]);
+  });
+
+  it("reads a method in front of the path past type arguments", () => {
+    const model = readTypescriptClient(`
+export class PetsService {
+  deletePet(id: string) {
+    let path = \`/api/pets/\${this.configuration.encodeParam({ name: "id", value: id })}\`;
+    return this.httpClient.request<Array<Pet>>('delete', \`\${base}\${path}\`, { headers });
+  }
+}`);
+    expect(model.operations.map(({ method, path }) => [method, path])).toEqual([["delete", "/api/pets/{}"]]);
+  });
+
+  it("reads a path joined from an array", () => {
+    const client = (list: string) => `export const load = (id: string) => axios.get(${list});`;
+    const read = (list: string) => readTypescriptClient(client(list)).operations.map(({ path }) => path);
+    expect(read('["/api/pets", id, "tags"].join("/")')).toEqual(["/api/pets/{}/tags"]);
+    expect(read('["", "api", "pets"].join("/") + "/" + id')).toEqual(["/api/pets/{}"]);
+    expect(read('["/api/pets", VERSION].join("/")')).toEqual(["/api/pets/{}"]);
   });
 
   it("reads the declared methods of openapi-typescript paths", () => {
@@ -595,6 +629,15 @@ export class PetApi extends runtime.BaseAPI {
         'const ping = () => api.get("/api/ping");\nexport const check = cached ? ping : (retry: boolean) => ping();',
       ),
     ).toEqual(["ping"]);
+  });
+
+  it("does not take a parameter named like its function for a use of the function", () => {
+    const create =
+      "export const createPet = (createPet: CreatePet) => send({ url: `/api/pets`, method: 'POST', data: createPet });";
+    expect(read(create)).toEqual([]);
+    expect(read(`${create}\nexport const useCreatePet = () => useMutation(createPet);`)).toEqual([
+      "createPet",
+    ]);
   });
 
   it("does not list a function for its declarations, signatures and plain export list", () => {

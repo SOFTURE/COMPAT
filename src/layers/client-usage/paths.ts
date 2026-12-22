@@ -89,6 +89,21 @@ function isConstantPath(clientPath: string, specPath: string): boolean {
 }
 
 /**
+ * Whether a client writes a value into a path parameter of the spec: `/settings/theme` for `/settings/{}`, `/v1/pets`
+ * for `/v{}/pets`. Aligned at the end like any other client path, with at least one segment in common.
+ */
+export function fillsParameter(clientPath: string, specPath: string): boolean {
+  if (!specPath.includes("{}")) return false;
+  const client = toSegments(clientPath).reverse();
+  const spec = toSegments(specPath).reverse();
+  const pairs = client.slice(0, spec.length).map((segment, at) => [segment, spec[at] as string] as const);
+  const fits = ([segment, other]: readonly [string, string]) =>
+    segment === other ||
+    (other.includes("{}") && new RegExp(`^${other.split("{}").map(escapeRegExp).join(".+")}$`).test(segment));
+  return pairs.every(fits) && pairs.some(([segment, other]) => segment === other && segment !== "{}");
+}
+
+/**
  * The client path with its constant holes filled from the segments of a path glob they may stand for, aligned at the
  * start and at the end; the path itself when it has none.
  */

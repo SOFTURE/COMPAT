@@ -32,6 +32,8 @@ export type ContractType = {
   urn: string | null;
   /** `[EntityName("...")]`: the exchange or topic the message is published to. */
   entityName: string | null;
+  /** Names of the type parameters: `T` of `Envelope<T>`. */
+  typeParameters: string[];
   /** Base types and interfaces, normalized like property types. */
   baseTypes: string[];
   properties: ContractProperty[];
@@ -348,16 +350,17 @@ export function parseContracts(text: string): ParsedContracts {
     const nameToken = tokens[index] as Token;
     walked.add(nameToken.text);
     index++;
-    let arity = 0;
+    let typeParameters: string[] = [];
     if (tokens[index]?.text === "<") {
       const close = skipAngles(index, end);
       if (close === null) {
         fail(nameToken.text, keyword.line, "has an unclosed type parameter list");
         return false;
       }
-      arity = countTopLevelCommas(index + 1, close) + 1;
+      typeParameters = splitTopLevel(index + 1, close).map(([, last]) => (tokens[last - 1] as Token).text);
       index = close + 1;
     }
+    const arity = typeParameters.length;
     const simpleName = arity > 0 ? `${nameToken.text}\`${arity}` : nameToken.text;
     const isNested = scope.outer !== null;
     const isPublic =
@@ -473,6 +476,7 @@ export function parseContracts(text: string): ParsedContracts {
       isPartial: modifiers.has("partial"),
       urn: identity.urn,
       entityName: identity.entityName,
+      typeParameters,
       baseTypes,
       properties: [...byName.values()],
     });
@@ -537,10 +541,6 @@ export function parseContracts(text: string): ParsedContracts {
     }
     if (segmentStart < end) ranges.push([segmentStart, end]);
     return ranges;
-  }
-
-  function countTopLevelCommas(start: number, end: number): number {
-    return splitTopLevel(start, end).length - 1;
   }
 
   /** Skips leading attribute lists, collecting their tokens; returns the index after them. */
@@ -641,17 +641,21 @@ function isRealDefault(initializer: Token[]): boolean {
   return true;
 }
 
+/** The literal in the parentheses that open at `open`, also as a named argument (`(name: "x")`); `null` for others. */
+function readOnlyLiteral(list: Token[], open: number): string | null {
+  const isNamed = list[open + 1]?.kind === "identifier" && list[open + 2]?.text === ":";
+  const at = isNamed ? open + 3 : open + 1;
+  const argument = list[at];
+  return list[open]?.text === "(" && isLiteral(argument) && list[at + 1]?.text === ")" ? argument.text : null;
+}
+
 /** The string argument of an attribute named `name` in the lists, `undefined` when absent, `null` when not a literal. */
 function readAttributeString(lists: Token[][], name: string): string | null | undefined {
   for (const list of lists) {
     for (const [position, token] of list.entries()) {
       if (token.kind !== "identifier" || list[position + 1]?.text === ".") continue;
       if (token.text.replace(/Attribute$/, "") !== name) continue;
-      const argument = list[position + 2];
-      const closing = list[position + 3];
-      return list[position + 1]?.text === "(" && isLiteral(argument) && closing?.text === ")"
-        ? argument.text
-        : null;
+      return readOnlyLiteral(list, position + 1);
     }
   }
   return undefined;
@@ -688,9 +692,8 @@ function readWireAttributes(lists: Token[][], isPositional: boolean): WireAttrib
       const name = token.text.replace(/Attribute$/, "");
       if (list[position + 1]?.text === ".") continue;
       if (name === "JsonPropertyName") {
-        const argument = list[position + 2];
-        if (list[position + 1]?.text === "(" && isLiteral(argument) && list[position + 3]?.text === ")")
-          wire.name = argument.text;
+        const literal = readOnlyLiteral(list, position + 1);
+        if (literal !== null) wire.name = literal;
         else wire.error = "has a [JsonPropertyName] without a string literal";
       }
       if (name === "JsonRequired") wire.isRequired = true;
