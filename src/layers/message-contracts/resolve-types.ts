@@ -4,6 +4,7 @@ import { CSHARP_NAME, CSHARP_NAME_PART } from "../persisted-enums/tokenize.js";
 export type Using = {
   /** The namespace whose body holds the directive; empty at the top of the file and for a `global using`. */
   scope: string;
+  /** A namespace; for an alias a type or a namespace, normalized like property types (`Dictionary<string, int>`). */
   target: string;
   alias?: string;
 };
@@ -11,8 +12,11 @@ export type Using = {
 /** The place a type name is written at: inside a type, below the `using` directives that reach it. */
 export type TypeScope = { fullName: string; namespace: string; usings: readonly Using[] };
 
-/** The declared type a name means; `ambiguous` when several may be meant; `undefined` for one declared elsewhere. */
-export type Meaning = { fullName: string } | { ambiguous: string[] } | undefined;
+/**
+ * The declared type a name means; `ambiguous` when several may be meant; `written` for the type of an alias that is
+ * no declared one (`Guid` for `using OrderId = System.Guid;`); `undefined` for one declared elsewhere.
+ */
+export type Meaning = { fullName: string } | { ambiguous: string[] } | { written: string } | undefined;
 
 type WrittenName = { name: string; arity: number };
 
@@ -63,21 +67,30 @@ export function createTypeResolver(fullNames: Iterable<string>): TypeResolver {
     return undefined;
   };
 
+  /** What an alias stands for; only a namespace or a plain type has the names in `rest` below it. */
+  const readAlias = ({ scope, target }: Using, rest: string[], arity: number): Meaning => {
+    if (rest.length > 0 && !PLAIN_TARGET.test(target)) return undefined;
+    const name = [target, ...rest].join(".");
+    const found = findFrom(scope, name, arity);
+    if (found !== undefined) return { fullName: found };
+    const written = replaceTypeNames(name, (part) => {
+      const declared = findFrom(scope, part.name, part.arity);
+      return declared === undefined ? part.name : toDottedName(declared);
+    });
+    return { written };
+  };
+
   return ({ name, arity }, { fullName, namespace, usings }) => {
-    const simple = name.slice(name.lastIndexOf(".") + 1);
-    const candidates = bySimpleName.get(getKey(simple, arity)) ?? [];
-    if (candidates.length === 0) return undefined;
     const [head, ...rest] = name.split(".") as [string, ...string[]];
     for (const path of walkOutwards(toDottedName(fullName))) {
       const own = byPath.get(getKey(joinName(path, name), arity));
       if (own !== undefined) return { fullName: own };
       const isNamespace = path === "" || path === namespace || namespace.startsWith(`${path}.`);
       const visible = isNamespace ? usings.filter(({ scope }) => scope === path) : [];
-      const alias = visible.find((directive) => directive.alias === head);
-      if (alias !== undefined) {
-        const found = findFrom(alias.scope, [alias.target, ...rest].join("."), arity);
-        return found === undefined ? undefined : { fullName: found };
-      }
+      // `OrderId<int>` is never the alias `OrderId`, which takes no type arguments.
+      const isGeneric = arity > 0 && rest.length === 0;
+      const alias = isGeneric ? undefined : visible.find((directive) => directive.alias === head);
+      if (alias !== undefined) return readAlias(alias, rest, arity);
       const imported = new Set(
         visible.flatMap((directive) =>
           directive.alias === undefined
@@ -89,6 +102,7 @@ export function createTypeResolver(fullNames: Iterable<string>): TypeResolver {
       const [only] = imported;
       if (only !== undefined) return { fullName: only };
     }
+    const candidates = bySimpleName.get(getKey(name.slice(name.lastIndexOf(".") + 1), arity)) ?? [];
     const named = candidates.filter((candidate) => `.${toDottedName(candidate)}`.endsWith(`.${name}`));
     const [first, ...others] = named;
     if (first === undefined) return undefined;
@@ -109,6 +123,8 @@ export function splitTypeArguments(list: string): string[] {
   }
   return parts.map((part) => part.trim());
 }
+
+const PLAIN_TARGET = new RegExp(`^[${CSHARP_NAME_PART}.]+$`);
 
 /** A name with the names in front of it: `Acme.Orders.Address`. */
 const WHOLE_NAME = new RegExp(`[${CSHARP_NAME_PART}.]+`, "g");

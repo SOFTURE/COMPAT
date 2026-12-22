@@ -1,7 +1,13 @@
 import type { EnumStorage } from "../persisted-enums/compare-enums.js";
 import { CSHARP_NAME, CSHARP_NAME_PART } from "../persisted-enums/tokenize.js";
 import type { ContractEnum, ContractProperty, ContractType } from "./parse-contracts.js";
-import { createTypeResolver, replaceTypeNames, splitTypeArguments, toDottedName } from "./resolve-types.js";
+import {
+  createTypeResolver,
+  type Meaning,
+  replaceTypeNames,
+  splitTypeArguments,
+  toDottedName,
+} from "./resolve-types.js";
 
 export type Site = { path: string; line: number };
 
@@ -117,8 +123,23 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     replaceTypeNames(text, (written) => {
       if (type.typeParameters.includes(written.name)) return written.name;
       const meaning = resolve(written, type);
-      return meaning !== undefined && "fullName" in meaning ? toDottedName(meaning.fullName) : written.name;
+      if (meaning === undefined || "ambiguous" in meaning) return written.name;
+      return "written" in meaning ? meaning.written : toDottedName(meaning.fullName);
     });
+  /** What a base type means, and the text with its type arguments: that of the alias when it is one of a generic type. */
+  const resolveBase = (baseType: string, type: ContractType): { baseType: string; meaning: Meaning } => {
+    const [head] = baseType.split("<") as [string];
+    const arity = baseType === head ? 0 : splitTypeArguments(baseType.slice(head.length)).length;
+    const meaning = resolveName({ name: head.replace(/\?$/, ""), arity }, type);
+    if (meaning === undefined || !("written" in meaning) || arity > 0) return { baseType, meaning };
+    const target = meaning.written;
+    const name = target.split("<")[0] as string;
+    if (name === target) return { baseType, meaning };
+    const targetArity = splitTypeArguments(target.slice(name.length)).length;
+    // The names of the target are written in full, and no `using` reaches them.
+    const scope = { fullName: "", namespace: "", usings: [] };
+    return { baseType: target, meaning: resolveName({ name, arity: targetArity }, scope) };
+  };
 
   const flattened = new Map<string, Flattened>();
   /** How often a type was left out because it is being read: what was read without it is not the whole type. */
@@ -169,14 +190,12 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     };
     const interfaces: [LocatedType, string, string][] = [];
     const doubtful: LocatedType[] = [];
-    for (const baseType of located.type.baseTypes) {
-      const fullBase = writeInFull(baseType, located.type);
+    for (const writtenBase of located.type.baseTypes) {
+      const fullBase = writeInFull(writtenBase, located.type);
       direct.push(fullBase);
       all.add(fullBase);
-      const [head] = baseType.split("<") as [string];
-      const arity = baseType === head ? 0 : splitTypeArguments(baseType.slice(head.length)).length;
-      const meaning = resolveName({ name: head.replace(/\?$/, ""), arity }, located.type);
-      if (meaning === undefined) continue;
+      const { baseType, meaning } = resolveBase(writtenBase, located.type);
+      if (meaning === undefined || "written" in meaning) continue;
       if ("ambiguous" in meaning) {
         doubtful.push(...meaning.ambiguous.flatMap((fullName) => merged.get(fullName) ?? []));
         continue;

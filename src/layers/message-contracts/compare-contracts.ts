@@ -480,7 +480,7 @@ function classifyAddedProperty(property: ContractProperty): Pick<ContractChange,
       message: `"${property.wireName}" is required: messages of the base build lack it and fail to deserialize in the revision`,
     };
   }
-  if (property.type.endsWith("?") || property.hasDefault) {
+  if ((property.fullType ?? property.type).endsWith("?") || property.hasDefault) {
     return {
       id,
       class: "safe",

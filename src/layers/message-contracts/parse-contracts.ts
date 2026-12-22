@@ -221,16 +221,27 @@ export function parseContracts(text: string): ParsedContracts {
     return false;
   }
 
-  /** `Acme.Common;` or `Event = Acme.Common.IEvent;` at `start`; `undefined` for `using static` and a statement. */
+  /**
+   * `Acme.Common;` or an alias of any type (`Event = Acme.Common.IEvent;`, `Lines = List<Acme.Line>;`) at `start`;
+   * `undefined` for `using static` and a statement.
+   */
   function readUsing(start: number, end: number): Omit<Using, "scope"> | undefined {
-    const alias = tokens[start + 1]?.text === "=" ? tokens[start] : undefined;
-    let from = alias === undefined ? start : start + 2;
+    if (tokens[start + 1]?.text === "=") {
+      const typeStart = tokens[start + 2]?.text === "unsafe" ? start + 3 : start + 2;
+      const typeEnd = skipType(typeStart, end);
+      if (typeEnd === null || tokens[typeEnd]?.text !== ";") return undefined;
+      return {
+        target: formatType(tokens.slice(typeStart, typeEnd)),
+        alias: (tokens[start] as Token).text,
+      };
+    }
+    let from = start;
     if (tokens[from]?.text === "global" && tokens[from + 1]?.text === "::") from += 2;
     const to = findNameEnd(from, end);
     const target = joinText(tokens.slice(from, to));
     // `using static Acme.Names;` reads as two names without a dot between them.
     if (tokens[to]?.text !== ";" || (to - from) % 2 === 0) return undefined;
-    return alias === undefined ? { target } : { target, alias: alias.text };
+    return { target };
   }
 
   function stop(token: Token): boolean {

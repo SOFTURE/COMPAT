@@ -1374,7 +1374,9 @@ name; names are compared case-insensitively. Properties of base types declared i
 for a member that the message or a base class of it declares itself: `[JsonPropertyName]` or `[JsonIgnore]` on it, or an
 explicit implementation (`Guid IEvent.Id`), decides, not what the interface says. When the sources declare several types
 of one name, a name means the one the compiler finds: from the enclosing types and namespaces outwards, at each through
-the `using` directives of the file, `global using` directives in any file of the source included. A `using` that is in no
+the `using` directives of the file, aliases (`using ShippingAddress = Acme.Shipping.Address;`) and `global using`
+directives in any file of the source included. An alias of a type outside the sources (`using OrderId = System.Guid;`)
+reads as that type. A `using` that is in no
 such file (a `<Using>` of the project file, a `GlobalUsings.cs` outside `files`) leaves the name open; a note then lists
 its meanings, and the members such a base type may give are compared only as far as the other ref tells which one it is.
 Public
