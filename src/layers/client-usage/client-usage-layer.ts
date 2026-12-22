@@ -114,7 +114,7 @@ export const clientUsageLayer = defineLayer({
       ref: usage.ref,
       operations: usage.model.operations
         .filter((operation) => isCalled(usage, operation))
-        .map(({ method, path }) => ({ method, path })),
+        .map(({ method, path, pathPattern }) => ({ method, path, ...(pathPattern && { pathPattern }) })),
     }));
     return { layer: CLIENT_USAGE_LAYER, status: "ran", findings: [], notes, revisions, calls };
   },
@@ -278,7 +278,7 @@ async function readSources({
     for (const identifier of readIdentifiers(content)) identifiers.add(identifier);
     for (const target of targets) {
       const sites = branches.get(getBranchKey(target)) ?? [];
-      for (const line of findEnumBranches(content, target)) sites.push({ path: file, line });
+      for (const line of findEnumBranches(content, target, file)) sites.push({ path: file, line });
     }
   }
   return ok({ identifiers, branches, files: read, hasGeneratedClient: sources.length < files.value.length });

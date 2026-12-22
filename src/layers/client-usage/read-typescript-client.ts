@@ -1,6 +1,6 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { createLineLocator } from "../text.js";
-import { HTTP_METHODS, type HttpMethod, normalizePath } from "./paths.js";
+import { CONSTANT_HOLE, HTTP_METHODS, type HttpMethod, normalizePath } from "./paths.js";
 import { countClosedAngles, findGenericEnd, isPunctuation, readTypeShape, type Scan } from "./type-shape.js";
 import { readTypeValues, type TypeValue } from "./type-values.js";
 
@@ -9,6 +9,8 @@ export type ClientOperation = {
   method: HttpMethod | "*";
   /** Normalized path: no query, parameters as `{}`. */
   path: string;
+  /** The path with every hole that no parameter fills as `CONSTANT_HOLE`; missing when it has none. */
+  pathPattern?: string;
   line: number;
   /** The client function that makes the call, when it could be read. */
   functionName?: string;
@@ -76,6 +78,9 @@ const MEMBER_MODIFIERS = new Set([
   "override",
 ]);
 const NOT_A_DECLARATION = new Set(["if", "for", "while", "switch", "catch", "with", "return", "constructor"]);
+/** Words before a `(` that opens no parameter list, although a block follows it. */
+const CONTROL_WORDS = new Set(["if", "for", "while", "switch", "with"]);
+const DECLARES_VARIABLE = new Set(["const", "let", "var"]);
 const BODY_KEYS = new Set(["body", "data", "json"]);
 /**
  * A path from its first `/`, in whatever characters the spec writes it (`/odata/Products({key})`): a string that is no
@@ -84,7 +89,7 @@ const BODY_KEYS = new Set(["body", "data", "json"]);
 const PATH_LITERAL = /^\/(?![/*\s])[^\n]+$/;
 /** What stands in front of a path: a host (`https://api.test`, `//${host}`) or template holes (`${host}:${port}`). */
 const LEADING_BASE =
-  /^(?:(?:(?:[a-z][a-z\d+.-]*|\$\{\}):)?\/\/[^\s/?#]+|\$\{\}(?:[:.]?(?:\$\{\}|\d+))*)(?=\/)/i;
+  /^(?:(?:(?:[a-z][a-z\d+.-]*|\$\{\}|\{=\}):)?\/\/[^\s/?#]+|(?:\$\{\}|\{=\})(?:[:.]?(?:\$\{\}|\{=\}|\d+))*)(?=\/)/i;
 /** Variables and keys that hold a request URL: `const url = ...`, `let url_ = ...`, `{ url: ... }`. */
 const URL_NAME = /^(url|uri|path|endpoint)_?$/i;
 /** Variables that hold the base URL of a client, whose own path is no operation. */
@@ -214,7 +219,7 @@ function readOperands(s: Scan, start: number, before: Omit<JoinedPath, "end">): 
       const inner = readPathText(part);
       if (inner !== undefined) alternatives.push(path + inner);
     }
-    path += "{}";
+    path += isParameterHole(s, start - 1, s.tokens.slice(from, index)) ? "{}" : CONSTANT_HOLE;
   }
   return { path, alternatives, end: index };
 }
@@ -222,11 +227,84 @@ function readOperands(s: Scan, start: number, before: Omit<JoinedPath, "end">): 
 /** The holes of a template literal, each with its source and the text on both sides. */
 function findHoles(token: Token): { before: string; source: string; after: string }[] {
   if (token.holes === undefined) return [];
-  const marks = [...token.text.matchAll(/\$\{\}/g)];
+  const marks = [...token.text.matchAll(/\$\{\}|\{=\}/g)];
   return token.holes.map((source, index) => {
     const start = marks[index]?.index ?? token.text.length;
     return { before: token.text.slice(0, start), source, after: token.text.slice(start + 3) };
   });
+}
+
+/**
+ * The scan with every hole of a template literal that no parameter fills written as `CONSTANT_HOLE` in its text. A hole
+ * at the start, usually the base URL, stays: nothing in front of the path is compared.
+ */
+function markConstantHoles(s: Scan): Scan {
+  const tokens = s.tokens.map((token, index) => {
+    if (token.holes === undefined || !token.text.includes("/")) return token;
+    const parts = findHoles(token);
+    const isConstant = parts.map(
+      ({ before, source }) =>
+        before.includes("/") && !isParameterHole(s, index, tokenize(source, "typescript")),
+    );
+    if (!isConstant.includes(true)) return token;
+    let hole = 0;
+    const text = token.text.replace(/\$\{\}/g, (mark) => (isConstant[hole++] ? CONSTANT_HOLE : mark));
+    return { ...token, text };
+  });
+  return { ...s, tokens };
+}
+
+/**
+ * Whether the value of an expression at `index` may come from a parameter of a function around it, directly or through
+ * a variable declared there (`const { petId } = props`), or from a loop.
+ */
+function isParameterHole(s: Scan, index: number, expression: readonly Token[]): boolean {
+  const names = new Set<string>();
+  const addNames = (tokens: readonly Token[]) => {
+    for (const [at, token] of tokens.entries()) {
+      const isMember = isPunctuation(tokens[at - 1], ".") || isPunctuation(tokens[at - 1], "?.");
+      if (token.kind === "identifier" && !isMember && token.text !== "this") names.add(token.text);
+      for (const hole of token.holes ?? []) addNames(tokenize(hole, "typescript"));
+    }
+  };
+  addNames(expression);
+  for (let cursor = index - 1; cursor >= 0 && names.size > 0; cursor--) {
+    const token = s.tokens[cursor] as Token;
+    if (isPunctuation(token, "}") && !isPunctuation(s.tokens[cursor + 1], "=")) {
+      // Nothing declared in a block that ends before the expression reaches it.
+      cursor = Math.min(cursor, s.match[cursor] ?? cursor);
+      if (cursor < 0) return false;
+      continue;
+    }
+    if (isPunctuation(token, "(")) {
+      const close = s.match[cursor] ?? -1;
+      if (close < 0 || close >= index || CONTROL_WORDS.has(s.tokens[cursor - 1]?.text ?? "")) continue;
+      const isBound = s.tokens
+        .slice(cursor + 1, close)
+        .some(
+          (item, at, list) =>
+            item.kind === "identifier" && names.has(item.text) && !isPunctuation(list[at - 1], "="),
+        );
+      if (isBound && findBodyEnd(s, close) >= index) return true;
+      continue;
+    }
+    // A top-level statement starts here: no function around the expression starts before it.
+    if (s.block[cursor] === -1 && s.paren[cursor] === -1 && (token.text === ";" || token.text === "export")) {
+      return false;
+    }
+    if (token.kind !== "identifier" || !names.has(token.text)) continue;
+    // `id => ...`: a parameter without parentheses.
+    if (isPunctuation(s.tokens[cursor + 1], "=>") && findBodyEnd(s, cursor) >= index) return true;
+    const open = s.block[cursor] ?? -1;
+    const isPattern = DECLARES_VARIABLE.has(s.tokens[open - 1]?.text ?? "");
+    if (!isPattern && !DECLARES_VARIABLE.has(s.tokens[cursor - 1]?.text ?? "")) continue;
+    const scope = isPattern ? (s.block[open] ?? -1) : open;
+    if (scope >= 0 && (s.match[scope] ?? -1) < index) continue;
+    const after = (isPattern ? (s.match[open] ?? cursor) : cursor) + 1;
+    if (["of", "in"].includes(s.tokens[after]?.text ?? "")) return true;
+    addNames(s.tokens.slice(after, findExpressionEnd(s, after)));
+  }
+  return false;
 }
 
 /**
@@ -499,6 +577,23 @@ function isBaseUrl(s: Scan, index: number): boolean {
   return cursor < index - 1 && name?.kind === "identifier" && BASE_NAME.test(name.text);
 }
 
+/** Whether the string is the path `/` of a request, and not a separator (`parts.join("/")`, `base + "/" + id`). */
+function isRootPath(s: Scan, index: number): boolean {
+  if ((s.tokens[index] as Token).text.replace(LEADING_BASE, "") !== "/") return false;
+  if (isPunctuation(s.tokens[index + 1], "+")) return false;
+  if (isPunctuation(s.tokens[index + 1], ":") && isPunctuation(s.tokens[index + 2], "{")) return true;
+  const declaration = findDeclaration(s, index);
+  if (declaration !== undefined && readPathRole(s, index, declaration) === "url") return true;
+  if (findRequestStrings(s, s.paren[index] ?? -1).includes(index)) return true;
+  let start = index - 1;
+  while (start >= 0 && !["=", ":"].some((sign) => isPunctuation(s.tokens[start], sign))) {
+    // A bracket or the end of a statement: the string is assigned to nothing here.
+    if ([";", "(", "[", "{", ","].some((sign) => isPunctuation(s.tokens[start], sign))) return false;
+    start--;
+  }
+  return URL_NAME.test(s.tokens[start - 1]?.text ?? "");
+}
+
 type OperationRead = {
   operations: ClientOperation[];
   /** Indexes of the string tokens the operations were read from. */
@@ -517,9 +612,10 @@ function readOperations(s: Scan): OperationRead {
   for (let index = 0; index < s.tokens.length; index++) {
     const token = s.tokens[index] as Token;
     if (index < consumedUntil || token.kind !== "string" || isBaseUrl(s, index)) continue;
-    const joined = isPathLiteral(token)
-      ? readConcatenatedPath(s, index)
-      : { path: undefined, alternatives: readHolePaths(token), end: index + 1 };
+    const joined =
+      isPathLiteral(token) || isRootPath(s, index)
+        ? readConcatenatedPath(s, index)
+        : { path: undefined, alternatives: readHolePaths(token), end: index + 1 };
     const written = joined.path === undefined ? joined.alternatives : [joined.path, ...joined.alternatives];
     const [path, ...others] = new Set(written.map(normalizePath));
     if (path === undefined) continue;
@@ -543,7 +639,13 @@ function readOperations(s: Scan): OperationRead {
   }
   operations.push(...readReturnedPaths(s, returned, { operations, declared }));
   operations.sort((a, b) => a.line - b.line);
-  return { operations, read, declared };
+  return { operations: operations.map(toPlainPath), read, declared };
+}
+
+/** The operation with its constant holes as parameters in `path`, and as they are in `pathPattern`. */
+function toPlainPath(operation: ClientOperation): ClientOperation {
+  if (!operation.path.includes(CONSTANT_HOLE)) return operation;
+  return { ...operation, path: operation.path.replaceAll(CONSTANT_HOLE, "{}"), pathPattern: operation.path };
 }
 
 /** The request made at `index`, but for its path: the method, and the function around it with its body. */
@@ -900,9 +1002,13 @@ function findUnreadUrls(s: Scan, read: Set<number>): UnreadUrl[] {
       for (let value = index + 2; value < assignedUntil; value++) add(value);
     }
   }
-  return [...found]
-    .sort((a, b) => a - b)
-    .map((index) => ({ text: (s.tokens[index] as Token).text, line: (s.tokens[index] as Token).line }));
+  return (
+    [...found]
+      .sort((a, b) => a - b)
+      .map((index) => s.tokens[index] as Token)
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a hole is written as in the text of the token.
+      .map(({ text, line }) => ({ text: text.replaceAll(CONSTANT_HOLE, "${}"), line }))
+  );
 }
 
 /** The strings that may be the URL of the request whose arguments open at `open`; none when it is no request. */
@@ -1218,7 +1324,8 @@ export function readTypeParameters(s: Scan): Set<string> {
  * scanner may have lost its way in, no function and no type is trusted: every operation counts as called.
  */
 export function readTypescriptClient(text: string): ClientModel {
-  const { s, doubtLine } = scanSource(text);
+  const { s: written, doubtLine } = scanSource(text);
+  const s = markConstantHoles(written);
   const read = readOperations(s);
   if (doubtLine !== undefined) {
     return {

@@ -66,7 +66,7 @@ export function findCalls(usage: ClientRefUsage, method: string, path: string): 
   return usage.model.operations.filter(
     (operation) =>
       (operation.method === "*" || operation.method === method) &&
-      isSamePath(operation.path, path) &&
+      isSamePath(operation.pathPattern ?? operation.path, path) &&
       isCalled(usage, operation),
   );
 }

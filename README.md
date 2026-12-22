@@ -568,6 +568,7 @@ The TypeScript reader understands NSwag, swaggie, orval, axios or fetch style cl
 template literals included (`` `/api/pets/${encodeURIComponent(`${petId}`)}` ``), read as path parameters, and so do
 colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole glued to the end of a path
 (`` `/api/pets${query}` ``, `"/api/pets" + query`) may be a query string, so such a call counts for `/api/pets` too.
+A hole that no parameter of a function fills (`` `/api/${VERSION}/pets` ``) also stands for a literal segment.
 It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent or
 yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
 `axios.get("api/pets")`) the reader could not turn into an operation, or `sources` that match no file fail the layer
@@ -611,7 +612,8 @@ TypeScript cast (`map[x.property as Kind]`, `x.property!`), parentheses, a call 
 (`String(x.property) === ...`, `map[x.property.toLowerCase()]`) and a fallback (`map[x.property ?? "Other"]`) leave the
 operand or index a branch; a member read from it at the end (`x.property.length`, `load(x.property).id`) does not. A
 line that looks like a branch and holds the property or enum name where the scanner read no code (inside a template
-literal, after a literal it lost) counts as a branch too, so a scanner miss never reads as "does not branch".
+literal, after a literal it lost) counts as a branch too, so a scanner miss never reads as "does not branch". So does
+an attribute of a template in a file that is no script (`v-if="x.property === 'Shipped'"` in `.vue`, `*ngIf` in `.html`).
 
 Common property names (`type`, `status`) also appear on unrelated objects, so a comparison with a string literal
 that names no member of the enum (by name or string value, at either ref; case, `_` and `-` do not count, so

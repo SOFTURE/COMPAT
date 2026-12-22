@@ -152,6 +152,14 @@ client.postMedication({ daysOfWeek: undefined });`;
     expect(find(source(text))).toEqual(stop("cannot prove undefined non-null", 3));
   });
 
+  it("does not take an argument behind a spread for the body", () => {
+    const find = (text: string) => findSentLiterals({ ...QUERY, bodyIndex: 1, sources: [source(text)] });
+    expect(find("client.postMedication(...ids, { daysOfWeek: [] }, {});")).toEqual(
+      stop("cannot follow the body argument", 1),
+    );
+    expect(find("client.postMedication(id, { daysOfWeek: [] }, ...rest);")).toMatchObject({ ok: true });
+  });
+
   it("stops on a body forwarded twice and names the function", () => {
     const text = `
 const send = (request: AddMedication) => client.postMedication(request);

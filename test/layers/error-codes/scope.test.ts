@@ -251,6 +251,40 @@ describe("scopeErrorCodes operation paths", () => {
     expect(scope("* /api/shop/**", "/shop/cart/{}")?.class).toBe("needs-action");
   });
 
+  it.each([
+    ["* /api/shop/**", "/api/{=}/items", true],
+    ["GET /api/v1/shop/items", "/api/{=}/shop/items", true],
+    ["GET /api/{v1,v2}/shop/items", "/api/{=}/shop/items", true],
+    ["GET /api/v1/shop/{itemId}", "/v{=}/shop/{}", true],
+    ["GET /api/v1/shop/items", "/api/{=}/shop/{}", false],
+    ["GET /api/v1/shop/items", "/api/{=}/pets/items", false],
+  ])(
+    "matches %s with the client path %s, whose hole is a constant: %s",
+    (operations, pathPattern, isMatch) => {
+      const returnedBy = errorCodesConfigSchema.parse({
+        ...config,
+        returnedBy: [{ codes: "Shop.*", api: "b2c", operations }],
+      }).returnedBy;
+      const scoped = scopeErrorCodes(findings, {
+        returnedBy: returnedBy ?? [],
+        clients: config.clients,
+        calls: [
+          {
+            client: "mobile",
+            api: "b2c",
+            ref: "2.0.1",
+            operations: [{ method: "get", path: pathPattern.replace("{=}", "{}"), pathPattern }],
+          },
+        ],
+        results: [],
+      });
+      const finding = scoped.findings.find(
+        ({ scope, subject }) => scope === "mobile" && subject === "Shop.Cart.NotFound",
+      );
+      expect(finding?.class).toBe(isMatch ? "needs-action" : "safe");
+    },
+  );
+
   it("matches a client path with a query string glued to its end", () => {
     expect(scope("POST /api/carts", "/api/carts{}")?.class).toBe("needs-action");
     expect(scope("POST /api/carts/{cartId}", "/api/carts/{}{}")?.class).toBe("needs-action");

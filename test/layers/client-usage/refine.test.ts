@@ -574,6 +574,76 @@ const endpoints = makeApi([
     expect(refine("GET /odata/Orders({key})")).toBe("safe");
   });
 
+  it.each([
+    ["a constant", 'const V = "v1";\nexport const load = (id: string) => axios.get(`/api/${V}/pets/${id}`);'],
+    [
+      "a joined constant",
+      'export const load = (id: string) => axios.get("/api/" + VERSION + "/pets/" + id);',
+    ],
+    ["a field", "class A { load(id: string) { return this.http.get(`/api/${this.version}/pets/${id}`); } }"],
+    [
+      "a variable of the function",
+      "export const load = (id: string) => { const v = getVersion(); return axios.get(`/api/${v}/pets/${id}`); };",
+    ],
+  ])("counts a literal segment of the spec as called where the client writes %s", (_, client) => {
+    const model = readTypescriptClient(client);
+    const refine = (subject: string) =>
+      refineFindings([finding({ id: "response-property-removed", subject })], [usage({ model })]).revisions[0]
+        ?.finding.class;
+    expect(model.operations.map(({ path }) => path)).toEqual(["/api/{}/pets/{}"]);
+    expect(refine("GET /api/v1/pets/{petId}")).toBe("breaking");
+    expect(refine("GET /api/v1/pets/mine")).toBe("safe");
+    expect(refine("GET /api/v1/owners/{id}")).toBe("safe");
+  });
+
+  it.each([
+    [
+      "a parameter",
+      "export const load = (id: string) => axios.get(`/api/pets/${encodeURIComponent(String(id))}`);",
+    ],
+    ["a member of a parameter", "export const load = (props: Props) => axios.get(`/api/pets/${props.id}`);"],
+    ["a destructured parameter", "export const load = ({ id }: Props) => axios.get(`/api/pets/${id}`);"],
+    [
+      "a destructured variable",
+      "export function load(props: Props) { const { id } = props; return axios.get(`/api/pets/${id}`); }",
+    ],
+    [
+      "a parameter of an option",
+      "export const useLoad = () => useQuery({ queryFn: ({ id }) => axios.get(`/api/pets/${id}`) });",
+    ],
+    ["a parameter without parentheses", "export const load = id => axios.get(`/api/pets/${id}`);"],
+    [
+      "a parameter of the function around",
+      "const api = (id: string) => ({ load: () => axios.get(`/api/pets/${id}`) });",
+    ],
+    [
+      "a loop",
+      "async function load(ids: string[]) { for (const id of ids) await axios.get(`/api/pets/${id}`); }",
+    ],
+  ])("does not take %s for a literal segment of the spec", (_, client) => {
+    const model = readTypescriptClient(client);
+    const refine = (subject: string) =>
+      refineFindings([finding({ id: "response-property-removed", subject })], [usage({ model })]).revisions[0]
+        ?.finding.class;
+    expect(refine("GET /api/pets/{petId}")).toBe("breaking");
+    expect(refine("GET /api/pets/mine")).toBe("safe");
+  });
+
+  it("counts the root path of the API as called", () => {
+    const refine = (client: string) =>
+      refineFindings(
+        [finding({ id: "response-property-removed", subject: "GET /" })],
+        [usage({ model: readTypescriptClient(client) })],
+      ).revisions[0]?.finding.class;
+    for (const call of ['axios.get("/")', "fetch(`${base}/`)", 'send({ url: base + "/", method: "GET" })']) {
+      expect(refine(`export const root = () => ${call};`)).toBe("breaking");
+    }
+    expect(refine('export interface paths { "/": { get: operations["Root"] } }')).toBe("breaking");
+    const separators =
+      'const key = [a, b].join("/");\nconst first = path.split("/")[0];\nexport const load = () => axios.get("/api");';
+    expect(refine(separators)).toBe("safe");
+  });
+
   it("uses sources to tell called functions from generated ones", () => {
     const subject = "POST /api/pets/{petId}/medications";
     const removed = finding({ id: "api-path-removed-without-deprecation", subject });
@@ -683,6 +753,16 @@ describe("isSamePath", () => {
     ["/pets{}", "/api/pets", true],
     ["/api/pets{}", "/api/pets/{}", false],
     ["/api/pets/{}", "/api/pets", false],
+    ["/api/pets/{}", "/api/pets/mine", false],
+    ["/api/{=}/pets", "/api/v1/pets", true],
+    ["/api/{=}/pets", "/api/{}/pets", true],
+    ["/api/v{=}/pets/{}", "/shop/api/v2/pets/{}", true],
+    ["/api/v{=}/pets", "/api/next/pets", false],
+    ["/shop/{=}/pets", "/v1/pets", true],
+    ["/api/{=}/pets", "/api/v1/pets/mine", false],
+    ["/{=}", "/api/pets", false],
+    ["/{=}", "/pets", true],
+    ["/api/pets{=}", "/api/pets", true],
   ])("%s against %s is %s", (client, spec, expected) => {
     expect(isSamePath(client, spec)).toBe(expected);
   });

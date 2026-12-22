@@ -13,6 +13,7 @@ export type BranchTarget = {
   values?: string[];
 };
 
+const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 const EQUALITY_START = new Set(["=", "!"]);
 const CHAIN_LINK = new Set([".", "?."]);
 const RAW_BRANCH = /\bswitch\b|\bcase\b|[=!]==?|\bRecord\s*</;
@@ -122,9 +123,10 @@ function readOperandAfter(tokens: Token[], match: Int32Array, start: number): Ra
  *
  * A raw-text safety net adds every line (comments excluded) that holds a branch-looking construct
  * and the property or enum word where the tokenizer saw no such identifier, so a scanner miss
- * reads as a branch, never as "does not branch".
+ * reads as a branch, never as "does not branch". In a file that is no script (`.vue`, `.html`), the value of an
+ * attribute is code too.
  */
-export function findEnumBranches(text: string, target: BranchTarget): number[] {
+export function findEnumBranches(text: string, target: BranchTarget, path = "source.ts"): number[] {
   const comments: [number, number][] = [];
   const tokens = tokenize(text, "typescript", (start, end) => {
     if (isCommentStart(text, start)) comments.push([start, end]);
@@ -269,8 +271,22 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
     }
   }
 
+  if (!SCRIPT_FILE.test(path)) for (const line of findTemplateBranches(tokens, target)) lines.add(line);
   for (const line of findUnparsedLines(text, { tokens, comments, target })) lines.add(line);
   return [...lines].sort((a, b) => a - b);
+}
+
+/**
+ * Lines of a template with an attribute that branches: `v-if="order.status === 'Shipped'"`,
+ * `:class="colors[order.status]"`, `[ngSwitch]="order.status"`. A value with brackets the raw-text net reads.
+ */
+function findTemplateBranches(tokens: Token[], target: BranchTarget): number[] {
+  const word = createWordPattern([...target.properties, target.enumName], "i");
+  return tokens.flatMap((token, index) => {
+    if (token.kind !== "string" || !word.test(token.text)) return [];
+    const isSwitch = tokens.slice(Math.max(0, index - 3), index).some(({ text }) => text === "ngSwitch");
+    return isSwitch || findEnumBranches(token.text, target).length > 0 ? [token.line] : [];
+  });
 }
 
 type RawScan = { tokens: Token[]; comments: [number, number][]; target: BranchTarget };

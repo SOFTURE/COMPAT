@@ -143,6 +143,25 @@ describe("findEnumBranches", () => {
     ).toEqual([]);
   });
 
+  it.each([
+    ["a condition of Vue", `<p v-if="n.type === 'TermsChange'">`, "app/Note.vue"],
+    ["an index of Vue", '<p :class="colors[n.type]">', "app/Note.vue"],
+    ["a condition of Angular", `<p *ngIf="n.type === 'TermsChange'">`, "app/note.component.html"],
+    ["a switch of Angular", '<p [ngSwitch]="n.type">', "app/note.component.html"],
+  ])("counts %s in a template", (_, line, path) => {
+    const target = { enumName: "NotificationType", properties: ["type"], values: ["TermsChange", "Info"] };
+    expect(findEnumBranches(`<template>\n${line}x</p>\n</template>`, target, path)).toEqual([2]);
+  });
+
+  it("does not count a text or another value in a template", () => {
+    const target = { enumName: "NotificationType", properties: ["type"], values: ["TermsChange", "Info"] };
+    const text = `<input type="text" :value="n.type" v-if="event.type === 'set'">
+<script setup lang="ts">
+if (header === 'content-type') load(n.type);
+</script>`;
+    expect(findEnumBranches(text, target, "app/Note.vue")).toEqual([]);
+  });
+
   it("ignores commented-out branches", () => {
     expect(lines("// if (n.type === 'Reminder') {}", "/* switch (n.type) {} */")).toEqual([]);
   });

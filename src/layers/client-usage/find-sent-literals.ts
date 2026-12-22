@@ -238,7 +238,7 @@ export function findSentLiterals(query: SentQuery): Result<SentSite[], SentStop>
   if (calls.value.length === 0) return err({ reason: `no call of ${query.functionName} in sources` });
   const sites = new Map<string, SentSite>();
   for (const call of calls.value) {
-    const argument = readArguments(call)[query.bodyIndex];
+    const argument = readArgumentAt(call, query.bodyIndex);
     if (argument === undefined) return stopAt(call, call.start, "cannot follow the body argument");
     const literals = resolveLiterals(context, argument, {
       depth: 0,
@@ -398,6 +398,13 @@ function isImported(file: File, index: number): boolean {
     if (!isClause) return false;
   }
   return false;
+}
+
+/** The argument at `position`; `undefined` when it is missing or a spread before it may shift it (`save(...ids, body)`). */
+function readArgumentAt(call: Range, position: number): Range | undefined {
+  const items = readArguments(call).slice(0, position + 1);
+  const { tokens } = call.file.s;
+  return items.some((item) => isPunctuation(tokens[item.start], ".")) ? undefined : items[position];
 }
 
 /** The top-level items of the bracket opened at `range.start`, split at commas. */
@@ -698,7 +705,7 @@ function findCallers(
   if (calls === undefined || !calls.ok) return calls;
   const callers: Range[] = [];
   for (const call of calls.value) {
-    const argument = readArguments(call)[position];
+    const argument = readArgumentAt(call, position);
     if (argument === undefined) return undefined;
     callers.push(argument);
   }

@@ -1,12 +1,12 @@
 import { globToRegExp, matchesGlob } from "../../git/glob.js";
 import type { Finding, LayerResult } from "../../model/finding.js";
-import { getPossiblePaths, isSamePath, parseOperation } from "../client-usage/paths.js";
+import { fillConstantHoles, getPossiblePaths, isSamePath, parseOperation } from "../client-usage/paths.js";
 import { formatRefs } from "../client-usage/refine.js";
 import type { ClientRefCalls } from "../layer.js";
 import { OPENAPI_LAYER } from "../openapi/classify.js";
 import { ERROR_CODES_LAYER, type ReturnedBy } from "./config.js";
 
-type Operation = { method: string; path: string };
+type Operation = { method: string; path: string; pathPattern?: string };
 
 type ScopeErrorCodesOptions = {
   returnedBy: readonly ReturnedBy[];
@@ -64,7 +64,10 @@ function matchesPath(callPath: string, glob: string): boolean {
 function matchesOperation(call: Operation, glob: string): boolean {
   const [method, path] = glob.split(" ") as [string, string];
   const isMethod = method === "*" || call.method === "*" || call.method === method.toLowerCase();
-  return isMethod && getPossiblePaths(call.path).some((callPath) => matchesPath(callPath, path));
+  if (!isMethod) return false;
+  return getPossiblePaths(call.pathPattern ?? call.path)
+    .flatMap((callPath) => fillConstantHoles(callPath, path))
+    .some((callPath) => matchesPath(callPath, path));
 }
 
 /**

@@ -33,12 +33,15 @@ export type LayerContext<C> = {
   deployComposeFiles?: readonly string[];
 };
 
-/** The operations one live client ref calls: method lower-case or `*` when unknown, path normalized. */
+/**
+ * The operations one live client ref calls: method lower-case or `*` when unknown, path normalized. `pathPattern` is
+ * the path with its constant holes, when it has any.
+ */
 export type ClientRefCalls = {
   client: string;
   api: string;
   ref: string;
-  operations: { method: string; path: string }[];
+  operations: { method: string; path: string; pathPattern?: string }[];
 };
 
 /** Replaces finding `index` of the earlier layer `layer`; only class, message, evidence, `reclassified` and `reclassifyAttempt` may change. */
