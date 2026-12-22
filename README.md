@@ -616,7 +616,9 @@ A re-classified finding keeps its rule id and shows `reclassified from <class> b
 report carries `reclassified: { from, by, reason }` and evidence with `side: "client"`.
 
 The TypeScript reader understands NSwag, swaggie, orval, axios or fetch style clients (a path literal plus
-`method: "POST"`, `.post(...)` or `request("post", ...)`) and openapi-typescript `paths`. Template holes, nested
+`method: "POST"`, `.post(...)` or `request("post", ...)`) and openapi-typescript `paths`. It
+does not read the method of a call that takes the URL as an option (`client.post({ url })`, as `@hey-api/openapi-ts` writes it),
+so such an operation counts as called with every method. Template holes, nested
 template literals included (`` `/api/pets/${encodeURIComponent(`${petId}`)}` ``), read as path parameters, and so do
 colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole glued to the end of a path
 (`` `/api/pets${query}` ``, `"/api/pets" + query`) may be a query string, so such a call counts for `/api/pets` too.

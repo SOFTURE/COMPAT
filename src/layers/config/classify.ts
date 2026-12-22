@@ -190,7 +190,9 @@ function describeServices(declarations: SourcedDeclaration[], overridden: boolea
     return `; compose ${formatServices(services)} set${services.length === 1 ? "s" : ""} it`;
   }
   const missing = declarations.filter(
-    (declaration) => declaration.service !== undefined && declaration.override === undefined,
+    // Whether the service sets a key that has a default is not looked up.
+    ({ default: value, service, override }) =>
+      value === null && service !== undefined && override === undefined,
   );
   if (missing.length === 0) return "";
   const services = [...new Set(missing.map((declaration) => declaration.service ?? ""))];

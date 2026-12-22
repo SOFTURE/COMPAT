@@ -129,6 +129,14 @@ export const listPets = () => axios.get("/api/pets");`).typeValues.has("Kind"),
     ).toBe(expected);
   });
 
+  it("reads an optional method of an interface as no use of the function", () => {
+    const save = 'export const save = () => createPet({ name: "a" });';
+    const optional = "interface Api { list(): void; createPet?(body: Pet): Promise<void> }";
+    expect(isProven(`${optional}\n${save}`)).toBe(true);
+    expect(isProven(`${save}\nexport const run = ok ? createPet : undefined;`)).toBe(false);
+    expect(isProven(`${save}\nexport const run = () => createPet?.({});`)).toBe(false);
+  });
+
   it.each([
     ["an object that writes out its members", "{ a: 1 };", false],
     ["what a function makes of a list", "[client].map(wrap)[0];", true],

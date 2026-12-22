@@ -62,6 +62,18 @@ describe("the identity of a message", () => {
     expect(compare(both, both)).toEqual([]);
   });
 
+  it("compares a contract with itself when the one whose URN it takes goes or comes back", () => {
+    const moved = (total: string) =>
+      inShared(`[MessageUrn("Acme.Orders:Placed")] public record Placed(int X, ${total} Total);`);
+    const next = (total: string) => `${inOrders(RECORD)} ${moved(total)}`;
+    const changed = "breaking message-property-type-changed Acme.Shared.Placed.Total";
+    const added = "rollback-risk message-property-added Acme.Shared.Placed.Total";
+    expect(compare(next("decimal"), moved("decimal"))).toEqual([added]);
+    expect(compare(next("decimal"), moved("string"))).toEqual([added, changed]);
+    expect(compare(moved("decimal"), next("string"))).toContain(changed);
+    expect(compare(moved("decimal"), next("decimal"))).not.toContain(changed);
+  });
+
   it("fails two types that write the same [MessageUrn]", () => {
     const twice = index(
       `namespace N; [MessageUrn("a")] public record A(int X); [MessageUrn("a")] public record B(int X);`,

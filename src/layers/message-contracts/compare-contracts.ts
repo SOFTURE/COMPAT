@@ -48,8 +48,13 @@ const NAME_CHARACTER = new RegExp(`[${CSHARP_NAME_PART}]`);
 /** Compares the contracts of the two refs. Pure: the layer turns the changes into findings. */
 export function compareContracts(base: ContractIndex, revision: ContractIndex): ContractChange[] {
   const changes: ContractChange[] = [];
-  const removed = [...base.types.entries()].filter(([identity]) => !revision.types.has(identity));
-  const added = [...revision.types.entries()].filter(([identity]) => !base.types.has(identity));
+  const [atBase, atRevision] = [collectWrittenUrns(base), collectWrittenUrns(revision)];
+  const removed = [...base.types.entries()].filter(
+    ([identity, old]) => !revision.types.has(identity) && !atRevision.has(getWrittenUrn(old)),
+  );
+  const added = [...revision.types.entries()].filter(
+    ([identity, current]) => !base.types.has(identity) && !atBase.has(getWrittenUrn(current)),
+  );
   const pairs = pairRenames(
     removed.map(([, located]) => located),
     added.map(([, located]) => located),
@@ -64,7 +69,9 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
   };
 
   for (const [identity, old] of base.types) {
-    const current = revision.types.get(identity) ?? pairs.get(old);
+    // The type itself, which has another identity where a type of the same URN stands next to it at one ref only.
+    const same = atRevision.get(getWrittenUrn(old));
+    const current = revision.types.get(identity) ?? same ?? pairs.get(old);
     if (current === undefined) {
       changes.push({
         id: "message-removed",
@@ -77,7 +84,7 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
       });
       continue;
     }
-    if (!revision.types.has(identity)) {
+    if (!revision.types.has(identity) && same === undefined) {
       changes.push({
         id: "message-renamed",
         class: "breaking",
@@ -90,6 +97,8 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
       });
     }
     changes.push(...compareType(old, current, { kinds, simplify, names }));
+    if (same !== undefined && same !== current)
+      changes.push(...compareType(old, same, { kinds, simplify, names }));
   }
   for (const [, located] of added) {
     if (paired.has(located)) continue;
@@ -105,6 +114,16 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
   changes.push(...compareEnumIndexes(base, revision, names.movedEnums));
   return changes;
 }
+
+/** The type and the URN its `[MessageUrn]` writes; empty without one. */
+const getWrittenUrn = ({ type }: LocatedType) => (type.urn === null ? "" : `${type.fullName}\0${type.urn}`);
+
+const collectWrittenUrns = (index: ContractIndex) =>
+  new Map(
+    [...index.types.values()].flatMap((located): [string, LocatedType][] =>
+      located.type.urn === null ? [] : [[getWrittenUrn(located), located]],
+    ),
+  );
 
 /**
  * Pairs a removed type with an added one when they are the only ones with that simple name, or

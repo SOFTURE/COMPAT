@@ -361,6 +361,9 @@ function findCalls(context: Context, name: string, declared?: Range): Result<Ran
         // A declaration of `name` neither calls it nor passes it around.
         if (close >= 0) continue;
       }
+      // `name?(body: Pet): Promise<Pet>` of an interface.
+      const optional = isPunctuation(tokens[index + 1], "?") ? (match[index + 2] ?? -1) : -1;
+      if (optional > index && isDeclaration(file, index, optional)) continue;
       // `import { name as other }` lets the file call it as `other`, which is never looked for.
       if (isImported(file, index) && !isIdentifier(tokens[index + 1], "as")) continue;
       return stopAt({ file }, index, `${name} is used without a call`);
