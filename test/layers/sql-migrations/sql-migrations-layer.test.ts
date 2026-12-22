@@ -235,6 +235,82 @@ describe("sql-migrations layer without migrations at the base path", () => {
     ]);
   });
 
+  describe("with an edited repeatable migration", () => {
+    const V1 = "CREATE TABLE users (id int PRIMARY KEY, legacy text);";
+    const VIEWS =
+      "DROP VIEW IF EXISTS ancient;\nDROP VIEW IF EXISTS a;\nCREATE VIEW a AS SELECT 1;\nDROP VIEW IF EXISTS b;\nCREATE VIEW b AS SELECT 2;\nUPDATE users SET legacy = '';";
+    const edit = async (before: string, after: string, dialect = "postgres") => {
+      const { findings, full, notes } = await check(
+        { "api/db/V1__init.sql": V1, "api/db/sub/R__views.sql": before },
+        { "api/db/sub/R__views.sql": after },
+        { ...FOLDER, dialect },
+      );
+      return { findings, full, note: notes[0] };
+    };
+    const EDITED = "migration-modified needs-action sub/R__views.sql";
+
+    it("reports the drops that the edit adds, and none that production already ran", async () => {
+      const { findings, full, note } = await edit(
+        VIEWS,
+        `${VIEWS}\n-- done\nDROP VIEW IF EXISTS c;\nALTER TABLE users DROP COLUMN legacy;`,
+      );
+      expect(findings).toEqual([
+        "drop-object breaking sub/R__views.sql: c",
+        "drop-column breaking sub/R__views.sql: users.legacy",
+        EDITED,
+      ]);
+      expect(full[0]?.evidence[0]).toMatchObject({ path: "api/db/sub/R__views.sql", line: 8 });
+      expect(full[2]?.message).toMatch(/so the deploy runs it again/);
+      expect(note).toBe(
+        'source "app": 0 new migration(s), 1 edited repeatable migration(s), 8 statement(s) read',
+      );
+    });
+
+    it("reports a view that the file still drops and no longer creates", async () => {
+      const { findings } = await edit(VIEWS, VIEWS.replace("CREATE VIEW b AS SELECT 2;", ""));
+      expect(findings).toEqual(["drop-object breaking sub/R__views.sql: b", EDITED]);
+    });
+
+    it("gives only the edit for changed definitions, comments and layout", async () => {
+      const after = VIEWS.replace("SELECT 1", "SELECT 3")
+        .replaceAll("\n", "\n\n")
+        .replace("DROP", "-- x\nDROP ");
+      expect((await edit(VIEWS, after)).findings).toEqual([EDITED]);
+    });
+
+    it("knows a definition of the file that did not change", async () => {
+      const create = "CREATE OR REPLACE VIEW a AS SELECT 1;";
+      const { findings } = await edit(create, `DROP VIEW IF EXISTS a;\n${create}`);
+      expect(findings).toEqual(["object-redefined needs-action sub/R__views.sql: a", EDITED]);
+    });
+
+    it("does not take a column that the file added before for a new one", async () => {
+      const add = "ALTER TABLE users ADD nick text;";
+      const { findings } = await edit(add, `${add}\nALTER TABLE users DROP COLUMN nick;`);
+      expect(findings).toEqual(["drop-column breaking sub/R__views.sql: users.nick", EDITED]);
+    });
+
+    it("reads T-SQL statements without semicolons one by one", async () => {
+      const before = "DROP TABLE old_a\nUPDATE users SET legacy = ''\n";
+      const { findings } = await edit(before, `${before}DROP TABLE old_b\n`, "sqlserver");
+      expect(findings).toEqual(["drop-table breaking sub/R__views.sql: old_b", EDITED]);
+    });
+
+    it("does not ask the preconditions command about rows that the file may have written itself", async () => {
+      const insert = (last: number) => `DELETE FROM users;\nINSERT INTO users (id) VALUES (1), (${last});`;
+      const { findings, notes } = await check(
+        { "api/db/R__users.sql": insert(2) },
+        { "api/db/R__users.sql": insert(3) },
+        { ...FOLDER, preconditions: { run: "printf 'users\\t2\\n'" } },
+      );
+      expect(findings).toEqual([
+        "insert-explicit-id needs-action R__users.sql: users",
+        "migration-modified needs-action R__users.sql",
+      ]);
+      expect(notes).toHaveLength(1);
+    });
+  });
+
   it.each(["V3.1__note.sql", "V3_1__note.sql"])(
     "reads the minor version %s after its major one",
     async (minor) => {

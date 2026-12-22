@@ -78,9 +78,11 @@ async function checkSource(
   const baseEvidence = await addBaseEvidence(context, source, { classified, baseMigrations });
   if (!baseEvidence.ok) return baseEvidence;
   const { findings, usage } = applyAccept(classified, source.accept ?? []);
+  const rerunCount = newMigrations.filter((migration) => migration.previous !== undefined).length;
+  const rerunNote = rerunCount === 0 ? "" : `, ${rerunCount} edited repeatable migration(s)`;
   const statementCount = newMigrations.reduce((sum, migration) => sum + migration.statements.length, 0);
   const notes = [
-    `source "${source.name}": ${newMigrations.length} new migration(s), ${statementCount} statement(s) read`,
+    `source "${source.name}": ${newMigrations.length - rerunCount} new migration(s)${rerunNote}, ${statementCount} statement(s) read`,
     ...(movedFrom === undefined
       ? []
       : [
@@ -186,25 +188,31 @@ function describeMissingBase(
   };
 }
 
+const CHANGE_MESSAGES: Record<ChangedMigration["kind"], string> = {
+  modified:
+    "a migration that the base already had was edited; production already ran the old version and never runs the edit",
+  rerun:
+    "a repeatable migration that the base already had was edited, so the deploy runs it again; its new statements have findings of their own, but check by hand that every definition it replaces still gives old builds what they expect",
+  removed:
+    "a migration that the base had is gone from the revision; production already ran it, and tools that check the applied migrations may refuse the release",
+};
+
 function describeChange(
   context: LayerContext<SqlMigrationsConfig>,
   source: MigrationSource,
   change: ChangedMigration,
 ): ClassifiedFinding {
   const tree = change.side === "base" ? context.base : context.revision;
-  const isModified = change.kind === "modified";
   return {
     migration: change.migration,
     object: change.migration,
     finding: {
       layer: SQL_MIGRATIONS_LAYER,
       scope: source.name,
-      id: isModified ? "migration-modified" : "migration-removed",
+      id: change.kind === "removed" ? "migration-removed" : "migration-modified",
       subject: change.migration,
       class: "needs-action",
-      message: isModified
-        ? "a migration that the base already had was edited; production already ran the old version and never runs the edit"
-        : "a migration that the base had is gone from the revision; production already ran it, and tools that check the applied migrations may refuse the release",
+      message: CHANGE_MESSAGES[change.kind],
       evidence: [{ side: tree.side, ref: tree.ref, commit: tree.commit, path: change.path }],
     },
   };

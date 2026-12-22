@@ -8,7 +8,8 @@ import { blankDownSections } from "./down-sections.js";
 import { parseEfScript } from "./ef-script.js";
 
 export type ChangedMigration = {
-  kind: "modified" | "removed";
+  /** `rerun`: an edited repeatable migration, which the deploy runs again. */
+  kind: "modified" | "rerun" | "removed";
   migration: string;
   path: string;
   /** The side where the migration still exists, for evidence. */
@@ -16,7 +17,7 @@ export type ChangedMigration = {
 };
 
 type SourceChanges = {
-  /** Migrations of the revision that the base does not have, in the order they run. */
+  /** Migrations of the revision that the base does not have, and edited repeatable ones, in the order they run. */
   newMigrations: Migration[];
   /** Migrations the base already had that the revision edited or removed. */
   changed: ChangedMigration[];
@@ -37,11 +38,18 @@ const REPEATABLE_FILE = /^R__/;
 
 type RunPosition = { rank: number; version: bigint[] };
 
+function getFileName(id: string): string {
+  return id.slice(id.lastIndexOf("/") + 1);
+}
+
+function isRepeatable(id: string): boolean {
+  return REPEATABLE_FILE.test(getFileName(id));
+}
+
 function getRunPosition(id: string): RunPosition {
-  const fileName = id.slice(id.lastIndexOf("/") + 1);
-  const version = VERSIONED_FILE.exec(fileName)?.[1];
+  const version = VERSIONED_FILE.exec(getFileName(id))?.[1];
   if (version !== undefined) return { rank: 1, version: version.split(/[._]/).map(BigInt) };
-  return { rank: REPEATABLE_FILE.test(fileName) ? 2 : 0, version: [] };
+  return { rank: isRepeatable(id) ? 2 : 0, version: [] };
 }
 
 /** Compares versions part by part; a missing part counts as 0, so `2` comes before `2.1`. */
@@ -167,25 +175,32 @@ async function readFolder(source: FolderSource, options: ReadSourceOptions): Pro
   const revisionIdSet = new Set(revisionIds);
   const baseMigrations: Migration[] = [];
   const changed: ChangedMigration[] = [];
+  /** By id, the edited repeatable migrations as they are at the revision. */
+  const reruns = new Map<string, Migration>();
   for (const id of baseIds) {
     const basePath = `${basePrefix}${id}`;
     const path = `${prefix}${id}`;
     const baseText = await readText(base, basePath);
     if (!baseText.ok) return baseText;
     const text = baseText.value ?? "";
-    baseMigrations.push(toMigration(id, basePath, text));
+    const previous = toMigration(id, basePath, text);
+    baseMigrations.push(previous);
     if (!revisionIdSet.has(id)) {
       changed.push({ kind: "removed", migration: id, path: basePath, side: "base" });
       continue;
     }
     const revisionText = await readText(revision, path);
     if (!revisionText.ok) return revisionText;
-    if (revisionText.value !== text)
-      changed.push({ kind: "modified", migration: id, path, side: "revision" });
+    if (revisionText.value === text) continue;
+    const isRerun = isRepeatable(id);
+    changed.push({ kind: isRerun ? "rerun" : "modified", migration: id, path, side: "revision" });
+    if (isRerun) reruns.set(id, { ...toMigration(id, path, revisionText.value ?? ""), previous });
   }
   const baseIdSet = new Set(baseIds);
   const newMigrations: Migration[] = [];
   for (const id of revisionIds) {
+    const rerun = reruns.get(id);
+    if (rerun !== undefined) newMigrations.push(rerun);
     if (baseIdSet.has(id)) continue;
     const path = `${prefix}${id}`;
     const text = await readText(revision, path);

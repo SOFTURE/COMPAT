@@ -711,7 +711,8 @@ capture nothing at a ref; the `composed` source fails when it builds no code at 
 Classifies the migrations that exist in the revision but not in the base: the ones the deploy will run. A migration
 that the base already had and the revision edits is `migration-modified` (`folder` sources only: EF Core rewrites old
 blocks of its script), one the revision deletes is `migration-removed` (both `needs-action`: production already ran the
-old version).
+old version). An edited repeatable migration of Flyway or Evolve (`R__views.sql`) runs again on the deploy, so what its
+statements do gives findings too, unless the base's version of the file gives the same one.
 
 When the revision moved a folder source, the base's migrations are read from the old folder: one that the revision no
 longer has and that holds a migration with the same path inside it and the same content. When the base holds no
