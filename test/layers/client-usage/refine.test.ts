@@ -364,6 +364,27 @@ export class PetsClient {
     ).toBe("breaking");
   });
 
+  it("counts an operation as called when only a hook of the generated client calls its function", () => {
+    const model = readTypescriptClient(`
+export const addMedication = (petId: string, body: AddMedication) =>
+  axios.post(\`/api/pets/\${petId}/medications\`, body);
+export const useAddMedication = () => useMutation({ mutationFn: (v: Variables) => addMedication(v.petId, v.body) });
+export const listMedications = (petId: string) => axios.get(\`/api/pets/\${petId}/medications\`);
+`);
+    const sourceIdentifiers = new Set(["useAddMedication"]);
+    const refine = (subject: string) =>
+      refineFindings(
+        [finding({ id: "api-path-removed-without-deprecation", subject })],
+        [usage({ model, sourceIdentifiers })],
+      ).revisions[0]?.finding;
+    expect(refine("POST /api/pets/{petId}/medications")).toMatchObject({ class: "breaking" });
+    expect(refine("POST /api/pets/{petId}/medications")?.message).toContain("called by mobile@2.2.4");
+    expect(refine("GET /api/pets/{petId}/medications")).toMatchObject({
+      class: "safe",
+      reclassified: { reason: "not called by mobile@2.2.4" },
+    });
+  });
+
   it("leaves accepted, safe, other-API, other-layer and non-operation findings alone", () => {
     const findings = [
       finding({ subject: "DELETE /x", accepted: { reason: "reviewed" } }),

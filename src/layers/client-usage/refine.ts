@@ -39,10 +39,17 @@ export type RefineSummary = { revisions: FindingRevision[]; toSafe: number; with
 
 export type Call = { usage: ClientRefUsage; operations: ClientOperation[] };
 
-/** Whether the ref's own code calls the operation; without sources every client operation counts. */
+/**
+ * Whether the ref's own code calls the operation; without sources every client operation counts. A function
+ * the generated client names itself (a hook or a wrapper around the call) counts too: the ref's code calls the
+ * wrapper, never the function, so its absence from the sources proves nothing.
+ */
 export function isCalled(usage: ClientRefUsage, operation: ClientOperation): boolean {
   if (usage.sourceIdentifiers === undefined || operation.functionName === undefined) return true;
-  return usage.sourceIdentifiers.has(operation.functionName);
+  return (
+    usage.sourceIdentifiers.has(operation.functionName) ||
+    usage.model.referencedFunctions.has(operation.functionName)
+  );
 }
 
 export function findCalls(usage: ClientRefUsage, method: string, path: string): ClientOperation[] {

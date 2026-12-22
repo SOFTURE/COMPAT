@@ -423,7 +423,7 @@ of them enabled; it adds no findings of its own. What each live ref calls also s
 | `clients[].api` | the `openapi` API name this client calls |
 | `clients[].refs` | the live client builds: a list of entries, or one selector on its own (see below) |
 | `clients[].generatedClient` | `{ kind: "typescript", path }`: the generated client, read at every client ref |
-| `clients[].sources` | optional globs of the client's own code; an operation then counts as called only when its client function is referenced there |
+| `clients[].sources` | optional globs of the client's own code; an operation then counts as called only when its client function is referenced there, or by other code of the generated client (a hook or a wrapper around it, such as `useCreatePet` around `createPet`), which the client's code calls instead |
 | `clients[].deployedWith` | optional `"revision"` for a web client deployed with the server: `refs` then only run in tabs opened before the deploy, so a finding every calling ref of which is such a client keeps its class and its message adds `stale bundle only`. The client is also read at the revision for the rollback view (below) |
 
 An entry of `refs` is one of:
