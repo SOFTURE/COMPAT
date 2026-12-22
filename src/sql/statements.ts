@@ -309,6 +309,8 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
  */
 const TSQL_LINE_STATEMENT =
   /(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|IF|ELSE|WHILE|BEGIN|END|PRINT|DECLARE|EXEC|EXECUTE|RAISERROR|THROW|RETURN|COMMIT|ROLLBACK|GO|CREATE|(?:ALTER|DROP)\s+(?:TABLE|VIEW|PROC|PROCEDURE|FUNCTION|TRIGGER|TYPE|SCHEMA|SEQUENCE|SYNONYM)|SET\s+(?:@|IDENTITY_INSERT\b|NOCOUNT\b|XACT_ABORT\b|ANSI_\w+|QUOTED_IDENTIFIER\b|ARITHABORT\b|LANGUAGE\b|DATEFORMAT\b|DEADLOCK_PRIORITY\b|LOCK_TIMEOUT\b|TRANSACTION\b)(?!\s*=))\b/iy;
+/** T-SQL `UPDATE STATISTICS <table>` refreshes the query planner's statistics; it changes no rows. */
+export const TSQL_UPDATE_STATISTICS = /^UPDATE\s+STATISTICS\b/i;
 const CASE_WORD = /(?:CASE|END)\b/iy;
 
 /** Whether the code just before `index`, ignoring whitespace, is the word `THEN` (a `MERGE` clause). */

@@ -725,6 +725,10 @@ A table or column name may hold the placeholder of a migration tool: `${schema}`
 `$(Schema)` (sqlcmd). It is kept as written, so `accept` entries name it that way too. A statement of a kind the rules
 know whose name still cannot be read (`ALTER TABLE :schema.users ...`, `EXEC sp_rename @old, @new`) is `unreadable-sql`.
 
+Renaming a view, function, procedure, type, domain or schema is a `drop-object`: the old name is gone. When a later
+statement gives the old name back, it is `object-redefined`. `DROP EXTENSION`, `DETACH PARTITION` and a renamed
+sequence are `unreadable-sql`, because the script does not show whether an old build needs them.
+
 Statements on a table created by the same set of new migrations are `safe`, unless the base's migrations already left
 that table behind (a guarded `CREATE TABLE` then changes nothing). So are dropping, renaming or changing the type of a
 column that these migrations add, unless the column may be older (`ADD COLUMN IF NOT EXISTS`, an add behind a condition,

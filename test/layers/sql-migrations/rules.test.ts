@@ -169,6 +169,33 @@ describe("matchStatement rules", () => {
     ],
     [
       "postgres",
+      "ALTER TABLE t ADD COLUMN sent_at date CHECK (state <> 'sent' OR sent_at IS NOT NULL)",
+      ["add-column safe t.sent_at"],
+    ],
+    [
+      "postgres",
+      "ALTER TABLE t ADD COLUMN c numeric(10, 2) NOT NULL CHECK (c > 0)",
+      ["add-required-column breaking t.c"],
+    ],
+    ["sqlserver", "ALTER TABLE t ADD Period int NOT NULL", ["add-required-column breaking t.Period"]],
+    ["sqlserver", "ALTER TABLE t ADD PERIOD FOR SYSTEM_TIME (a, b)", []],
+    ["sqlserver", "ALTER TABLE t DROP PERIOD FOR SYSTEM_TIME", []],
+    ["sqlserver", "UPDATE STATISTICS dbo.Users", []],
+    ["postgres", "UPDATE statistics SET a = 1", ["update-data needs-action statistics"]],
+    ["sqlserver", "DROP TABLE Sales..Orders", ["drop-table breaking Sales.dbo.Orders"]],
+    ["postgres", "ALTER VIEW IF EXISTS r.v RENAME TO w", ["drop-object breaking r.v"]],
+    ["postgres", 'ALTER TYPE "Mood" RENAME TO "Mood_old"', ["drop-object breaking Mood"]],
+    ["postgres", "ALTER FUNCTION f(int, numeric(1, 2)) RENAME TO g", ["drop-object breaking f"]],
+    ["postgres", "ALTER VIEW v OWNER TO admin", []],
+    ["postgres", "DROP DOMAIN email", ["drop-object breaking email"]],
+    ["sqlserver", "DROP SYNONYM IF EXISTS dbo.Old", ["drop-object breaking dbo.Old"]],
+    ["postgres", "DROP EXTENSION IF EXISTS citext", ["unreadable-sql needs-action citext"]],
+    ["postgres", "ALTER SEQUENCE a_seq RENAME TO b_seq", ["unreadable-sql needs-action a_seq"]],
+    ["postgres", "ALTER SEQUENCE a_seq OWNED BY t.id", []],
+    ["postgres", "ALTER TABLE t DETACH PARTITION t_2025", ["unreadable-sql needs-action t"]],
+    ["postgres", "ALTER TABLE t ALTER id DROP IDENTITY", ["drop-default needs-action t.id"]],
+    [
+      "postgres",
       "DROP VIEW IF EXISTS order_totals, report.order_lines CASCADE",
       ["drop-object breaking order_totals", "drop-object breaking report.order_lines"],
     ],
@@ -345,6 +372,27 @@ describe("matchStatement wrappers", () => {
     expect(match("BEGIN DROP TABLE t")).toEqual(["nested DROP TABLE t"]);
     expect(match("BEGIN TRANSACTION", "sqlserver")).toEqual([]);
     expect(match("EXCEPTION WHEN duplicate_object THEN null")).toEqual([]);
+  });
+
+  it("starts the body of a DO block at its BEGIN, not at the word in a comment", () => {
+    expect(match("DO $$\n-- Begin with a check\nBEGIN DROP TABLE t; END $$")).toEqual([
+      "nested DROP TABLE t;",
+    ]);
+  });
+
+  it("unwraps a T-SQL statement on the line of its WHILE, ELSE or BEGIN TRANSACTION", () => {
+    expect(match("WHILE 1 = 1 BEGIN DELETE TOP (9) FROM t END", "sqlserver")).toEqual([
+      "nested DELETE TOP (9) FROM t",
+    ]);
+    expect(match("END ELSE DROP TABLE t", "sqlserver")).toEqual(["nested DROP TABLE t"]);
+    expect(match("BEGIN TRAN DROP TABLE t", "sqlserver")).toEqual(["nested DROP TABLE t"]);
+    expect(match("BEGIN TRANSACTION nightly", "sqlserver")).toEqual([]);
+  });
+
+  it("matches the common table expressions that change rows", () => {
+    expect(
+      match("WITH x AS (SELECT 1), m AS (DELETE FROM t RETURNING *) INSERT INTO a SELECT * FROM m"),
+    ).toEqual(["nested DELETE FROM t RETURNING *", "nested INSERT INTO a SELECT * FROM m"]);
   });
 
   it("matches the statement after common table expressions", () => {

@@ -322,6 +322,27 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it("reads a type replaced through renames as a redefinition and ignores the name of the new one", () => {
+    const sql = [
+      "CREATE TYPE \"Status_new\" AS ENUM ('a');",
+      'ALTER TYPE "Status" RENAME TO "Status_old";',
+      'ALTER TYPE "Status_new" RENAME TO "Status";',
+    ];
+    expect(summary(classify([migration("0002", sql.join("\n"))]))).toEqual([
+      "object-redefined needs-action 0002: Status",
+    ]);
+  });
+
+  it("reports the rename of a view that CREATE OR REPLACE may have found", () => {
+    const sql = "CREATE OR REPLACE VIEW v AS SELECT 1;\nALTER VIEW v RENAME TO w;";
+    expect(summary(classify([migration("0002", sql)]))).toEqual(["drop-object breaking 0002: v"]);
+  });
+
+  it("gives no finding for a temp table named with its database", () => {
+    const sql = "DROP TABLE IF EXISTS tempdb..#x";
+    expect(classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" })).toEqual([]);
+  });
+
   it("reports every view of a DROP list that is not created again", () => {
     const items = classify([migration("0002", "DROP VIEW a, b;\nCREATE VIEW a AS SELECT 1;")]);
     expect(summary(items)).toEqual(["object-redefined needs-action 0002: a", "drop-object breaking 0002: b"]);

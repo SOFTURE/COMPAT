@@ -29,6 +29,7 @@ beforeAll(async () => {
         "src/Dup/B.cs": "enum Twin { One }",
         "web/status.ts": 'export enum Status { Draft = "draft" }',
         "web/readme.md": "enum Fake { X }",
+        "web/kept.ts": "export enum Kept { A }",
         "more/Domain/Kind.cs": "enum Kind { A, Gone }",
         "more/Old/Moved.cs": "enum Moved { A, Gone }",
         "more/Lost.cs": "public enum Lost { A, Gone }",
@@ -46,6 +47,8 @@ beforeAll(async () => {
         "web/status.ts": 'export enum Status { Draft = "draft", Live = "live" }',
         "more/Domain/Kind.cs": "enum Kind\n{\n#if LEGACY\n    Gone,\n#endif\n    A,\n}",
         "more/Ui/Kind.cs": "enum Kind { A }",
+        "web/kept.ts": "export enum Kept { A, B }",
+        "web/old.ts": "/*\nexport enum Kept { A }\nexport enum Gone { A }\n*/\nexport enum Other { A }",
         "more/Old/Moved.cs": null,
         "more/New/Moved.cs": "enum Moved { A }",
         // Invalid C#: the unclosed raw string swallows the rest of the file for the scanner.
@@ -302,6 +305,17 @@ describe("persisted-enums layer", () => {
         status: "failed",
         error:
           'enum "Lost": cannot be read at v2: more/Lost.cs: "enum Lost" at line 2 was not recognised by the parser',
+      });
+    });
+
+    it("ignores a commented-out declaration only while the enum is declared elsewhere", async () => {
+      const kept = await run({ sources: "web/*.ts", enums: [named("Kept")] });
+      expect(brief(kept)).toEqual([["enum-member-added", "rollback-risk", "Kept.B"]]);
+      const gone = await run({ sources: "web/*.ts", enums: [named("Gone")] });
+      expect(gone).toMatchObject({
+        status: "failed",
+        error:
+          'enum "Gone": cannot be read at v2: web/old.ts: "enum Gone" at line 3 was not recognised by the parser',
       });
     });
 

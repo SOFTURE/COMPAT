@@ -12,8 +12,8 @@ const PLACEHOLDER = "\\$\\{[^{}\\s]+\\}|\\$\\([^()\\s]+\\)";
  */
 export const IDENTIFIER_PATTERN = `(?:"(?:[^"]|"")+"|\\[(?:[^\\]]|\\]\\])+\\]|\`[^\`]+\`|(?:[A-Za-z_#@\\u0080-\\uffff]|\\$\\w+\\$|${PLACEHOLDER})(?:[\\w$#@\\u0080-\\uffff]|${PLACEHOLDER})*)`;
 
-/** A possibly qualified name (`table`, `schema.table`, `db.schema.table`). A regular-expression source without groups. */
-export const NAME_PATTERN = `${IDENTIFIER_PATTERN}(?:\\s*\\.\\s*${IDENTIFIER_PATTERN}){0,2}`;
+/** A possibly qualified name (`table`, `schema.table`, `db.schema.table`, T-SQL `db..table`). A regular-expression source without groups. */
+export const NAME_PATTERN = `${IDENTIFIER_PATTERN}(?:\\s*\\.\\s*(?:\\.\\s*)?${IDENTIFIER_PATTERN}){0,2}`;
 
 const DEFAULT_SCHEMA: Record<SqlDialect, string> = { postgres: "public", sqlserver: "dbo" };
 
@@ -37,8 +37,10 @@ export function unquoteIdentifier(raw: string): string {
 }
 
 export function parseName(raw: string, dialect: SqlDialect): SqlName {
-  const parts = [...raw.matchAll(new RegExp(IDENTIFIER_PATTERN, "g"))].map((match) =>
-    unquoteIdentifier(match[0]),
+  // `db..table` leaves the schema out, which means the default one.
+  const partPattern = new RegExp(`${IDENTIFIER_PATTERN}|\\.\\s*(?=\\.)`, "g");
+  const parts = [...raw.matchAll(partPattern)].map(([part]) =>
+    part.startsWith(".") ? DEFAULT_SCHEMA[dialect] : unquoteIdentifier(part),
   );
   const objectParts = parts.slice(-2);
   const qualified = objectParts.length === 1 ? [DEFAULT_SCHEMA[dialect], ...objectParts] : objectParts;

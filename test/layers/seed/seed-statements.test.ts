@@ -238,6 +238,19 @@ describe("readSeedStatements: guards and blocks", () => {
     expect(upsert.action).toBe("ON CONFLICT (ID) DO UPDATE SET A = EXCLUDED.A");
   });
 
+  it("starts a DO body at its BEGIN, not at the word in a comment", () => {
+    const sql =
+      "DO $$\nDECLARE n int; -- where to begin, don't change\nBEGIN\n  INSERT INTO t (id) VALUES (1) ON CONFLICT DO NOTHING;\nEND $$;";
+    expect(readRows(sql).line).toBe(4);
+  });
+
+  it("does not read UPDATE STATISTICS as a write", () => {
+    expect(readSeedStatements("UPDATE STATISTICS dbo.Users;", "sqlserver")).toEqual([]);
+    expect(readSeedStatements("UPDATE statistics SET a = 1;", "postgres")).toMatchObject([
+      { kind: "update" },
+    ]);
+  });
+
   it("reads past a nested block with its own EXCEPTION in a DO body", () => {
     const statements = readSeedStatements(
       [

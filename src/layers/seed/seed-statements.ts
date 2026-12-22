@@ -10,10 +10,12 @@ import {
   createLineIndex,
   findClosingParen,
   findNextTsqlStatement,
+  maskComments,
   maskLiterals,
   type SqlDialect,
   splitStatements,
   splitTopLevel,
+  TSQL_UPDATE_STATISTICS,
 } from "../../sql/statements.js";
 
 /**
@@ -241,7 +243,8 @@ function findTopLevelWord(text: string, word: RegExp, dialect: SqlDialect): numb
  * block. Nested `BEGIN ... END` blocks and `CASE ... END` expressions are counted, so an inner
  * `EXCEPTION` does not cut the body short.
  */
-function getDoBody(body: string, dialect: SqlDialect): { text: string; offset: number } | null {
+function getDoBody(source: string, dialect: SqlDialect): { text: string; offset: number } | null {
+  const body = maskComments(source, dialect);
   const begin = /\bBEGIN\b/i.exec(body);
   if (!begin) return null;
   const start = begin.index + begin[0].length;
@@ -550,6 +553,7 @@ function readPieceHead(reader: Reader, { piece, inlineGuard }: GuardedPiece): Gu
       readPiece(reader, { sql: sql.slice(0, next).trimEnd(), line: piece.line }, inlineGuard);
       return continueAfter(next);
     }
+    if (TSQL_UPDATE_STATISTICS.test(sql)) return null;
   }
   const guard = inlineGuard ?? getGuard(reader);
   const dynamic = findDynamicSql(sql, dialect, reader.depth > 0);

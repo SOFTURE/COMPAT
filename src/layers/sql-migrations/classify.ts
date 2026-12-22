@@ -89,8 +89,10 @@ type ClassifyOptions = {
 
 type LocatedMatch = { match: RuleMatch | SequenceReset | DefaultChange; line: number; order: number };
 
-/** Statement positions across all new migrations of a source, and where each object is defined. */
-type Walk = { order: number; definedAt: Map<string, number> };
+/** Statement positions across all new migrations of a source, where each object is defined, and which ones are new. */
+type Walk = { order: number; definedAt: Map<string, number>; newObjects: Set<string> };
+
+const createWalk = (): Walk => ({ order: 0, definedAt: new Map(), newObjects: new Set() });
 
 /** Matches every statement of one migration in order, unwrapping nested SQL. */
 function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): LocatedMatch[] {
@@ -109,7 +111,11 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     walk.order += 1;
     const defaultChanges = matchDefaultChanges(statement.sql, dialect);
     const defined = getDefinedObject(statement.sql, dialect);
-    if (defined !== null) walk.definedAt.set(defined, walk.order);
+    if (defined !== null) {
+      walk.definedAt.set(defined.key, walk.order);
+      // In a `DO` block a condition or an exception handler may let the statement meet an existing object.
+      if (defined.isNew && depth === 0) walk.newObjects.add(defined.key);
+    }
     if (dialect === "sqlserver" && TSQL_CHECK.test(statement.sql)) {
       for (const word of getWords(statement.sql)) checkedWords.add(word);
     }
@@ -124,6 +130,9 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
         if (match.kind === "rule" && match.mayExist === false && isGuarded(match.column ?? "", depth)) {
           match.mayExist = true;
         }
+        // No old build uses the first name of an object that these migrations create.
+        if (match.kind === "rule" && match.isRename && walk.newObjects.has(match.droppedObject ?? ""))
+          continue;
         if (!isSessionTable(match.table, dialect)) located.push({ match, line, order: walk.order });
       } else if (depth < MAX_NESTING) {
         const nestedLine =
@@ -157,7 +166,7 @@ function countNewlines(text: string): number {
 /** Keys of the tables that these migrations, given in run order, create and do not drop or rename again. */
 export function getCreatedTables(migrations: Migration[], dialect: SqlDialect): Set<string> {
   const tables = new Set<string>();
-  const walk: Walk = { order: 0, definedAt: new Map() };
+  const walk = createWalk();
   for (const migration of migrations) {
     for (const { match } of matchMigration(migration, dialect, walk)) {
       if (match.kind !== "rule" || match.table === null) continue;
@@ -187,7 +196,7 @@ export function getBaseExplicitIds(
     tables.set(key, created);
     return created;
   };
-  const walk: Walk = { order: 0, definedAt: new Map() };
+  const walk = createWalk();
   for (const migration of migrations) {
     for (const { match, line } of matchMigration(migration, dialect, walk)) {
       if (match.kind === "sequence-reset") {
@@ -239,7 +248,7 @@ const NEW_OBJECT_ACTIONS: Record<Exclude<RuleId, AdditiveRuleId>, string> = {
   "merge-data": "merges rows into",
   "insert-explicit-id": "inserts rows with explicit ids into",
   "object-redefined": "drops and creates again",
-  "unreadable-sql": "has a statement with a name that cannot be read:",
+  "unreadable-sql": "runs a statement to check by hand on",
 };
 
 type MergedInsert = {
@@ -262,7 +271,7 @@ type LocatedSequenceReset = { reset: SequenceReset; line: number; order: number 
  * A column added NOT NULL with a default that a later statement drops is a required column.
  */
 export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[] {
-  const walk: Walk = { order: 0, definedAt: new Map() };
+  const walk = createWalk();
   const matched = options.migrations.map((migration) => ({
     migration,
     matches: matchMigration(migration, options.dialect, walk),
@@ -406,7 +415,8 @@ function getFindingMessage(id: RuleId, match: RuleMatch, newObject: NewObject): 
     return describeNewObjectFinding(id, match.object, newObject);
   }
   if (id === "object-redefined") {
-    return `drops and creates ${match.object} again: old builds get the new definition; check that it still gives them what they expect`;
+    const action = match.isRename ? "renames" : "drops";
+    return `${action} and creates ${match.object} again: old builds get the new definition; check that it still gives them what they expect`;
   }
   return match.message;
 }

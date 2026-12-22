@@ -10,10 +10,12 @@ import {
 } from "../../sql/identifiers.js";
 import {
   findClosingParen,
+  maskComments,
   maskLiterals,
   type SqlDialect,
   splitStatements,
   splitTopLevel,
+  TSQL_UPDATE_STATISTICS,
 } from "../../sql/statements.js";
 
 export const RULE_CLASSES = {
@@ -69,8 +71,10 @@ export type RuleMatch = {
   renamedColumn?: string;
   /** `rename-table` only: the new name. */
   renamedTo?: SqlName;
-  /** `drop-object` only: the key of the dropped object, to recognise a redefinition. */
+  /** `drop-object` only: the key of the dropped or renamed object, to recognise a redefinition. */
   droppedObject?: string;
+  /** `drop-object` only: the statement renames the object. */
+  isRename?: boolean;
   /** `insert-explicit-id` only: what was inserted, so inserts into one table can be merged. */
   explicitIds?: ExplicitIds;
 };
@@ -138,9 +142,17 @@ const NOT_A_NAME = "(?!IF\\s+EXISTS\\b|ONLY\\s)";
 const DROP_TABLE = pattern(
   `^DROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME}(?:\\s*,\\s*${NAME})*)`,
 );
-const OBJECT_KIND = "MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|PROC|TYPE|SEQUENCE|SCHEMA";
+const OBJECT_KIND = "MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|PROC|TYPE|SEQUENCE|SCHEMA|DOMAIN|SYNONYM";
 const DROP_OBJECT = pattern(
   `^DROP\\s+(${OBJECT_KIND})\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(?=${NAME})(.*)$`,
+);
+/** Renames whose old name an old build may use; a sequence is left out, because its table finds it by id. */
+const OBJECT_RENAME = pattern(
+  `^ALTER\\s+(MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|TYPE|SCHEMA|DOMAIN)\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME})(?:\\s*\\(.*\\))?\\s+RENAME\\s+TO\\s+(${IDENT})`,
+);
+/** Statements that may harm an old build in a way no rule judges. */
+const UNJUDGED = pattern(
+  `^(?:(DROP)\\s+(EXTENSION)\\s+(?:IF\\s+EXISTS\\s+)?|(ALTER)\\s+(SEQUENCE)\\s+(?:IF\\s+EXISTS\\s+)?(?=${NAME}\\s+RENAME\\s+TO\\b))${NOT_A_NAME}(${NAME})`,
 );
 const TRUNCATE = pattern(`^TRUNCATE\\s+(?:TABLE\\s+)?(?=(?:ONLY\\s+)?${NOT_A_NAME}${NAME})(.*)$`);
 /** One item of a comma-separated list of names; an argument list, `*` or `CASCADE` may follow the name. */
@@ -179,6 +191,8 @@ const DEFINED_OBJECT = pattern(
 /** Words that start the statement a T-SQL `IF <condition>` runs. */
 const TSQL_STATEMENT_START =
   /^(?:BEGIN|SET|EXEC|EXECUTE|INSERT|UPDATE|DELETE|MERGE|ALTER|CREATE|DROP|TRUNCATE|SELECT|PRINT|THROW|RAISERROR|RETURN|DECLARE)\b/i;
+/** What may stand before a statement on the same line: the end of an `IF` block with `ELSE`, or the start of a transaction. */
+const TSQL_INLINE_OPENER = /^(?:END\s+ELSE|BEGIN\s+TRAN(?:SACTION)?)\s+/i;
 /** Statements of dynamic SQL that no rule reports, however the unknown parts read. */
 const HARMLESS_DYNAMIC_SQL =
   /^(?:SELECT|INSERT|CREATE|GRANT|REVOKE|DENY|COMMENT|ANALYZE|VACUUM|REINDEX|REFRESH|(?:ALTER|DROP)\s+(?:INDEX|STATISTICS|TRIGGER|POLICY|ROLE|DATABASE|DEFAULT\s+PRIVILEGES)|ALTER\s+TABLE\s.*\s(?:DROP\s+CONSTRAINT|VALIDATE\s+CONSTRAINT|OWNER\s+TO|ENABLE|DISABLE|SET\s*\())\b/is;
@@ -223,15 +237,30 @@ function unreadableName(subject: string, table: SqlName | null = null): RuleMatc
   );
 }
 
+/** The text with everything inside parentheses blanked, the outer parentheses kept. */
+function blankParentheses(text: string): string {
+  let depth = 0;
+  let blanked = "";
+  for (const char of text) {
+    if (char === ")") depth -= 1;
+    blanked += depth > 0 ? " " : char;
+    if (char === "(") depth += 1;
+  }
+  return blanked;
+}
+
 function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleMatch[] {
   const constraint = pattern(
-    `^(?:CONSTRAINT\\s+${IDENT}\\s+)?(PRIMARY\\s+KEY|UNIQUE|FOREIGN\\s+KEY|CHECK|EXCLUDE|DEFAULT|PERIOD)\\b`,
+    `^(?:CONSTRAINT\\s+${IDENT}\\s+)?(PRIMARY\\s+KEY|UNIQUE|FOREIGN\\s+KEY|CHECK|EXCLUDE|DEFAULT|PERIOD\\s+FOR)\\b`,
   ).exec(body);
-  if (/^(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE|DEFAULT|PERIOD)\b/i.test(body) && !constraint)
+  if (
+    /^(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE|DEFAULT|PERIOD\s+FOR)\b/i.test(body) &&
+    !constraint
+  )
     return [];
   if (constraint) {
     const kind = (constraint[1] as string).replace(/\s+/g, " ").toUpperCase();
-    if (kind === "DEFAULT" || kind === "PERIOD") return [];
+    if (kind === "DEFAULT" || kind === "PERIOD FOR") return [];
     return [
       rule(
         "add-constraint",
@@ -245,8 +274,8 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
   if (!column) return [unreadableName("ALTER TABLE ... ADD", table)];
   const name = column[1] as string;
   const object = columnObject(table, name);
-  // Keywords inside strings or quoted names (`COLLATE "default"`, `CHECK (c <> 'NOT NULL')`) do not count.
-  const definition = maskLiterals(column[2] as string, dialect);
+  // Keywords inside strings, quoted names or parentheses (`COLLATE "default"`, `CHECK (c IS NOT NULL)`) do not count.
+  const definition = blankParentheses(maskLiterals(column[2] as string, dialect));
   const mayExist = /^(?:COLUMN\s+)?IF\s+NOT\s+EXISTS\b/i.test(body);
   const isRequired = /\bNOT\s+NULL\b|\bPRIMARY\s+KEY\b/i.test(definition);
   const hasValue =
@@ -333,6 +362,15 @@ function matchColumnChange(table: SqlName, action: string, dialect: SqlDialect):
       }),
     ];
   }
+  if (/^DROP\s+IDENTITY\b/i.test(change)) {
+    return [
+      columnRule("drop-default", {
+        table,
+        column,
+        message: `drops the identity of ${object}: inserts by old builds that do not set it fail`,
+      }),
+    ];
+  }
   return [];
 }
 
@@ -348,7 +386,7 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
       matches.push(...matchAddition(table, action.replace(/^ADD\s+/i, ""), dialect));
     } else if (/^DROP\s+CONSTRAINT\b/i.test(action)) {
       verb = "drop-constraint";
-    } else if (/^DROP\s+(?:PRIMARY|FOREIGN|INDEX|PERIOD|SYSTEM)\b/i.test(action)) {
+    } else if (/^DROP\s+(?:PRIMARY|FOREIGN|INDEX|PERIOD\s+FOR|SYSTEM)\b/i.test(action)) {
       verb = "other";
     } else if (/^DROP\b/i.test(action)) {
       verb = "drop-column";
@@ -393,6 +431,10 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
           renamedColumn,
         });
       }
+    } else if (/^DETACH\s+PARTITION\b/i.test(action)) {
+      verb = "other";
+      const message = `detaches a partition of ${table.display}: check that no old build needs its rows there`;
+      matches.push(rule("unreadable-sql", table, table.display, message));
     } else if (/^SET\s+SCHEMA\b/i.test(action)) {
       verb = "other";
       matches.push(
@@ -648,6 +690,18 @@ function readListedNames(list: string, dialect: SqlDialect): (SqlName | null)[] 
   return names;
 }
 
+function matchObjectRename(match: RegExpExecArray, dialect: SqlDialect): RuleMatch {
+  const kind = (match[1] as string).replace(/\s+/g, " ").toLowerCase();
+  const name = parseName(match[2] as string, dialect);
+  const target = unquoteIdentifier(match[3] as string);
+  const message = `renames ${kind} ${name.display} to ${target}: old builds still use the old name`;
+  return {
+    ...rule("drop-object", null, name.display, message),
+    droppedObject: getObjectKey(kind, name),
+    isRename: true,
+  };
+}
+
 function getObjectKey(kind: string, name: SqlName): string {
   return `${kind
     .replace(/\s+/g, " ")
@@ -656,20 +710,29 @@ function getObjectKey(kind: string, name: SqlName): string {
 }
 
 /**
- * The key of the view, function, procedure, type, sequence or schema that a `CREATE` statement
- * defines, comparable with `RuleMatch.droppedObject`; `null` for any other statement.
+ * The view, function, type or other object that a `CREATE` statement defines, or that takes a new name;
+ * `null` for any other statement. `key` is comparable with `RuleMatch.droppedObject`. `isNew`: the
+ * statement only succeeds when no such object exists.
  */
-export function getDefinedObject(sql: string, dialect: SqlDialect): string | null {
-  const match = DEFINED_OBJECT.exec(sql);
-  return match ? getObjectKey(match[1] as string, parseName(match[2] as string, dialect)) : null;
+export function getDefinedObject(sql: string, dialect: SqlDialect): { key: string; isNew: boolean } | null {
+  const created = DEFINED_OBJECT.exec(sql);
+  if (created) {
+    const key = getObjectKey(created[1] as string, parseName(created[2] as string, dialect));
+    return { key, isNew: !/^CREATE\s+(?:OR\s|(?:MATERIALIZED\s+)?\w+\s+IF\s+NOT\s)/i.test(sql) };
+  }
+  const renamed = dialect === "postgres" ? OBJECT_RENAME.exec(sql) : null;
+  if (!renamed) return null;
+  const { parts } = parseName(renamed[2] as string, dialect);
+  const target = parseName([...parts.slice(0, -1).map((part) => `"${part}"`), renamed[3]].join("."), dialect);
+  return { key: getObjectKey(renamed[1] as string, target), isNew: false };
 }
 
 /**
- * For a T-SQL `IF <condition> <statement>`, the statement (without a wrapping `BEGIN ... END`) and
+ * For a T-SQL `IF <condition> <statement>` or `WHILE <condition> <statement>`, the statement (without a wrapping `BEGIN ... END`) and
  * its offset; `null` when `sql` is not such a statement.
  */
 function getTsqlIfBody(sql: string): { sql: string; offset: number } | null {
-  if (!/^IF\b/i.test(sql)) return null;
+  if (!/^(?:IF|WHILE)\b/i.test(sql)) return null;
   let depth = 0;
   let index = 2;
   while (index < sql.length) {
@@ -700,7 +763,8 @@ function getTsqlIfBody(sql: string): { sql: string; offset: number } | null {
 }
 
 /** The body of a `DO` block: between its first `BEGIN` and its last `END`. */
-function getDoBody(body: string): { text: string; offset: number } | null {
+function getDoBody(source: string): { text: string; offset: number } | null {
+  const body = maskComments(source, "postgres");
   const begin = /\bBEGIN\b/i.exec(body);
   if (!begin) return null;
   const start = begin.index + begin[0].length;
@@ -710,35 +774,46 @@ function getDoBody(body: string): { text: string; offset: number } | null {
   return { text: body.slice(start, end), offset: start };
 }
 
+/** Statements that may stand in a common table expression and change rows. */
+const CTE_WRITE = /^\s*(?:INSERT|UPDATE|DELETE|MERGE)\b/i;
+
 /**
- * For `WITH name AS (...)[, ...] <statement>`, the statement after the common table expressions
- * and its offset; `null` when `sql` does not start that way.
+ * For `WITH name AS (...)[, ...] <statement>`, the common table expressions that change rows and the
+ * statement after them, each with its offset; `null` when `sql` does not start that way.
  */
-function getStatementAfterCte(sql: string, dialect: SqlDialect): { sql: string; offset: number } | null {
+function getCteStatements(sql: string, dialect: SqlDialect): { sql: string; offset: number }[] | null {
   const head = /^WITH\s+(?:RECURSIVE\s+)?/i.exec(sql);
   if (!head) return null;
   let index = head[0].length;
+  const statements: { sql: string; offset: number }[] = [];
   const cte = pattern(`^${IDENT}\\s*(?:\\([^)]*\\)\\s*)?AS\\s*(?:NOT\\s+)?(?:MATERIALIZED\\s+)?\\(`);
   for (;;) {
     const start = cte.exec(sql.slice(index));
     if (!start) return null;
-    const close = findClosingParen(sql, index + start[0].length - 1, dialect);
+    const offset = index + start[0].length;
+    const close = findClosingParen(sql, offset - 1, dialect);
     if (close === -1) return null;
+    const body = sql.slice(offset, close);
+    if (CTE_WRITE.test(body)) statements.push({ sql: body, offset });
     const after = /^\s*(,)?\s*/.exec(sql.slice(close + 1)) as RegExpExecArray;
     index = close + 1 + after[0].length;
-    if (after[1] === undefined) return { sql: sql.slice(index), offset: index };
+    if (after[1] === undefined) return [...statements, { sql: sql.slice(index), offset: index }];
   }
 }
 
 /**
- * Procedural wrappers whose inner statement is matched again: a T-SQL `IF <condition>`, `ELSE`,
- * `BEGIN <statement>`; in PL/pgSQL `IF ... THEN`, `ELSIF ... THEN`, `ELSE`, `BEGIN <statement>` and
+ * Procedural wrappers whose inner statement is matched again: a T-SQL `IF <condition>`,
+ * `WHILE <condition>`, `ELSE`, `BEGIN <statement>`, `BEGIN TRANSACTION <statement>`; in PL/pgSQL `IF ... THEN`, `ELSIF ... THEN`, `ELSE`, `BEGIN <statement>` and
  * `FOR ... LOOP`.
  */
 function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; offset: number } | null {
   if (dialect === "sqlserver") {
     const body = getTsqlIfBody(sql);
     if (body !== null) return body;
+    const opener = TSQL_INLINE_OPENER.exec(sql)?.[0].length ?? 0;
+    if (opener > 0 && TSQL_STATEMENT_START.test(sql.slice(opener))) {
+      return { sql: sql.slice(opener), offset: opener };
+    }
   } else {
     const opener = /^(?:IF|ELSIF|ELSEIF)\b.*?\bTHEN\b\s*/is.exec(sql);
     if (opener) return { sql: sql.slice(opener[0].length), offset: opener[0].length };
@@ -795,8 +870,10 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   }
   // A PL/pgSQL exception handler (`EXCEPTION WHEN ... THEN`) only runs when the block failed.
   if (dialect === "postgres" && /^EXCEPTION\b/i.test(sql)) return [];
-  const wrapped = getWrappedStatement(sql, dialect) ?? getStatementAfterCte(sql, dialect);
+  const wrapped = getWrappedStatement(sql, dialect);
   if (wrapped !== null) return [{ kind: "nested", ...wrapped }];
+  const cteStatements = getCteStatements(sql, dialect);
+  if (cteStatements !== null) return cteStatements.map((statement) => ({ kind: "nested", ...statement }));
   const dynamic = findDynamicSql(sql, dialect, context.isNested === true);
   if (dynamic) return matchDynamicSql(dynamic, dialect, context);
   if (dialect === "postgres") {
@@ -857,6 +934,15 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
     });
   }
   if (dialect === "postgres") {
+    const objectRename = OBJECT_RENAME.exec(sql);
+    if (objectRename) return [matchObjectRename(objectRename, dialect)];
+    const unjudged = UNJUDGED.exec(sql);
+    if (unjudged) {
+      const action = unjudged[1] === undefined ? "renames sequence" : "drops extension";
+      const { display } = parseName(unjudged[5] as string, dialect);
+      const message = `${action} ${display}: check by hand that no old build uses it`;
+      return [rule("unreadable-sql", null, display, message)];
+    }
     const reset = matchSequenceReset(sql, dialect);
     if (reset !== null) return [reset];
   }
@@ -905,6 +991,7 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
       return rule("truncate", name, name.display, message);
     });
   }
+  if (dialect === "sqlserver" && TSQL_UPDATE_STATISTICS.test(sql)) return [];
   const update = UPDATE.exec(sql);
   if (update) {
     const name = parseName(update[1] as string, dialect);

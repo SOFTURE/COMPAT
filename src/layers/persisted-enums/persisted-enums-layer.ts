@@ -15,7 +15,7 @@ import { type AddedStringMember, refineSeedFindings } from "./refine-seed.js";
 
 export const EXPOSED_ADDED_ID = "enum-member-exposed-added";
 
-import type { SourceLanguage } from "./tokenize.js";
+import { type SourceLanguage, tokenize } from "./tokenize.js";
 
 export const PERSISTED_ENUMS_LAYER = "persisted-enums";
 
@@ -49,13 +49,16 @@ type Target = {
 
 type Located = { path: string; declaration: EnumDeclaration };
 
-/** A file where an enum is declared but the parser could not read it. */
-type Unreadable = { path: string; reason: string };
+/**
+ * A file where an enum is declared but the parser could not read it. `isInComment`: the declaration seems to
+ * be commented out, so it counts only when the enum is declared nowhere else.
+ */
+type Unreadable = { path: string; reason: string; isInComment?: boolean };
 
 /** Every enum declared in the source files of one ref, by simple name, and those the parser could not read. */
 type SourceIndex = { byName: Map<string, Located[]>; unreadable: Map<string, Unreadable[]> };
 
-/** A declaration-looking line (`public enum Status`, `export const enum Status`), comments excluded. */
+/** A declaration-looking line (`public enum Status`, `export const enum Status`), also inside a block comment. */
 const DECLARATION_LINE =
   /^[ \t]*(?:(?:public|internal|private|protected|file|new|export|declare|const)[ \t]+)*enum[ \t]+@?([A-Za-z_][A-Za-z0-9_]*)\b/gm;
 
@@ -327,17 +330,28 @@ async function indexSources(options: IndexOptions): Promise<Result<{ index: Sour
       ...parsed.declarations.map((declaration) => declaration.name),
       ...parsed.failures.map((failure) => failure.name),
     ]);
+    let comments: [number, number][] | undefined;
     for (const match of content.value.matchAll(DECLARATION_LINE)) {
       const name = match[1] as string;
       if (seen.has(name)) continue;
       seen.add(name);
+      comments ??= findComments(content.value, getLanguage(path) as SourceLanguage);
+      const { index: offset } = match;
       addUnreadable(name, {
         path,
+        isInComment: comments.some(([start, end]) => start <= offset && offset < end),
         reason: `"enum ${name}" at line ${getLineAt(content.value, match.index)} was not recognised by the parser`,
       });
     }
   }
   return ok({ index, ignored: paths.length - parseable.length });
+}
+
+/** `[start, end)` of every comment of a source file. */
+function findComments(text: string, language: SourceLanguage): [number, number][] {
+  const comments: [number, number][] = [];
+  tokenize(text, language, (start, end) => comments.push([start, end]));
+  return comments;
 }
 
 /**
@@ -389,6 +403,7 @@ function locate(target: Target, index: SourceIndex, tree: RefTree): Result<Locat
     candidates = allCandidates;
     unreadable = allUnreadable;
   }
+  if (candidates.length > 0) unreadable = unreadable.filter((entry) => entry.isInComment !== true);
   if (unreadable.length > 0) {
     const reasons = unreadable.map((entry) => `${entry.path}: ${entry.reason}`).join("; ");
     const hint =
