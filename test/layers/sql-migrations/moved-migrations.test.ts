@@ -291,6 +291,7 @@ describe("sql-migrations: migrations in another folder", () => {
       "migration-removed needs-action V2__drop.sql",
     ]);
     expect(findings[1]?.message).toContain("is in another folder of the revision, unchanged");
+    expect(findings[1]?.message).toContain("if production has not run it");
     expect(notes).toEqual(['source "app": 1 new migration(s), 1 statement(s) read']);
   });
 

@@ -101,7 +101,9 @@ const MERGE = pattern(
 );
 const UPDATE = pattern(`^UPDATE\\s+${TOP}(?:ONLY\\s+)?(${NAME})`);
 const DELETE = pattern(`^DELETE\\s+${TOP}(?:FROM\\s+)?(?:ONLY\\s+)?(${NAME})`);
-const TRUNCATE = pattern(`^TRUNCATE\\s+(?:TABLE\\s+)?(?:ONLY\\s+)?(${NAME})`);
+const TRUNCATE = pattern(`^TRUNCATE\\s+(?:TABLE\\s+)?(?=(?:ONLY\\s+)?${NAME})`);
+/** One table of the list of a `TRUNCATE`; `RESTART IDENTITY CASCADE` may follow the last one. */
+const TRUNCATED_TABLE = pattern(`^(?:ONLY\\s+)?(${NAME})(?:\\s*\\*)?`);
 const DO_BLOCK = pattern("^DO\\s+(?:LANGUAGE\\s+\\w+\\s+)?(\\$\\w*\\$)(.*)\\1(?:\\s+LANGUAGE\\s+\\w+)?$");
 const ON_CONFLICT = pattern("\\bON\\s+CONFLICT\\b(.*?)\\bDO\\s+(UPDATE|NOTHING)\\b");
 const WHERE_NOT_EXISTS = pattern("\\bWHERE\\s+NOT\\s+EXISTS\\s*\\(");
@@ -452,10 +454,9 @@ function readWrite(piece: Piece, guard: string | null, dialect: SqlDialect): See
   if (insert) return readInsert(piece, insert, guard, dialect);
   const merge = MERGE.exec(sql);
   if (merge) return readMerge(piece, merge, dialect);
-  const simple: [RegExp, "update" | "delete" | "truncate"][] = [
+  const simple: [RegExp, "update" | "delete"][] = [
     [UPDATE, "update"],
     [DELETE, "delete"],
-    [TRUNCATE, "truncate"],
   ];
   for (const [regex, kind] of simple) {
     const found = regex.exec(sql);
@@ -465,6 +466,22 @@ function readWrite(piece: Piece, guard: string | null, dialect: SqlDialect): See
     }
   }
   return null;
+}
+
+/** One statement for every table that a `TRUNCATE` empties; `null` for any other statement. */
+function readTruncate({ sql, line }: Piece, dialect: SqlDialect): SeedStatement[] | null {
+  const head = TRUNCATE.exec(sql)?.[0];
+  if (head === undefined) return null;
+  const items = splitTopLevel(sql.slice(head.length), dialect);
+  const tables = items.map((item) => ({ item, match: TRUNCATED_TABLE.exec(item) }));
+  const last = tables.at(-1);
+  const options = last?.item.slice(last.match?.[0].length ?? last.item.length) ?? "";
+  return tables.map(({ item, match }): SeedStatement => {
+    if (match === null) return { kind: "unknown-write", text: normalizeSql(head + item, dialect), line };
+    const table = parseName(match[1] as string, dialect);
+    // Each table with the options of the statement, so another table in the list changes nothing for this one.
+    return { kind: "truncate", table, text: normalizeSql(head + match[0] + options, dialect), line };
+  });
 }
 
 /** State shared by the statements of one sequence (a script, or one `DO` body). */
@@ -570,6 +587,11 @@ function readPieceHead(reader: Reader, { piece, inlineGuard }: GuardedPiece): Gu
   if (dialect === "postgres" && /^COPY\b/i.test(sql) && findTopLevelWord(sql, /^FROM\b/i, dialect) !== -1) {
     // `COPY ... FROM` loads rows from a file or the client that the seed layer cannot see.
     pushUnknownWrite(reader, piece);
+    return null;
+  }
+  const truncated = readTruncate(piece, dialect);
+  if (truncated) {
+    reader.out.push(...truncated);
     return null;
   }
   const write = readWrite(piece, guard, dialect);

@@ -235,7 +235,7 @@ const CHANGE_MESSAGES: Record<ChangedMigration["kind"], string> = {
   rerun:
     "a repeatable migration that the base already had was edited, so the deploy runs it again; its new statements have findings of their own, but check by hand that every definition it replaces still gives old builds what they expect",
   moved:
-    "a migration that the base had is in another folder of the revision, unchanged; it counts as one that production already ran, but a tool that knows migrations by their path may refuse the release or run it again",
+    "a migration that the base had is in another folder of the revision, unchanged; it counts as one that production already ran, but a tool that knows migrations by their path may refuse the release or run it again; if production has not run it (a folder of changes for a later release), check by hand what its statements do",
   removed:
     "a migration that the base had is gone from the revision; production already ran it, and tools that check the applied migrations may refuse the release",
 };

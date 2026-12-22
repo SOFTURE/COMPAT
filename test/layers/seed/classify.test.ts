@@ -94,25 +94,42 @@ describe("classifySeedFile: rows", () => {
     ]);
   });
 
-  it.each(["TRUNCATE t;", "TRUNCATE TABLE t;", "DELETE FROM t;"])(
-    "compares rows that the seed inserts again after %s as overwritten or deleted",
-    (clear) => {
-      const seed = (...tuples: string[]) => `${clear}\nINSERT INTO t (id, name) VALUES ${tuples.join(", ")};`;
-      const findings = classify(
-        seed("(1, 'a')", "(2, 'b')", "(3, 'c')"),
-        seed("(1, 'a')", "(2, 'z')", "(4, 'd')"),
-      );
-      const refill = "a seed that deletes every row and inserts its own again";
-      expect(
-        findings.map(({ finding }) => [finding.id, finding.class, finding.message.split(/[;:]/)[0]]),
-      ).toEqual([
-        ["row-changed", "needs-action", `changes 1 row(s) of t (id 2) in ${refill}`],
-        ["row-added", "safe", `adds 1 row(s) to t (id 4) in ${refill}`],
-        ["row-deleted", "needs-action", `drops 1 row(s) of t (id 3) from ${refill}`],
-      ]);
-      expect(findings[2]?.finding.evidence).toEqual([{ ...revisionTree, path: "db/seed.sql", line: 1 }]);
-    },
-  );
+  it.each([
+    "TRUNCATE t;",
+    "TRUNCATE TABLE t;",
+    "DELETE FROM t;",
+    "TRUNCATE a, t;",
+    'TRUNCATE TABLE ONLY a, ONLY public."t" *, c RESTART IDENTITY CASCADE;',
+  ])("compares rows that the seed inserts again after %s as overwritten or deleted", (clear) => {
+    const seed = (...tuples: string[]) => `${clear}\nINSERT INTO t (id, name) VALUES ${tuples.join(", ")};`;
+    const findings = classify(
+      seed("(1, 'a')", "(2, 'b')", "(3, 'c')"),
+      seed("(1, 'a')", "(2, 'z')", "(4, 'd')"),
+    );
+    const refill = "a seed that deletes every row and inserts its own again";
+    expect(
+      findings.map(({ finding }) => [finding.id, finding.class, finding.message.split(/[;:]/)[0]]),
+    ).toEqual([
+      ["row-changed", "needs-action", `changes 1 row(s) of t (id 2) in ${refill}`],
+      ["row-added", "safe", `adds 1 row(s) to t (id 4) in ${refill}`],
+      ["row-deleted", "needs-action", `drops 1 row(s) of t (id 3) from ${refill}`],
+    ]);
+    expect(findings[2]?.finding.evidence).toEqual([{ ...revisionTree, path: "db/seed.sql", line: 1 }]);
+  });
+
+  it("reports only the table that a TRUNCATE empties from now on", () => {
+    expect(summary(classify("TRUNCATE a, b CASCADE;", "TRUNCATE b, c, a CASCADE;"))).toEqual([
+      ["truncate", "needs-action", "db/seed.sql: c"],
+    ]);
+    expect(summary(classify("TRUNCATE a, b;", "TRUNCATE a, b CASCADE;"))).toHaveLength(2);
+  });
+
+  it("does not lose a name in the list of a TRUNCATE that it cannot read", () => {
+    expect(summary(classify("SELECT 1;", "TRUNCATE a, :schema.b;"))).toEqual([
+      ["truncate", "needs-action", "db/seed.sql: a"],
+      ["unreadable-write", "needs-action", "db/seed.sql: statement"],
+    ]);
+  });
 
   it("keeps a row removed next to a DELETE of some rows in the database", () => {
     const seed = (tuples: string) =>

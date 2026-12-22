@@ -930,7 +930,7 @@ an entry.
 
 Seed scripts that run on every deploy are compared row by row: per table and row key, across all files of a source.
 The row key is the `ON CONFLICT (...)` target, else the `MERGE ... ON` pairs, else the first column. A seed that
-empties a table first (`TRUNCATE`, or `DELETE` without `WHERE`) overwrites changed rows and deletes the ones it no
+empties a table first (`TRUNCATE`, also of several tables, or `DELETE` without `WHERE`) overwrites changed rows and deletes the ones it no
 longer has, like a `MERGE` that deletes missing rows. When the base has no file under `files`, each file is compared with
 the one of the same name that the revision moved from elsewhere; a note says which.
 
