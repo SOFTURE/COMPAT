@@ -816,6 +816,10 @@ A table or column name may hold the placeholder of a migration tool: `${schema}`
 `$(Schema)` (sqlcmd). It is kept as written, so `accept` entries name it that way too. A statement of a kind the rules
 know whose name still cannot be read (`ALTER TABLE :schema.users ...`, `EXEC sp_rename @old, @new`) is `unreadable-sql`.
 
+`ADD [CONSTRAINT c] NOT NULL a` (Postgres 18, `NOT VALID` or not) is `set-not-null`. An `ALTER TABLE` action that no
+rule judges is `unreadable-sql`, unless it is known to do old builds no harm (`OWNER TO`, `VALIDATE CONSTRAINT`,
+`CHECK CONSTRAINT`, `REBUILD`): `ENABLE ROW LEVEL SECURITY`, `ALTER COLUMN ... SET GENERATED ALWAYS` or `SWITCH PARTITION`, for example.
+
 Renaming a view, function, procedure, aggregate, type, domain, foreign table or schema, or moving one to another
 schema, is a `drop-object`: the old name is gone. When a later statement gives the old name back, it is
 `object-redefined`. `DROP EXTENSION`, `DETACH PARTITION` and a renamed sequence are `unreadable-sql`, because the script

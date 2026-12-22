@@ -36,6 +36,25 @@ const summary = (items: ClassifiedFinding[]) =>
   items.map(({ finding }) => `${finding.id} ${finding.class} ${finding.subject}`);
 
 describe("classifyMigrations", () => {
+  it("reports a Postgres 18 NOT NULL constraint on an older table only", () => {
+    const items = classify([
+      migration(
+        "0002",
+        [
+          "CREATE TABLE fresh (email text);",
+          "ALTER TABLE fresh ADD CONSTRAINT fresh_email NOT NULL email;",
+          "ALTER TABLE users ADD CONSTRAINT users_email NOT NULL email NOT VALID;",
+          "ALTER TABLE users VALIDATE CONSTRAINT users_email;",
+        ].join("\n"),
+      ),
+    ]);
+    expect(summary(items)).toEqual([
+      "create-table safe 0002: fresh",
+      "set-not-null safe 0002: fresh.email",
+      "set-not-null breaking 0002: users.email",
+    ]);
+  });
+
   it("makes indexes and foreign keys on a table created by the new migrations safe", () => {
     const items = classify([
       migration(
