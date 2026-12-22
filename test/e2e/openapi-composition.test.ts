@@ -52,7 +52,7 @@ const getDiscriminator = (keyed: { key: string; name: string }[]) => ({
   mapping: Object.fromEntries(keyed.map(({ key, name }) => [key, toRef(name)])),
 });
 
-type SpecParts = { use: Schema; schemas: Record<string, Schema> };
+type SpecParts = { use: Schema; schemas: Record<string, Schema>; document?: Schema };
 type Shape = (types: Types) => SpecParts;
 
 /** Derived classes that inherit from the base class, whose schema gets `extra`. */
@@ -105,6 +105,28 @@ const SHAPES = {
       discriminator: getDiscriminator(given.subtypes),
     }),
   }),
+  "a base type that its own mapping names": (given) => ({
+    use: ref(given.base),
+    schemas: inheriting(given, {
+      discriminator: getDiscriminator([{ key: "payment", name: given.base }, ...given.subtypes]),
+    }),
+  }),
+  "a base class that NSwag does not mark as abstract": (given) => ({
+    use: ref(given.base),
+    schemas: inheriting(given, { discriminator: getDiscriminator(given.subtypes) }),
+    document: { "x-generator": "NSwag v14.0.3.0 (NJsonSchema v11.0.0.0 (Newtonsoft.Json v13.0.0.0))" },
+  }),
+  "a base type without a required discriminator": (given) => ({
+    use: ref(given.base),
+    schemas: {
+      ...inheriting(given),
+      [given.base]: object(
+        { kind: text, ...given.shared },
+        { discriminator: getDiscriminator(given.subtypes) },
+      ),
+    },
+  }),
+  "one derived type": (given) => ({ use: ref("Card"), schemas: inheriting(given) }),
 } satisfies Record<string, Shape>;
 
 type ShapeName = keyof typeof SHAPES;
@@ -114,7 +136,7 @@ const nest = (use: Schema): Schema =>
   object({ list: { type: "array", items: use }, one: { nullable: true, allOf: [use] } });
 
 function toSpec(shape: ShapeName, given: Types, side: Side): Schema {
-  const { use, schemas } = (SHAPES[shape] as Shape)(given);
+  const { use, schemas, document } = (SHAPES[shape] as Shape)(given);
   const content = { "application/json": { schema: nest(use) } };
   const operation = {
     ...(side === "request" ? { requestBody: { required: true, content } } : {}),
@@ -122,6 +144,7 @@ function toSpec(shape: ShapeName, given: Types, side: Side): Schema {
   };
   return {
     openapi: "3.0.3",
+    ...document,
     info: { title: "t", version: "1" },
     paths: { "/payments": { post: operation } },
     components: { schemas },
@@ -167,6 +190,65 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on composed types
         "request-property-one-of-removed",
       ]);
     });
+  });
+
+  describe("a required property that moved between the base class and all derived ones", () => {
+    const above = types({
+      shared: { "id!": text, "amount!": whole },
+      subtypes: [card({ own: { "last4!": text } }), transfer({ own: { iban: text } })],
+    });
+    const below = types();
+    const SENDABLE: ShapeName[] = [
+      "a base type that its own mapping names",
+      "a base class that NSwag does not mark as abstract",
+      "a base type without a required discriminator",
+    ];
+
+    it.each([...KEYED, "one derived type"] as const)("is no break in %s", async (shape) => {
+      for (const side of ["request", "response"] as const) {
+        expect(await getBreaks(shape, side, below, above)).toEqual([]);
+        expect(await getBreaks(shape, side, above, below)).toEqual([]);
+      }
+    });
+
+    it.each(SENDABLE)("breaks a client that uses the base class itself in %s", async (shape) => {
+      expect(await getBreaks(shape, "request", below, above)).toEqual(["new-required-request-property"]);
+      expect(await getBreaks(shape, "response", above, below)).toEqual([
+        "response-required-property-removed",
+      ]);
+      expect(await getBreaks(shape, "request", above, below)).toEqual([]);
+      expect(await getBreaks(shape, "response", below, above)).toEqual([]);
+    });
+
+    it("is a break when one derived type does not get it", async () => {
+      const partly = types({ subtypes: [card(), transfer({ own: { iban: text } })] });
+      expect(await getBreaks(MAPPING, "response", above, partly)).toEqual([
+        "response-required-property-removed",
+      ]);
+      expect(await getBreaks(MAPPING, "request", partly, above)).toEqual(["new-required-request-property"]);
+    });
+
+    it("is a break when its type changes on the way", async () => {
+      const retyped = types({ ...above, shared: { "id!": text, "amount!": text } });
+      expect(await getBreaks(MAPPING, "request", below, retyped)).toContain("new-required-request-property");
+      expect(await getBreaks(MAPPING, "response", below, retyped)).toContain(
+        "response-required-property-removed",
+      );
+    });
+  });
+
+  it.each([
+    ["a new required property", { "id!": text, "note!": text }, "request", "new-required-request-property"],
+    ["another type", { "id!": whole }, "response", "response-property-type-changed"],
+    [
+      "a property that is nullable now",
+      { "id!": { ...text, nullable: true } },
+      "response",
+      "response-property-became-nullable",
+    ],
+    ["a removed value", { "id!": { ...text, enum: ["a"] } }, "request", "request-property-became-enum"],
+  ] as const)("keeps %s of the base class a break", async (_, shared, side, id) => {
+    expect(await getBreaks(MAPPING, side, types(), types({ shared }))).toEqual([id]);
   });
 
   it.each(KEYED)("reports another discriminator key for the same type as a break in %s", async (shape) => {

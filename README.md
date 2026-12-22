@@ -299,17 +299,22 @@ security requirement are info for oasdiff but `needs-action` here, because a cli
 "null"]` compare as equal; a nullable `$ref` that the two versions wrap differently (`oneOf`) is still reported and
 may need an `accept` entry. A breaking change inside an `allOf` (an inherited DTO, a wrapped reference), which oasdiff
 lowers to a warning, stays `breaking` when it is still there for the operation with every `allOf` merged; a property
-that only moved to a base class is not.
+that only moved between a class and its base class is not, also when the endpoint names the base class.
 
 Types that a base type names in `discriminator.mapping` (inheritance as .NET generators write it) are compared as if
-the base type listed them in a `oneOf`, also where an endpoint uses a class in the middle of the hierarchy. What
-counts for a client is the discriminator key, not the schema name: a type that got another name under the same key is
-no break, its other changes are reported, and the same type under another key is `breaking`. A type that is new under
-such a base type in a response is `needs-action`; in a `oneOf` that the spec writes itself it keeps the level oasdiff
-gives it (`breaking`). A type in a `oneOf` without a key is taken for a renamed one only when its content is
-the same; one that also changed counts as removed and added (`breaking`), because nothing in the spec connects the
-two. All this works for JSON specs; for a YAML spec a renamed type in a `oneOf` stays `breaking`, and a note says that
-types named only in a mapping were not compared.
+the base type listed them in a `oneOf`, also where an endpoint uses a class in the middle of the hierarchy. What counts
+for a client is the discriminator key, not the schema name: a type that got another name under the same key is no
+break, its other changes are reported, and the same type under another key is `breaking`. A type that is new under such
+a base type in a response is `needs-action`; in a `oneOf` that the spec writes itself it keeps the level oasdiff gives
+it (`breaking`). A type in a `oneOf` without a key is taken for a renamed one only when its content is the same; one
+that also changed counts as removed and added (`breaking`), because nothing in the spec connects the two.
+
+A client can also use a base type itself, unless it is abstract, and then a required property that moved to or from its
+derived classes is a break. The tool takes the base type for a value of its own when the mapping names it, when the
+discriminator property is not required, or when the spec comes from NSwag and has no `x-abstract: true`.
+
+All this works for JSON specs; for a YAML spec a renamed type in a `oneOf` stays `breaking`, and a note says that types
+named only in a mapping were not compared.
 
 Parameters declared for a whole path count for each of its operations (`--flatten-params`).
 

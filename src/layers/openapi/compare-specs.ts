@@ -20,11 +20,9 @@ type Specs = { base: string; revision: string };
 const BREAKING_LEVEL = 3;
 /** Merging drops a `nullable: true` that stands beside the `allOf`, so the merged specs say nothing about these. */
 const NULLABILITY_CHANGE = /-became-(?:not-)?nullable$/;
-/** Adding or removing an `allOf` wrapper moves the properties below it, which oasdiff reports as these errors. */
-const WRAPPER_CHANGE = /-all-of-(?:added|removed)(?:-annotation-only)?$/;
-const MOVED_BY_WRAPPER =
+/** What a property leaves behind when it moves between a type and its base class, or when a type is wrapped. */
+const MOVED_IN_ALL_OF =
   /^(?:response-required-property-removed|new-required-request-property)$|-all-of-(?:added|removed)$/;
-const MEMBER_CHANGE = /-(?:one|any)-of-(?:added|removed)$/;
 const MEMBER_ADDED = /^response-.*(?:one|any)-of-added$/;
 /** Harmless for a client, and listed by the first run as a new or removed key of the discriminator. */
 const HARMLESS_MEMBER_CHANGE = /^(?:request-.*-(?:one|any)-of-added|response-.*-(?:one|any)-of-removed)$/;
@@ -35,10 +33,10 @@ const YAML_CLOSED_OBJECT = /(?<![\w-])["']?additionalProperties["']?[ \t]*:[ \t]
 
 /**
  * Compares two specs with oasdiff and settles what it cannot judge. oasdiff matches the types of a `oneOf` by name,
- * does not follow a discriminator, and does not merge an `allOf`. So the specs are compared up to three times: as they
- * are, which gives the changes and their lines; with aligned schemas (`alignSchemas`), which adds what the first run
- * missed; and, when a break is in doubt, with every `allOf` merged as well, which tells whether the request or
- * response still breaks.
+ * does not follow a discriminator, and calls a property gone that only moved between a type and its base class. So the
+ * specs are compared up to three times: as they are, which gives the changes and their lines; with aligned schemas
+ * (`alignSchemas`), which adds what the first run missed; and, when a break is in doubt, with every `allOf` merged
+ * as well, which tells whether the request or response still breaks.
  */
 export async function compareSpecs(changelog: Changelog): Promise<Result<SpecComparison>> {
   const written = await runOasdiffChangelog(changelog);
@@ -63,7 +61,7 @@ export async function compareSpecs(changelog: Changelog): Promise<Result<SpecCom
 
   const added = aligned === undefined ? [] : listAddedChanges(written.value, found, aligned);
   const changes = [...written.value, ...added.map(({ change }) => change)];
-  const isInDoubt = createDoubt(written.value, found, aligned);
+  const isInDoubt = createDoubt(specs, found, aligned);
   const inDoubt = new Set(changes.filter(isInDoubt));
   const isMergeNeeded = [...inDoubt].some((change) => !NULLABILITY_CHANGE.test(change.id));
   const broken = isMergeNeeded ? await findMergedBreaks(changelog, specs, aligned) : new Set<string>();
@@ -92,25 +90,23 @@ const getIdentity = (change: OasdiffChange, text: string) =>
   [change.id, change.operation, change.path, text].join("\n");
 
 /**
- * Whether the merged specs have to say if a change is a break: oasdiff lowered it, it may only have moved
- * into or out of a wrapper, or the aligned schemas do not show the new or missing type (`found` is what they show).
+ * Whether the merged specs have to say if a change is a break: oasdiff lowered it, a property may only have moved
+ * between a type and its base class, or the aligned schemas do not show the change (`found` is what they show).
  */
 function createDoubt(
-  written: OasdiffChange[],
+  specs: Specs,
   found: OasdiffChange[],
   aligned: AlignedSchemas | undefined,
 ): (change: OasdiffChange) => boolean {
-  const wrapped = new Set(written.filter((change) => WRAPPER_CHANGE.test(change.id)).map(getKey));
+  const hasAllOf = specs.base.includes("allOf") || specs.revision.includes("allOf");
   const shown = new Set(
     found.map((change) => getIdentity(change, aligned?.restoreNames(change.text) ?? change.text)),
   );
   return (change) => {
     if (isLoweredBreaking(change)) return true;
     if (change.level !== BREAKING_LEVEL) return false;
-    if (MOVED_BY_WRAPPER.test(change.id) && wrapped.has(getKey(change))) return true;
-    return (
-      aligned !== undefined && MEMBER_CHANGE.test(change.id) && !shown.has(getIdentity(change, change.text))
-    );
+    if (hasAllOf && MOVED_IN_ALL_OF.test(change.id)) return true;
+    return aligned !== undefined && !shown.has(getIdentity(change, change.text));
   };
 }
 

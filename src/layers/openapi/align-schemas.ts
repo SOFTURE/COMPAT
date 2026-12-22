@@ -11,10 +11,10 @@ import {
 import { applyRenames, findRenames } from "./schema-renames.js";
 
 /**
- * What a value of a base type can be: a component, the discriminator key that announces it, and whether the base type
- * lists it in a `oneOf` of its own.
+ * What a value of a base type can be: a component, the discriminator key that announces it when there is one, and
+ * whether the base type lists it in a `oneOf` of its own.
  */
-type Member = { key: string; name: string; isListed?: boolean };
+type Member = { key?: string; name: string; isListed?: boolean };
 
 /** Base types by name, with their members. */
 type Hierarchies = ReadonlyMap<string, Member[]>;
@@ -47,6 +47,7 @@ const encodeName = (text: string) =>
   text.replace(/[^\w.-]/g, (char) => `_${char.codePointAt(0)?.toString(16)}_`);
 const getBranchName = (key: string, name: string) => `${encodeName(name)}${BRANCH_INFIX}${encodeName(key)}`;
 function getMemberName(parent: string, { key, name, isListed }: Member): string {
+  if (key === undefined) return name;
   return isListed ? getBranchName(key, name) : `${encodeName(parent)}${MEMBER_INFIX}${encodeName(key)}`;
 }
 
@@ -130,7 +131,9 @@ function findHierarchies(document: SchemaDocument): Hierarchies {
       (member) => root === name || member.name === name || inherits(member.name, name),
     );
     if (members.every((member) => member.name === name)) continue;
-    hierarchies.set(name, members);
+    const isAnnounced = members.some((member) => member.name === name);
+    const isValue = !isAnnounced && canBeItself(document, root, [name, ...(ancestors.get(name) ?? [])]);
+    hierarchies.set(name, isValue ? [{ name }, ...members] : members);
   }
   return hierarchies;
 }
@@ -151,6 +154,26 @@ function getAncestors(schemas: Schemas): Map<string, Set<string>> {
       return [name, found];
     }),
   );
+}
+
+/**
+ * Whether a value can be a base type itself although no key announces it: when the discriminator is not required, or
+ * when NSwag wrote the spec, which marks a base class that is abstract and lists no key for one that is not. The
+ * `lineage` is the base type and what it inherits from; `root` is the one of them that has the discriminator.
+ */
+function canBeItself(document: SchemaDocument, root: string, lineage: string[]): boolean {
+  const schemas = lineage.map((name) => document.components.schemas[name]).filter(isRecord);
+  const [schema] = schemas;
+  if (schema?.["x-abstract"] === true || getAlternatives(schema) !== undefined) return false;
+  const generator = document["x-generator"];
+  if (typeof generator === "string" && generator.startsWith("NSwag")) return true;
+  const rootSchema = document.components.schemas[root];
+  const discriminator = isRecord(rootSchema) ? rootSchema.discriminator : undefined;
+  const property = isRecord(discriminator) ? discriminator.propertyName : undefined;
+  const parts = schemas.flatMap((item) => [item, ...(Array.isArray(item.allOf) ? item.allOf : [])]);
+  return !parts
+    .filter(isRecord)
+    .some(({ required }) => Array.isArray(required) && required.includes(property));
 }
 
 type Rewriter = {
