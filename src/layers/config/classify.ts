@@ -1,5 +1,6 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import { type Evidence, type Finding, type FindingClass, getClassRank } from "../../model/finding.js";
+import { compareText } from "../text.js";
 import type { KeyIdentity } from "./keys.js";
 
 export const CONFIG_LAYER = "config";
@@ -167,11 +168,6 @@ function describeServices(declarations: SourcedDeclaration[], overridden: boolea
 function formatServices(services: string[]): string {
   const names = services.sort(compareText).map((service) => `"${service}"`);
   return `${names.length === 1 ? "service" : "services"} ${names.join(", ")}`;
-}
-
-function compareText(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
 }
 
 export function toEvidence(tree: RefTree, declarations: SourcedDeclaration[]): Evidence[] {

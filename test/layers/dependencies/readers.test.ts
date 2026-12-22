@@ -99,6 +99,34 @@ describe("readNuget with evaluated properties", () => {
   });
 });
 
+describe("readNuget items without an end tag", () => {
+  it("reads the version of a start tag that is never closed, and the items after it", () => {
+    const text = [
+      "<Project>",
+      '  <PackageReference Include="Npgsql" Version="8.0.3">',
+      '  <PackageReference Include="Polly" Version="8.4.0" />',
+      '  <PackageReference Include="Serilog"><Version>4.0.0</Version></PackageReference>',
+      "</Project>",
+    ].join("\n");
+    expect(summary(readNuget(text, "Api.csproj"))).toEqual([
+      "Npgsql@8.0.3:2",
+      "Polly@8.4.0:3",
+      "Serilog@4.0.0:4",
+    ]);
+  });
+
+  it("reads each item once however many lack an end tag", () => {
+    const count = 80_000;
+    const items = Array.from(
+      { length: count },
+      (_, index) => `  <PackageReference Include="Package${index}" Version="1.0.${index}">`,
+    );
+    const declarations = readNuget(["<Project>", ...items, "</Project>"].join("\n"), "Api.csproj");
+    expect(declarations).toHaveLength(count);
+    expect(summary(declarations.slice(-1))).toEqual([`Package${count - 1}@1.0.${count - 1}:${count + 1}`]);
+  });
+});
+
 describe("readNpm", () => {
   const text = [
     "{",

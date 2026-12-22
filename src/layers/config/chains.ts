@@ -1,5 +1,6 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import type { Finding, FindingClass } from "../../model/finding.js";
+import { compareText } from "../text.js";
 import { CONFIG_LAYER, type KeyIndex, type SourcedDeclaration, toEvidence } from "./classify.js";
 import type { ChainAcceptEntry, ConfigChain } from "./config.js";
 import type { KeyIdentity } from "./keys.js";
@@ -96,9 +97,4 @@ export function applyChainAccept(
     return { ...finding, accepted: { reason: match.entry.reason } };
   });
   return { findings: result, usage };
-}
-
-function compareText(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
 }

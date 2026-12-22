@@ -1,7 +1,8 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import type { Side } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
-import { createLineLocator, stripComments } from "../config/comments.js";
+import { stripComments } from "../config/comments.js";
+import { createLineLocator } from "../text.js";
 import type { ContractChange, Site } from "./compare-contracts.js";
 import { type ConsumerSource, compileConsumerPattern } from "./config.js";
 

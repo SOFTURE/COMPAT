@@ -61,4 +61,24 @@ describe("readServiceEnvironment", () => {
     expect(readServiceEnvironment(COMPOSE, "image")).toBeNull();
     expect(readServiceEnvironment("version: '3'\n", "api")).toBeNull();
   });
+
+  it("reads an entry with a long run of blanks once", () => {
+    const blanks = " ".repeat(300_000);
+    const text = [
+      "services:",
+      "  api:",
+      "    environment:",
+      `      note${blanks}text`,
+      `      LABEL: left${blanks}right`,
+      `      SPACED${blanks}: value`,
+      "      PASSED:",
+    ].join("\n");
+    expect(
+      readServiceEnvironment(text, "api")?.map(({ key, line, value }) => [key, line, value?.length ?? null]),
+    ).toEqual([
+      ["LABEL", 5, 300_009],
+      ["SPACED", 6, 5],
+      ["PASSED", 7, null],
+    ]);
+  });
 });

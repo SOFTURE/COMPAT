@@ -21,6 +21,25 @@ describe("normalizeTarget", () => {
     });
   });
 
+  it("drops credentials in front of the host, also from an error", () => {
+    expect(normalizeTarget("https://svc-user:S3cr3t@Crm.example.com/api?x=1")).toEqual({
+      ok: true,
+      value: "crm.example.com/api",
+    });
+    expect(normalizeTarget("svc-user:p@ss@crm.example.com/api")).toEqual({
+      ok: true,
+      value: "crm.example.com/api",
+    });
+    expect(normalizeTarget("https://api.example.com/users/@me")).toEqual({
+      ok: true,
+      value: "api.example.com/users/@me",
+    });
+    expect(normalizeTarget("https://svc-user:S3cr3t@crm.example.com/api/../..")).toEqual({
+      ok: false,
+      error: 'target "https://crm.example.com/api/../.." climbs above its host crm.example.com',
+    });
+  });
+
   it("resolves . and .. segments", () => {
     expect(normalizeTarget("maps.googleapis.com/maps/api/place/../geocode/./json")).toEqual({
       ok: true,

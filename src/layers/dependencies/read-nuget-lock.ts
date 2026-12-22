@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "../../result.js";
-import { createLineLocator } from "./declaration.js";
+import { createLineLocator } from "../text.js";
 import { findObjectKeys, isRecord, type LockedVersion, parseJson } from "./lockfile.js";
 
 /** What a NuGet `packages.lock.json` resolves for its project, over every target framework and runtime. */

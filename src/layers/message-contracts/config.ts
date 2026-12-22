@@ -2,6 +2,7 @@ import { z } from "zod";
 import { COMMENT_STYLES } from "../config/comments.js";
 import { ENUM_STORAGES } from "../persisted-enums/compare-enums.js";
 import { ENUM_CHANGE_IDS } from "../persisted-enums/config.js";
+import { getTemplateParts } from "../text.js";
 
 const MESSAGE_CHANGE_IDS = [
   "message-added",
@@ -79,13 +80,6 @@ export const regexQueueSourceSchema = z
   });
 
 export type RegexQueueSource = z.infer<typeof regexQueueSourceSchema>;
-
-const PLACEHOLDER = /\{([A-Za-z0-9_-]+)\}/g;
-
-/** The placeholder names of a composed template, in order of appearance. */
-export function getTemplateParts(template: string): string[] {
-  return [...template.matchAll(PLACEHOLDER)].map((match) => match[1] as string);
-}
 
 const composedPartSchema = z.union([
   sourceName,

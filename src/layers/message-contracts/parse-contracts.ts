@@ -1,5 +1,6 @@
 import { type EnumDeclaration, parseEnums } from "../persisted-enums/parse-enums.js";
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
+import { getLineAt } from "../text.js";
 
 const CONTRACT_KINDS = ["class", "record", "record struct", "struct", "interface"] as const;
 
@@ -746,10 +747,4 @@ function formatType(tokens: Token[]): string {
     text = text.replace(/\bNullable<([^<>]*)>/g, "$1?");
   }
   return text;
-}
-
-function getLineAt(text: string, offset: number): number {
-  let line = 1;
-  for (let index = 0; index < offset; index++) if (text.charCodeAt(index) === 10) line++;
-  return line;
 }

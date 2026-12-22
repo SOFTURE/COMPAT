@@ -1,5 +1,5 @@
+import { createLineLocator } from "../text.js";
 import type { KeyDeclaration } from "./classify.js";
-import { createLineLocator } from "./comments.js";
 import { findPassThroughKeys } from "./compose-environment.js";
 import { maskYamlComments } from "./yaml-text.js";
 

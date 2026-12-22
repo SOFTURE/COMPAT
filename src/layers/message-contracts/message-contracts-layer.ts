@@ -1,8 +1,9 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import type { Evidence, Finding, LayerResult, Side } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
-import { createLineLocator, stripComments } from "../config/comments.js";
+import { stripComments } from "../config/comments.js";
 import { defineLayer } from "../layer.js";
+import { createLineLocator } from "../text.js";
 import { findBrokerUsage, type MessageUsage } from "./broker-usage.js";
 import {
   buildContractIndex,

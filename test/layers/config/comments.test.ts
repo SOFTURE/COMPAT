@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation syntax is the test input
 import { describe, expect, it } from "vitest";
-import { createLineLocator, stripComments } from "../../../src/layers/config/comments.js";
+import { stripComments } from "../../../src/layers/config/comments.js";
+import { createLineLocator } from "../../../src/layers/text.js";
 
 describe("stripComments", () => {
   it("keeps the text as is for style none", () => {

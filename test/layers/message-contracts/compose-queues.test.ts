@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
   composeQueueParts,
-  composeQueues,
   MAX_COMPOSED_QUEUES,
   type QueueNames,
 } from "../../../src/layers/message-contracts/compose-queues.js";
 import type { ComposedQueueSource } from "../../../src/layers/message-contracts/config.js";
+import { ok, type Result } from "../../../src/result.js";
+
+/** The names a composed source builds, each with its site, as the layer compares them. */
+function composeQueues(
+  source: ComposedQueueSource,
+  found: ReadonlyMap<string, QueueNames>,
+): Result<QueueNames> {
+  const composed = composeQueueParts(source, found);
+  if (!composed.ok) return composed;
+  return ok(new Map([...composed.value].map(([name, { site }]) => [name, site])));
+}
 
 const ENDPOINT = { path: "appsettings.json", line: 3 };
 const BROADCAST = { path: "ConsumerGroups.cs", line: 5 };

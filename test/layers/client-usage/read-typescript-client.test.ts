@@ -345,6 +345,74 @@ export type Either = MedicationBase | Audit;
   });
 });
 
+describe("readTypescriptClient function bounds", () => {
+  const read = (client: string) =>
+    readTypescriptClient(client).operations.map(({ functionName, body }) => [functionName, body?.typeName]);
+
+  it("does not read the body of an arrow function from a later function", () => {
+    expect(
+      read(`
+export const deletePets = (params: DeleteParams) => http.delete(\`/api/pets\`, { params });
+export const findPets = (query: string, params: SearchBody) => http.post(\`/api/pets/search\`, { data: params });
+export const closePet = (params: CloseParams) => {
+  return http.post(\`/api/pets/close\`, undefined, { params });
+};
+export const tagPet = (name: string, params: TagBody) => http.post(\`/api/pets/tags\`, { data: params });
+`),
+    ).toEqual([
+      ["deletePets", undefined],
+      ["findPets", "SearchBody"],
+      ["closePet", undefined],
+      ["tagPet", "TagBody"],
+    ]);
+  });
+
+  it("names the function, not a call before the colon of a conditional", () => {
+    expect(
+      read(`
+export async function createPet(body: CreatePet, admin: boolean) {
+  const prefix = admin ? adminBase() : "";
+  return http.post(prefix + "/api/pets", { data: body });
+}
+export const listPets = (admin: boolean) => http.get((admin ? adminBase() : "") + "/api/pets");
+`),
+    ).toEqual([
+      ["createPet", "CreatePet"],
+      ["listPets", undefined],
+    ]);
+  });
+
+  it("keeps a method with a return type that holds a function or an object type", () => {
+    expect(
+      read(`
+export class PetsClient {
+  watch(body: WatchPets, onChange: (pet: Pet) => void): Promise<() => void> {
+    return this.http.post("/api/pets/watch", { data: body });
+  }
+  stats(body: StatsQuery): Promise<{ count: number }> {
+    return this.http.post("/api/pets/stats", { data: body });
+  }
+}
+`),
+    ).toEqual([
+      ["watch", "WatchPets"],
+      ["stats", "StatsQuery"],
+    ]);
+  });
+
+  it("reads each function once however many the client declares", () => {
+    const count = 40_000;
+    const client = Array.from(
+      { length: count },
+      (_, index) =>
+        `export const call${index} = (id: string, body: Body) => axios.post(\`/api/items${index}/\${id}\`, body);`,
+    ).join("\n");
+    const model = readTypescriptClient(client);
+    expect(model.operations).toHaveLength(count);
+    expect(model.operations.at(-1)).toMatchObject({ functionName: `call${count - 1}`, method: "post" });
+  });
+});
+
 describe("referencedFunctions", () => {
   const read = (client: string) => [...readTypescriptClient(client).referencedFunctions].sort();
 

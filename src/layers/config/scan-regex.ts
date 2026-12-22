@@ -1,5 +1,6 @@
+import { createLineLocator } from "../text.js";
 import type { KeyDeclaration } from "./classify.js";
-import { type CommentStyle, createLineLocator, stripComments } from "./comments.js";
+import { type CommentStyle, stripComments } from "./comments.js";
 import { DEFAULT_KEY_TEMPLATE, getTemplatePlaceholders, renderKeyTemplate } from "./config.js";
 
 type ScanRegexOptions = {

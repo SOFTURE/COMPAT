@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "../../result.js";
-import { createLineLocator } from "./declaration.js";
+import { createLineLocator } from "../text.js";
 import { findObjectKeys, isRecord, type LockedVersion, type NpmLockfile, parseJson } from "./lockfile.js";
 
 const NODE_MODULES = "node_modules/";

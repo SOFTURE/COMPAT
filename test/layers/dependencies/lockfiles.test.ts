@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { createLineLocator, type Declaration } from "../../../src/layers/dependencies/declaration.js";
+import type { Declaration } from "../../../src/layers/dependencies/declaration.js";
 import type { LockedVersion } from "../../../src/layers/dependencies/lockfile.js";
 import { readNugetLock } from "../../../src/layers/dependencies/read-nuget-lock.js";
 import { readPackageLock } from "../../../src/layers/dependencies/read-package-lock.js";
 import { readPnpmLock } from "../../../src/layers/dependencies/read-pnpm-lock.js";
 import { getReplacedKey, preferResolved } from "../../../src/layers/dependencies/resolve-lockfiles.js";
+import { createLineLocator } from "../../../src/layers/text.js";
 
 const isWatched = (name: string) => name === "amqplib" || name === "@softure/broker";
 const show = (locked: LockedVersion | undefined) =>
@@ -195,6 +196,20 @@ describe("readPnpmLock", () => {
       ok: false,
       error: "pnpm-lock.yaml: no lockfileVersion; not a pnpm lockfile",
     });
+  });
+
+  it("fails naming the line of a double-quoted key or version with an invalid escape", () => {
+    const lock = (dependency: string) =>
+      lines("lockfileVersion: '9.0'", "importers:", "  .:", "    dependencies:", dependency);
+    expect(readPnpmLock(lock('      "bad\\qkey": 1.0.0'), "pnpm-lock.yaml", isWatched)).toEqual({
+      ok: false,
+      error: "pnpm-lock.yaml: line 5 has a quoted string that cannot be read",
+    });
+    expect(readPnpmLock(lock('      zod:\n        version: "3.22\\q"'), "pnpm-lock.yaml", isWatched)).toEqual(
+      { ok: false, error: "pnpm-lock.yaml: line 6 has a quoted string that cannot be read" },
+    );
+    const escaped = unwrap(readPnpmLock(lock('      "zo\\u0064": 3.22.4'), "pnpm-lock.yaml", isWatched));
+    expect(show(escaped.resolveDirect("", "zod"))).toBe("zod@3.22.4:5");
   });
 });
 

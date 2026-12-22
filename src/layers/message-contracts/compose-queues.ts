@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "../../result.js";
+import { getTemplateParts } from "../text.js";
 import type { Site } from "./compare-contracts.js";
-import { type ComposedQueueSource, getPartSource, getTemplateParts } from "./config.js";
+import { type ComposedQueueSource, getPartSource } from "./config.js";
 
 /** More names than this at one ref means the part patterns are too broad. */
 export const MAX_COMPOSED_QUEUES = 1000;
@@ -18,18 +19,9 @@ type PartValue = { value: string; site: Site | undefined };
 
 /**
  * Builds the queue names of a composed source at one ref from the names its part sources found there:
- * one name per combination of part values. A part whose source found nothing takes its `default`.
+ * one name per combination of part values, each with the part values it was built from. A part whose
+ * source found nothing takes its `default`.
  */
-export function composeQueues(
-  source: ComposedQueueSource,
-  found: ReadonlyMap<string, QueueNames>,
-): Result<QueueNames> {
-  const composed = composeQueueParts(source, found);
-  if (!composed.ok) return composed;
-  return ok(new Map([...composed.value].map(([name, { site }]) => [name, site])));
-}
-
-/** Like `composeQueues`, and keeps the part values each name was built from. */
 export function composeQueueParts(
   source: ComposedQueueSource,
   found: ReadonlyMap<string, QueueNames>,

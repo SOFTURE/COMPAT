@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "../../result.js";
+import { getTemplateParts } from "../text.js";
 import type { CodeDeclaration, CodeSet } from "./classify.js";
-import { type ComposedCodeSource, getTemplateParts } from "./config.js";
+import type { ComposedCodeSource } from "./config.js";
 
 /** More codes than this at one ref means the part patterns are too broad. */
 const MAX_COMPOSED_CODES = 1000;

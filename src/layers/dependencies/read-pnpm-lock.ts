@@ -11,10 +11,21 @@ const ROOT_IMPORTER = ".";
 /** `key: value` at some indentation; the key may be quoted. */
 const ENTRY = /^( *)(?:'((?:[^']|'')*)'|"((?:[^"\\]|\\.)*)"|([^\s'"#-][^:]*?|-[^\s:][^:]*?)):(?:\s+(.*))?$/;
 
-function unquote(value: string): string {
+/** The text of a double-quoted YAML scalar, read as JSON; `null` when its escapes are not valid. */
+function readDoubleQuoted(quoted: string): string | null {
+  try {
+    const text: unknown = JSON.parse(quoted);
+    return typeof text === "string" ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A scalar without its quotes; `null` for a double-quoted one that cannot be read. */
+function unquote(value: string): string | null {
   const text = value.trim();
   if (text.startsWith("'") && text.endsWith("'")) return text.slice(1, -1).replace(/''/g, "'");
-  if (text.startsWith('"') && text.endsWith('"')) return JSON.parse(text) as string;
+  if (text.startsWith('"') && text.endsWith('"')) return readDoubleQuoted(text);
   return text;
 }
 
@@ -32,7 +43,8 @@ function splitPackageKey(key: string, major: number): { name: string; version: s
   return { name: text.slice(0, at), version: stripPeers(text.slice(at + 1), major) };
 }
 
-type Line = { indent: number; key: string; value: string | undefined; line: number };
+/** One `key: value` line; `key` is `null` when it is quoted and cannot be read. */
+type Line = { indent: number; key: string | null; value: string | undefined; line: number };
 
 function* readEntries(text: string): Generator<Line> {
   const lines = text.split(/\r?\n/);
@@ -42,8 +54,7 @@ function* readEntries(text: string): Generator<Line> {
     const match = ENTRY.exec(raw);
     if (match === null) continue;
     const quoted = match[2] !== undefined ? match[2].replace(/''/g, "'") : undefined;
-    const key =
-      quoted ?? (match[3] !== undefined ? (JSON.parse(`"${match[3]}"`) as string) : (match[4] as string));
+    const key = quoted ?? (match[3] !== undefined ? readDoubleQuoted(`"${match[3]}"`) : (match[4] as string));
     const value = match[5]?.replace(/\s+#.*$/, "");
     yield {
       indent: (match[1] as string).length,
@@ -68,12 +79,14 @@ export function readPnpmLock(
   const importers = new Set<string>();
   const stack: { indent: number; key: string }[] = [];
   let major: number | undefined;
-  for (const entry of readEntries(text)) {
+  const unreadable = (line: number) => err(`${path}: line ${line} has a quoted string that cannot be read`);
+  for (const { key, ...entry } of readEntries(text)) {
+    if (key === null) return unreadable(entry.line);
     while (stack.length > 0 && (stack.at(-1) as { indent: number }).indent >= entry.indent) stack.pop();
-    const keys = [...stack.map((parent) => parent.key), entry.key];
-    stack.push({ indent: entry.indent, key: entry.key });
-    if (keys.length === 1 && entry.key === "lockfileVersion") {
-      major = Number.parseInt(unquote(entry.value ?? ""), 10);
+    const keys = [...stack.map((parent) => parent.key), key];
+    stack.push({ indent: entry.indent, key });
+    if (keys.length === 1 && key === "lockfileVersion") {
+      major = Number.parseInt(unquote(entry.value ?? "") ?? "", 10);
       if (!SUPPORTED_MAJORS.has(major)) {
         return err(
           `${path}: lockfileVersion ${entry.value ?? "(empty)"} is not supported (supported: 5.x, 6.x, 9.x)`,
@@ -93,7 +106,9 @@ export function readPnpmLock(
       const isVersion =
         (rest.length === 2 && entry.value !== undefined) || (rest.length === 3 && rest[2] === "version");
       if (isVersion && entry.value !== undefined) {
-        const version = stripPeers(unquote(entry.value), major);
+        const written = unquote(entry.value);
+        if (written === null) return unreadable(entry.line);
+        const version = stripPeers(written, major);
         if (!version.startsWith("link:") && !version.startsWith("file:")) {
           direct.set(`${importer}\n${name}`, { name, version, line: entry.line });
         }
@@ -101,7 +116,7 @@ export function readPnpmLock(
       continue;
     }
     if (keys.length === 2 && keys[0] === "packages") {
-      const locked = splitPackageKey(entry.key, major);
+      const locked = splitPackageKey(key, major);
       if (locked !== undefined && isWatched(locked.name)) watched.push({ ...locked, line: entry.line });
     }
   }
