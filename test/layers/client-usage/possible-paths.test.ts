@@ -249,6 +249,7 @@ describe("a request that does not show its path plainly", () => {
       "a store of values",
       'export const save = (form: FormData) => { form.append("stores", "1"); localStorage.setItem("stores", "1"); };',
     ],
+    ["a cookie", 'export const store = () => cookies().get("stores");'],
     ["a request sent again", "http.interceptors.response.use(null, (error) => http(error.config));"],
   ])("takes no path from %s beside an open request", (_, code) => {
     expect(refine(`${LIST}${FETCHER}export { fetcher };\n${code}`, ["GET /api/stores"])).toEqual(["safe"]);

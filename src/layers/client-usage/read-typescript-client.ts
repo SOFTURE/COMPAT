@@ -635,7 +635,9 @@ function findUrlCalls(s: Scan, clients: ReadonlySet<string>): UrlCall[] {
 const STORE_NAME = /(?:cache|storage|store|map|params|headers|cookies|registry)$/i;
 
 const isStoreCall = (s: Scan, open: number) =>
-  isPunctuation(s.tokens[open - 2], ".") && STORE_NAME.test(s.tokens[open - 3]?.text ?? "");
+  isPunctuation(s.tokens[open - 2], ".") &&
+  // `cookies().get("session")`
+  STORE_NAME.test(readCalleeName(s, s.match[open - 3] ?? -1) ?? s.tokens[open - 3]?.text ?? "");
 
 /** Methods whose slashes are only looked for or cleaned up: `path.startsWith("/")`, `url.replace(/\/+/g, "/")`. */
 const SEARCHES = /^(?:startsWith|endsWith|includes|indexOf|lastIndexOf|split|replace|replaceAll)$/;
