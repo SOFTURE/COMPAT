@@ -688,7 +688,8 @@ dropped and that statement is added as evidence.
 `preconditions` settles that precondition with a command you own, so nobody runs the query by hand or keeps a
 stale number in an `accept` reason. It runs once per source, in the repository's working directory (not a
 checked-out ref), and only when an `insert-explicit-id` finding with integer ids exists. `COMPAT_TABLES` holds the
-tables, one per line as the report shows them (`dictionaries.PetBreeds`); the command prints `table<TAB>maxId`
+tables, one per line as the report shows them (`dictionaries.PetBreeds`), only names made of letters, digits, `_` and
+`$`; a table with another name stays unresolved. The command prints `table<TAB>maxId`
 lines, `NULL` meaning an empty table. An empty max is ignored, because a failed query prints one too: make the script
 print `NULL` and exit non-zero when the query fails. Nothing else from the output is kept or printed.
 

@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Finding } from "../../model/finding.js";
 import { describeProcessError, runProcess } from "../../process/run-process.js";
 import { err, ok, type Result } from "../../result.js";
-import { parseName } from "../../sql/identifiers.js";
+import { parseName, type SqlName } from "../../sql/identifiers.js";
 import type { SqlDialect } from "../../sql/statements.js";
 import type { ClassifiedFinding } from "./classify.js";
 
@@ -30,9 +30,20 @@ function getResolvable(classified: ClassifiedFinding[]) {
   });
 }
 
+/**
+ * The names given to the command. They come from the revision and the command puts them into a
+ * production query, so a name with anything but letters, digits, `_` and `$` is never passed on.
+ */
+const PLAIN_NAME_PART = /^[\p{L}_][\p{L}\p{N}_$]*$/u;
+
+function hasPlainName(table: SqlName): boolean {
+  return table.parts.every((part) => PLAIN_NAME_PART.test(part));
+}
+
 /** The tables, as the report shows them, whose explicit-id inserts the command can settle. */
 export function getPreconditionTables(classified: ClassifiedFinding[]): string[] {
-  return [...new Set(getResolvable(classified).map(({ insert }) => insert.table.display))];
+  const tables = getResolvable(classified).map(({ insert }) => insert.table);
+  return [...new Set(tables.filter(hasPlainName).map((table) => table.display))];
 }
 
 /**
@@ -101,6 +112,10 @@ export function applyPreconditions(classified: ClassifiedFinding[], maxIds: MaxI
   for (const { item, insert, first } of getResolvable(classified)) {
     const column = insert.ids.column ?? "the identity column";
     const finding: Finding = item.finding;
+    if (!hasPlainName(insert.table)) {
+      finding.message = `${finding.message}; the table name has characters that are not passed to the ${LABEL}`;
+      continue;
+    }
     if (!maxIds.has(insert.table.key)) {
       finding.message = `${finding.message}; ${insert.table.display} not listed by the ${LABEL}`;
       continue;
