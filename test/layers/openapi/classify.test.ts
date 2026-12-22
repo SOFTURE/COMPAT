@@ -42,6 +42,18 @@ describe("classifyChanges", () => {
     ]);
   });
 
+  it.each([
+    ["api-path-removed-with-deprecation", 1, "needs-action"],
+    ["api-removed-with-deprecation", 1, "needs-action"],
+    ["request-parameter-removed-with-deprecation", 1, "needs-action"],
+    ["api-security-added", 1, "needs-action"],
+    ["api-global-security-added", 1, "needs-action"],
+    ["api-security-added", 3, "breaking"],
+    ["endpoint-deprecated", 1, "safe"],
+  ])("classifies %s of level %i as %s", (id, level, expected) => {
+    expect(classify([{ id, text: "t", level }])[0]?.finding.class).toBe(expected);
+  });
+
   it("builds evidence from base and revision sources relative to each tree", () => {
     const [classified] = classify([
       {

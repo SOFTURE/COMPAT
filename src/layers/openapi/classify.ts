@@ -9,6 +9,23 @@ export const OPENAPI_LAYER = "openapi";
 
 const LEVEL_TO_CLASS: Record<number, FindingClass> = { 3: "breaking", 2: "needs-action", 1: "safe" };
 
+/**
+ * Changes oasdiff calls info because the API owner announced or added them, although a client that is still out
+ * there notices: its call is gone, or starts to need a token.
+ */
+const CLIENT_VISIBLE_INFO_IDS: ReadonlySet<string> = new Set([
+  "api-path-removed-with-deprecation",
+  "api-removed-with-deprecation",
+  "request-parameter-removed-with-deprecation",
+  "api-security-added",
+  "api-global-security-added",
+]);
+
+function getClass(change: OasdiffChange): FindingClass {
+  const byLevel = LEVEL_TO_CLASS[change.level] ?? "breaking";
+  return byLevel === "safe" && CLIENT_VISIBLE_INFO_IDS.has(change.id) ? "needs-action" : byLevel;
+}
+
 type FoundSpec = Extract<ResolvedSpec, { status: "found" }>;
 
 type ClassifyOptions = {
@@ -69,7 +86,7 @@ export function classifyChanges(options: ClassifyOptions): ClassifiedChange[] {
       scope: options.apiName,
       id: change.id,
       subject: operation ?? change.section ?? "(spec)",
-      class: LEVEL_TO_CLASS[change.level] ?? "breaking",
+      class: getClass(change),
       message: change.text,
       evidence,
     };
