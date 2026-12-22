@@ -290,6 +290,13 @@ describe("parseContracts", () => {
       ]);
     });
 
+    it("reads a literal written as a named argument", () => {
+      const [type] = parseContracts(
+        '[MessageUrn(urn: "u")] public class A { [JsonPropertyName(name: "n")] public int X { get; set; } }',
+      ).types;
+      expect(type).toMatchObject({ urn: "u", properties: [{ name: "X", wireName: "n" }] });
+    });
+
     it("fails a [JsonPropertyName] or [MessageUrn] without a string literal", () => {
       expect(failuresOf("public class A { [JsonPropertyName(Names.X)] public int X { get; set; } }")).toEqual(
         [expect.stringContaining("[JsonPropertyName] without a string literal")],

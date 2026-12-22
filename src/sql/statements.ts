@@ -15,6 +15,8 @@ export type SqlStatement = {
   line: number;
   /** Offset of the statement's first character in the scanned text. */
   offset: number;
+  /** Postgres only: psql runs the rows of the query as SQL (`\gexec`). */
+  runsResult?: true;
 };
 
 type RangeKind = "code" | "string" | "identifier" | "comment" | "dollar";
@@ -28,6 +30,9 @@ const DOLLAR_TAG = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
 const GO_LINE = /^[ \t]*go(?:[ \t]+\d+)?[ \t]*\r?$/gim;
 /** The comment drizzle splits a migration at, so a statement before it needs no `;`. */
 const STATEMENT_BREAKPOINT = /^-->\s*statement-breakpoint\b/;
+/** The psql commands that send the query before them, so it needs no `;`: `\g`, `\gx`, `\gset`, `\gexec`, `\gdesc`. */
+const PSQL_SEND = /\\g(?:x|set|exec|desc)?(?!\w)/y;
+const PSQL_RUN_RESULT = "\\gexec";
 /** T-SQL only: these must be alone in their batch, and their body needs no terminator of its own. */
 export const WHOLE_BATCH_STATEMENT =
   /^(?:CREATE(?:\s+OR\s+ALTER)?|ALTER)\s+(?:PROC|PROCEDURE|FUNCTION|TRIGGER|VIEW)\b/i;
@@ -100,6 +105,12 @@ export function scanDollarQuote(text: string, start: number): number | null {
 const COPY_FROM_STDIN = /^COPY\b.*\bFROM\s+STDIN\b/is;
 const COPY_DATA_END = /^\\\.[ \t]*\r?$/gm;
 
+/** Whether a psql command that sends the query before it stands at `index`. */
+function isPsqlSend(text: string, index: number): boolean {
+  PSQL_SEND.lastIndex = index;
+  return PSQL_SEND.test(text);
+}
+
 /** Whether only blanks stand between the start of the line and `index`. */
 function isLineStart(text: string, index: number): boolean {
   let start = index;
@@ -148,6 +159,9 @@ function tokenize(text: string, dialect: SqlDialect): Range[] {
       const end = scanDollarQuote(text, index);
       if (end === null) index += 1;
       else push("dollar", index, end);
+    } else if (char === "\\" && dialect === "postgres" && isPsqlSend(text, index)) {
+      push("comment", index, scanLineComment(text, index));
+      statementStart = -1;
     } else if (char === "\\" && dialect === "postgres" && isLineStart(text, index)) {
       // A psql command (`\set`, `\echo`, `\connect`): it runs in the client and ends with the line.
       push("comment", index, scanLineComment(text, index));
@@ -195,6 +209,18 @@ export function maskLiterals(text: string, dialect: SqlDialect): string {
     masked += range.kind === "code" ? part : part.replace(/[^\n]/g, " ");
   }
   return masked;
+}
+
+/** The text with everything inside parentheses blanked, the outer parentheses kept. */
+export function blankParentheses(text: string): string {
+  let depth = 0;
+  let blanked = "";
+  for (const char of text) {
+    if (char === ")") depth -= 1;
+    blanked += depth > 0 ? " ".repeat(char.length) : char;
+    if (char === "(") depth += 1;
+  }
+  return blanked;
 }
 
 /** A function that gives the 1-based line of an offset in `text`, built once for many lookups. */
@@ -270,12 +296,15 @@ function getBatches(masked: string, ranges: Range[], dialect: SqlDialect): [numb
 
 /**
  * Splits a script into statements. `;` ends a statement outside strings, quoted identifiers,
- * comments and dollar quotes, and so does drizzle's `--> statement-breakpoint`. In `sqlserver`, a line holding only `GO` also ends one, and a batch
+ * comments and dollar quotes, and so do drizzle's `--> statement-breakpoint` and psql's `\g` commands. In
+ * `sqlserver`, a line holding only `GO` also ends one, and a batch
  * that defines a procedure, function, trigger or view stays a single statement.
  */
 export function splitStatements(text: string, dialect: SqlDialect): SqlStatement[] {
   const masked = replaceComments(text, dialect, (comment) =>
-    STATEMENT_BREAKPOINT.test(comment) ? `;${blank(comment.slice(1))}` : blank(comment),
+    STATEMENT_BREAKPOINT.test(comment) || isPsqlSend(comment, 0)
+      ? `;${blank(comment.slice(1))}`
+      : blank(comment),
   );
   const ranges = tokenize(masked, dialect);
   const lineAt = createLineIndex(text);
@@ -285,7 +314,12 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
     const leading = raw.length - raw.trimStart().length;
     const sql = raw.trim().replace(/;$/, "").trimEnd();
     if (sql === "") return;
-    statements.push({ sql, line: lineAt(start + leading), offset: start + leading });
+    statements.push({
+      sql,
+      line: lineAt(start + leading),
+      offset: start + leading,
+      ...(dialect === "postgres" && text.startsWith(PSQL_RUN_RESULT, end) ? { runsResult: true } : {}),
+    });
   };
   const terminators = getCodeOffsets(masked, ranges, ";");
   let next = 0;
@@ -318,6 +352,9 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
  */
 const TSQL_LINE_STATEMENT =
   /(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|IF|ELSE|WHILE|BEGIN|END|PRINT|DECLARE|EXEC|EXECUTE|RAISERROR|THROW|RETURN|COMMIT|ROLLBACK|GO|CREATE|(?:ALTER|DROP)\s+(?:TABLE|VIEW|PROC|PROCEDURE|FUNCTION|TRIGGER|TYPE|SCHEMA|SEQUENCE|SYNONYM)|SET\s+(?:@|IDENTITY_INSERT\b|NOCOUNT\b|XACT_ABORT\b|ANSI_\w+|QUOTED_IDENTIFIER\b|ARITHABORT\b|LANGUAGE\b|DATEFORMAT\b|DEADLOCK_PRIORITY\b|LOCK_TIMEOUT\b|TRANSACTION\b)(?!\s*=))\b/iy;
+/** T-SQL statements that hold no query of their own on a later line, so a line starting with `SELECT` ends them. */
+const TSQL_HEADER = /\s*(?:SET|DECLARE|PRINT)\b/iy;
+const TSQL_SELECT = /SELECT\b/iy;
 /** T-SQL `UPDATE STATISTICS <table>` refreshes the query planner's statistics; it changes no rows. */
 export const TSQL_UPDATE_STATISTICS = /^UPDATE\s+STATISTICS\b/i;
 const CASE_WORD = /(?:CASE|END)\b/iy;
@@ -343,6 +380,12 @@ export function findNextTsqlStatement(sql: string, from = 0): number {
   let caseDepth = 0;
   let isLineStart = false;
   let index = from;
+  TSQL_HEADER.lastIndex = from;
+  const starts = TSQL_HEADER.test(sql) ? [TSQL_LINE_STATEMENT, TSQL_SELECT] : [TSQL_LINE_STATEMENT];
+  const isStatement = (start: RegExp): boolean => {
+    start.lastIndex = index;
+    return start.test(sql);
+  };
   while (index < sql.length) {
     const char = sql[index] as string;
     const close = closers[char];
@@ -357,8 +400,7 @@ export function findNextTsqlStatement(sql: string, from = 0): number {
       continue;
     }
     if (isLineStart && depth === 0 && caseDepth === 0) {
-      TSQL_LINE_STATEMENT.lastIndex = index;
-      if (TSQL_LINE_STATEMENT.test(sql) && !isAfterOpenClause(sql, index)) return index;
+      if (starts.some(isStatement) && !isAfterOpenClause(sql, index)) return index;
     }
     isLineStart = false;
     if (char === "(") depth += 1;

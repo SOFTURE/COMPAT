@@ -1,5 +1,5 @@
 import type { SqlName } from "./identifiers.js";
-import { findClosingParen, type SqlDialect } from "./statements.js";
+import { blankParentheses, findClosingParen, maskLiterals, type SqlDialect } from "./statements.js";
 
 /** Finds SQL that a statement builds and runs as text. Shared by the `sql-migrations` and `seed` layers. */
 
@@ -151,6 +151,17 @@ export function findDynamicSql(sql: string, dialect: SqlDialect, isNested: boole
   const execute = isNested ? PLPGSQL_EXECUTE.exec(sql) : null;
   if (!execute) return null;
   return readDynamicBody(sql, execute[0].length, dialect, (rest) => PLPGSQL_EXECUTE_TAIL.test(rest));
+}
+
+/** SQL that the select list of a query builds and psql then runs (`SELECT 'CREATE ROLE app' WHERE ... \gexec`). */
+export function readQueriedSql(query: string, dialect: SqlDialect): DynamicSql {
+  const code = blankParentheses(maskLiterals(query, dialect));
+  const select = /\bSELECT\b/i.exec(code);
+  if (!select) return readDynamicBody(query, 0, dialect, () => false);
+  const start = select.index + select[0].length;
+  const length = code.slice(start).search(/\b(?:FROM|WHERE)\b/i);
+  const list = length === -1 ? query : query.slice(0, start + length);
+  return readDynamicBody(list, start, dialect, (rest) => rest === "");
 }
 
 /** Stands for the parts of a dynamic statement that only the database knows. */

@@ -14,7 +14,7 @@ import {
 import { type BranchTarget, findEnumBranches } from "./find-enum-branches.js";
 import type { SourceFile } from "./find-sent-literals.js";
 import { readClientPackages } from "./module-names.js";
-import { readIdentifiers, readTypescriptClient } from "./read-typescript-client.js";
+import { readIdentifiers, readMemberUses, readTypescriptClient } from "./read-typescript-client.js";
 import { type ClientRefUsage, formatRefs, isCalled, refineFindings } from "./refine.js";
 import { findExposedFindings, getBranchKey, refineExposedFindings, toBranchTarget } from "./refine-enums.js";
 import { isRollbackCandidate, refineRollbackFindings } from "./refine-rollback.js";
@@ -230,6 +230,7 @@ async function readClientRef(
     const sources = await readSources({ tree, globs: client.sources, clientPath: path, targets });
     if (!sources.ok) return sources;
     usage.sourceIdentifiers = sources.value.identifiers;
+    usage.memberUses = sources.value.memberUses;
     usage.sources = sources.value.files;
     const packages = await readClientPackages(tree);
     if (!packages.ok) return packages;
@@ -248,6 +249,7 @@ type ReadSourcesOptions = { tree: RefTree; globs: string[]; clientPath: string; 
 
 type SourceReads = {
   identifiers: Set<string>;
+  memberUses: Set<string>;
   branches: Map<string, { path: string; line: number }[]>;
   files: SourceFile[];
   /** A glob matched the generated client, which was left out. */
@@ -266,6 +268,7 @@ async function readSources({
   const sources = files.value.filter((file) => file !== clientPath);
   if (sources.length === 0) return err(`sources ${globs.join(", ")} match no file`);
   const identifiers = new Set<string>();
+  const memberUses = new Set<string>();
   const read: SourceFile[] = [];
   const branches = new Map(
     targets.map((target) => [getBranchKey(target), [] as { path: string; line: number }[]]),
@@ -276,10 +279,17 @@ async function readSources({
     const content = text.value ?? "";
     read.push({ path: file, text: content });
     for (const identifier of readIdentifiers(content)) identifiers.add(identifier);
+    for (const use of readMemberUses(content)) memberUses.add(use);
     for (const target of targets) {
       const sites = branches.get(getBranchKey(target)) ?? [];
       for (const line of findEnumBranches(content, target, file)) sites.push({ path: file, line });
     }
   }
-  return ok({ identifiers, branches, files: read, hasGeneratedClient: sources.length < files.value.length });
+  return ok({
+    identifiers,
+    memberUses,
+    branches,
+    files: read,
+    hasGeneratedClient: sources.length < files.value.length,
+  });
 }

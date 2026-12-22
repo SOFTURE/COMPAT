@@ -7,13 +7,16 @@ import { z } from "zod";
 export function globToRegExp(glob: string): RegExp {
   let source = "";
   let index = 0;
-  let braceDepth = 0;
+  /** For every open brace, whether it opened where a path segment starts: its alternatives then start one too. */
+  const braces: boolean[] = [];
   while (index < glob.length) {
     const char = glob[index] as string;
+    const previous = glob[index - 1];
+    const isSegmentStart =
+      index === 0 || previous === "/" || (/[{,]/.test(previous ?? "") && braces.at(-1) === true);
     if (char === "*") {
       if (glob[index + 1] === "*") {
-        const isWholeSegment = (index === 0 || glob[index - 1] === "/") && glob[index + 2] === "/";
-        if (isWholeSegment) {
+        if (isSegmentStart && glob[index + 2] === "/") {
           source += "(?:.*/)?";
           index += 3;
           continue;
@@ -26,12 +29,12 @@ export function globToRegExp(glob: string): RegExp {
     } else if (char === "?") {
       source += "[^/]";
     } else if (char === "{") {
-      braceDepth += 1;
+      braces.push(isSegmentStart);
       source += "(?:";
-    } else if (char === "}" && braceDepth > 0) {
-      braceDepth -= 1;
+    } else if (char === "}" && braces.length > 0) {
+      braces.pop();
       source += ")";
-    } else if (char === "," && braceDepth > 0) {
+    } else if (char === "," && braces.length > 0) {
       source += "|";
     } else {
       source += char.replace(/[.+^$()|[\]\\]/g, "\\$&");

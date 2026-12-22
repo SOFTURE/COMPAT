@@ -56,6 +56,23 @@ describe("compareContracts", () => {
     ]);
   });
 
+  it("fills the type arguments of a base type into the properties it gives", () => {
+    const own =
+      "public record D(int X); public class A { public D Data { get; set; } public List<D>? All { get; set; } }";
+    const moved = (argument: string) =>
+      `public record D(int X); public record F(int X); public class E<TKey, T> { public T Data { get; set; } public List<T>? All { get; set; } }
+public class A : E<Dictionary<string, int>, ${argument}> { }`;
+    const changes = (revision: string) =>
+      compare({ "a.cs": `namespace N; ${own}` }, { "a.cs": `namespace N; ${revision}` }).filter(([id]) =>
+        id?.startsWith("message-property"),
+      );
+    expect(changes(moved("D"))).toEqual([]);
+    expect(changes(moved("F"))).toEqual([
+      ["message-property-type-changed", "breaking", "N.A.Data"],
+      ["message-property-type-changed", "breaking", "N.A.All"],
+    ]);
+  });
+
   it("ignores the namespace written in front of a type the sources declare once", () => {
     const address = "public record Address(string Street); public interface IEvent { }";
     const message = (type: string, base = "IEvent") =>

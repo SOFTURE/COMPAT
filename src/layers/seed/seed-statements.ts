@@ -1,4 +1,4 @@
-import { type DynamicSql, findDynamicSql, skipQuoted } from "../../sql/dynamic-sql.js";
+import { type DynamicSql, findDynamicSql, readQueriedSql, skipQuoted } from "../../sql/dynamic-sql.js";
 import {
   IDENTIFIER_PATTERN,
   NAME_PATTERN,
@@ -133,8 +133,6 @@ export function normalizeSql(text: string, dialect: SqlDialect): string {
   let last = "";
   let pendingSpace = false;
   let index = 0;
-  const closers: Record<string, string> = { "'": "'", '"': '"' };
-  if (dialect === "sqlserver") closers["["] = "]";
   const append = (next: string) => {
     if (pendingSpace && !["", "(", ","].includes(last) && !/^[),]/.test(next)) result += " ";
     pendingSpace = false;
@@ -143,26 +141,8 @@ export function normalizeSql(text: string, dialect: SqlDialect): string {
   };
   while (index < text.length) {
     const char = text[index] as string;
-    const close = closers[char];
-    if (close !== undefined) {
-      let end = index + 1;
-      while (end < text.length) {
-        if (text[end] === close) {
-          if (text[end + 1] === close) {
-            end += 2;
-            continue;
-          }
-          break;
-        }
-        end += 1;
-      }
-      const quoted = text.slice(index, end + 1);
-      append(quoted);
-      index = end + 1;
-      continue;
-    }
-    const quotedEnd = dialect === "postgres" && char === "$" ? scanDollarQuote(text, index) : null;
-    if (quotedEnd !== null) {
+    const quotedEnd = skipLiteral(text, index, dialect);
+    if (quotedEnd !== -1) {
       append(text.slice(index, quotedEnd));
       index = quotedEnd;
       continue;
@@ -668,7 +648,9 @@ function readDoBlock(reader: Reader, piece: Piece, doBlock: RegExpExecArray): vo
 
 function readSequence(reader: Reader, text: string, firstLine: number): void {
   for (const statement of splitStatements(text, reader.dialect)) {
-    readPiece(reader, { sql: statement.sql, line: firstLine + statement.line - 1 });
+    const piece = { sql: statement.sql, line: firstLine + statement.line - 1 };
+    readPiece(reader, piece);
+    if (statement.runsResult) readDynamicSql(reader, piece, readQueriedSql(piece.sql, reader.dialect), null);
   }
 }
 

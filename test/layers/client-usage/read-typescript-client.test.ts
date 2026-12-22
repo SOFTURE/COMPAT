@@ -197,6 +197,7 @@ describe("readTypescriptClient", () => {
       isOptional: false,
       isNullable: false,
       typeName: "number",
+      containers: ["items"],
       valueTypes: [],
       line: 42,
     });
@@ -210,6 +211,8 @@ describe("readTypescriptClient", () => {
     expect(model.types.get("Schedule")?.get("times")?.typeName).toBe("string");
   });
 
+  const member = { object: expect.any(Number), containers: ["petsClient"] };
+
   it("reads swaggie operations, including a concatenated path", () => {
     const model = readTypescriptClient(SWAGGIE);
     expect(model.operations).toEqual([
@@ -218,9 +221,10 @@ describe("readTypescriptClient", () => {
         path: "/api/pets/{}/medications",
         line: 7,
         functionName: "addMedication",
+        member,
         body: { typeName: "AddMedicationRequest", isOptional: false, index: 1 },
       },
-      { method: "delete", path: "/api/pets/{}/archive", line: 12, functionName: "removePet" },
+      { method: "delete", path: "/api/pets/{}/archive", line: 12, functionName: "removePet", member },
     ]);
     expect(model.types.get("AddMedicationRequest")?.get("daysOfWeek")).toMatchObject({ isOptional: true });
   });
@@ -233,6 +237,7 @@ describe("readTypescriptClient", () => {
         path: "/api/pets/{}/medications",
         line: 8,
         functionName: "postMedicationEndpoint",
+        member,
         body: { typeName: "AddMedicationRequest", isOptional: false, index: 0 },
       },
       {
@@ -240,8 +245,9 @@ describe("readTypescriptClient", () => {
         path: "/api/pets/{}/medications/{}",
         line: 19,
         functionName: "deleteMedicationEndpoint",
+        member,
       },
-      { method: "get", path: "/api/pets", line: 29, functionName: "getPetsEndpoint" },
+      { method: "get", path: "/api/pets", line: 29, functionName: "getPetsEndpoint", member },
     ]);
     expect(model.unreadUrls).toEqual([]);
   });
@@ -339,6 +345,21 @@ export interface paths {
 
   it.each([
     [
+      "a client the source creates",
+      'const api = axios.create({ baseURL: "/api" });',
+      'api.get<Pet[]>("pets")',
+    ],
+    ["the library", 'import ky from "ky";', 'ky.delete("pets", { prefixUrl })'],
+  ])("reports a path of one segment that %s requests", (_, setup, call) => {
+    const model = readTypescriptClient(`${setup}\nexport const load = () => ${call};`);
+    expect(model.unreadUrls).toEqual([{ text: "pets", line: 2 }]);
+  });
+
+  it.each([
+    ["the entry of a map", 'new Map().get("pets")'],
+    ["a parameter of a form", 'form.delete("pets")'],
+    ["a header", 'axios.get("/api/pets").then((response) => response.headers.get("etag"))'],
+    [
       "a media type",
       'fetch(url, { headers: { Accept: "text/plain" } }).then((r) => r.headers.get("text/plain"))',
     ],
@@ -390,6 +411,7 @@ export type Either = MedicationBase | Audit;
       isOptional: false,
       isNullable: false,
       typeName: "DayOfWeek",
+      containers: ["items"],
       valueTypes: [],
       line: 2,
     });
@@ -404,6 +426,25 @@ export type Either = MedicationBase | Audit;
     ]);
   });
 
+  it("reads a method in front of the path past type arguments", () => {
+    const model = readTypescriptClient(`
+export class PetsService {
+  deletePet(id: string) {
+    let path = \`/api/pets/\${this.configuration.encodeParam({ name: "id", value: id })}\`;
+    return this.httpClient.request<Array<Pet>>('delete', \`\${base}\${path}\`, { headers });
+  }
+}`);
+    expect(model.operations.map(({ method, path }) => [method, path])).toEqual([["delete", "/api/pets/{}"]]);
+  });
+
+  it("reads a path joined from an array", () => {
+    const client = (list: string) => `export const load = (id: string) => axios.get(${list});`;
+    const read = (list: string) => readTypescriptClient(client(list)).operations.map(({ path }) => path);
+    expect(read('["/api/pets", id, "tags"].join("/")')).toEqual(["/api/pets/{}/tags"]);
+    expect(read('["", "api", "pets"].join("/") + "/" + id')).toEqual(["/api/pets/{}"]);
+    expect(read('["/api/pets", VERSION].join("/")')).toEqual(["/api/pets/{}"]);
+  });
+
   it("reads the declared methods of openapi-typescript paths", () => {
     const model = readTypescriptClient(OPENAPI_TYPESCRIPT);
     expect(model.operations.map(({ method, path }) => [method, path])).toEqual([
@@ -416,6 +457,37 @@ export type Either = MedicationBase | Audit;
   it("marks a path without a readable method as called with every method", () => {
     const model = readTypescriptClient(`export const ROUTE = "/api/pets/{id}";`);
     expect(model.operations).toEqual([{ method: "*", path: "/api/pets/{}", line: 1 }]);
+  });
+
+  it.each([
+    [
+      "two requests",
+      '{ const old = await fetch("/api/pets"); return fetch("/api/pets", { method: "POST", body }); }',
+      ["*", "post"],
+    ],
+    [
+      "a request to another path",
+      '{ await fetch(getUrl()); const url = "/api/pets"; await fetch("/api/logs", { method: "POST" }); return fetch(url); }',
+      ["*", "post"],
+    ],
+    [
+      "a method chosen before the request",
+      '{ let method = "POST"; if (id) method = "PUT"; return fetch("/api/pets", { method, body }); }',
+      ["*"],
+    ],
+    [
+      "two methods in a request",
+      'send({ url: "/api/pets", options: { method: "PUT" }, method: "POST" })',
+      ["*"],
+    ],
+    [
+      "the request itself",
+      '{ const init = { method: "POST", body }; return fetch("/api/pets", init); }',
+      ["post"],
+    ],
+  ])("takes the method of a request only from %s when it is the only one", (_, body, methods) => {
+    const model = readTypescriptClient(`export const save = async (id: string, body: Pet) => ${body};`);
+    expect(model.operations.map(({ method }) => method)).toEqual(methods);
   });
 
   it("trusts no function and no type of a client whose brackets do not balance", () => {
@@ -559,6 +631,15 @@ export class PetApi extends runtime.BaseAPI {
     ).toEqual(["ping"]);
   });
 
+  it("does not take a parameter named like its function for a use of the function", () => {
+    const create =
+      "export const createPet = (createPet: CreatePet) => send({ url: `/api/pets`, method: 'POST', data: createPet });";
+    expect(read(create)).toEqual([]);
+    expect(read(`${create}\nexport const useCreatePet = () => useMutation(createPet);`)).toEqual([
+      "createPet",
+    ]);
+  });
+
   it("does not list a function for its declarations, signatures and plain export list", () => {
     for (const client of [NSWAG, SWAGGIE, ORVAL, AXIOS]) expect(read(client)).toEqual([]);
     expect(
@@ -689,6 +770,90 @@ export const load = (all: string) => axios.get(getUrl(all));`,
     expect(read(`${key}${create}`)).toEqual(["* /api/pets getPetsKey", "post /api/pets createPet"]);
     const list = 'export const getPets = () => axios.get("/api/pets");\n';
     expect(read(`${key}${list}`)).toEqual(["get /api/pets getPets"]);
+  });
+});
+
+describe("readTypescriptClient bodies", () => {
+  const read = (client: string) =>
+    readTypescriptClient(client).operations.map(({ body }) =>
+      body === undefined
+        ? undefined
+        : `${body.typeName}@${body.index}${body.mayBeWrapped ? " (wrapped?)" : ""}`,
+    )[0];
+  const save = (body: string) => `export const save = (id: string, pet: Pet, options?: Options) => ${body};`;
+
+  it.each([
+    ["the argument of post", "axios.post<Pet>(`/pets/${id}`, pet, options)"],
+    ["a stringified argument", "http.put(`/pets/${id}`, JSON.stringify(pet), options)"],
+    ["a request object", "customInstance<void>({ url: `/pets/${id}`, method: 'POST', data: pet, }, options)"],
+    [
+      "the options of fetch",
+      "fetch(`/pets/${id}`, { ...options, method: 'POST', body: JSON.stringify(pet,) })",
+    ],
+    [
+      "the options of a URL object",
+      "fetch(new URL(`/pets/${id}`, base), { method: 'POST', body: JSON.stringify(pet) })",
+    ],
+    ["a request that names its method", 'request("post", `/pets/${id}`, { body: pet })'],
+    [
+      "variables",
+      `{
+  let url_ = this.baseUrl + "/pets/{id}";
+  url_ = url_.replace("{id}", encodeURIComponent("" + id));
+  if (pet === undefined || pet === null) throw new Error("pet");
+  const content_ = JSON.stringify(pet);
+  let options_: RequestInit = { body: content_, method: "PUT" };
+  options_.headers = { trace: id };
+  return this.http.fetch(url_, options_).then((response) => this.process(response));
+}`,
+    ],
+    [
+      "a request object in a variable",
+      "{ const url = `/pets/${id}`; const data = pet; return send({ url, data }); }",
+    ],
+    ["a test around the request", "{ if (pet) { return axios.post('/pets', pet); } return undefined; }"],
+  ])("reads %s as the parameter it sends", (_, body) => {
+    expect(read(save(body))).toBe("Pet@1");
+  });
+
+  it.each([
+    ["a member of the parameter", "send({ url: '/pets', method: 'POST', body: pet.details })"],
+    ["a member in the options", "fetch('/pets', { method: 'POST', body: JSON.stringify(pet.details) })"],
+    ["a member as the argument", "axios.post('/pets', pet.details)"],
+    ["a copy", "axios.post('/pets', { ...pet, name: undefined })"],
+    ["the result of a call", "axios.post('/pets', toJson(pet))"],
+    ["one of two values", "axios.post('/pets', pet ?? {})"],
+    ["a text made with a replacer", "axios.post('/pets', JSON.stringify(pet, dropName))"],
+    ["another value under the key of the response", "axios.get('/pets').then((data) => ({ data: pet }))"],
+    ["two bodies", "fetch('/pets', { method: 'POST', body: pet, json: id })"],
+    ["a parameter written to", "{ pet.name = undefined; return axios.post('/pets', pet); }"],
+    ["a parameter given to another call", "{ normalize(pet); return axios.post('/pets', pet); }"],
+    ["a parameter given to a call of the request", "axios.post('/pets', pet, normalize(pet))"],
+    ["another value of its name", "load().then((pet) => axios.post('/pets', pet))"],
+    ["a variable of its name", "{ { const pet = id; return axios.post('/pets', pet); } }"],
+    ["a variable given two values", "{ let data = pet; data = id; return axios.post('/pets', data); }"],
+    [
+      "options changed later",
+      "{ const o = { method: 'POST', body: pet }; o.body = id; return fetch('/pets', o); }",
+    ],
+  ])("reads no body from %s", (_, body) => {
+    expect(read(save(body))).toBeUndefined();
+  });
+
+  it("does not take a parameter called body for the body when a member of it is sent", () => {
+    expect(read("export const save = (body: Args) => axios.post('/pets', body.pet);")).toBeUndefined();
+  });
+
+  it("counts a destructured parameter in front of the body", () => {
+    const client =
+      "export const save = ({ id, ...query }: Params, pet: Pet) => axios.put(`/pets/${id}`, pet);";
+    expect(read(client)).toBe("Pet@1");
+  });
+
+  it("knows a wrapped body only from a library that reads the key", () => {
+    const client = "export const save = (pet: Pet) => api.post('/pets', { json: pet });";
+    expect(read(client)).toBe("Pet@0 (wrapped?)");
+    expect(read(`import ky from "ky";\nconst api = ky.create({});\n${client}`)).toBe("Pet@0");
   });
 });
 

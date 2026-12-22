@@ -808,6 +808,22 @@ describe("softure-compat init", () => {
       expect(written?.check).toMatchObject({ base: "github-deployment:prod", revision: "HEAD" });
     });
 
+    it("never takes GitHub Pages for a server", async () => {
+      const github = createFakeGitHub({
+        [DEPLOYMENTS]: [
+          { id: 2, environment: "github-pages" },
+          { id: 1, environment: "prod" },
+        ],
+        "/deployments/2/statuses?per_page=1": success,
+        "/deployments/1/statuses?per_page=1": success,
+      });
+      const { written } = await initWith(repoWith({ "README.md": "" }), {
+        env: GITHUB_ENV,
+        fetch: github.fetch,
+      });
+      expect(written?.check).toMatchObject({ base: "github-deployment:prod", revision: "HEAD" });
+    });
+
     it("falls back to the newest tag when no environment has a successful deployment", async () => {
       const github = createFakeGitHub({ [DEPLOYMENTS]: [] });
       const { exitCode, written, stderr } = await initWith(repoWith({ "README.md": "" }), {

@@ -3,15 +3,17 @@ import { err, ok, type Result } from "../../result.js";
 import type { FindingRevision } from "../layer.js";
 import { OPENAPI_LAYER } from "../openapi/classify.js";
 import { CLIENT_USAGE_LAYER } from "./config.js";
+import type { ObjectMember } from "./declarations.js";
 import { findSentLiterals, type SentSite, type SentStop, type SourceFile } from "./find-sent-literals.js";
 import type { ClientPackages } from "./module-names.js";
-import { isSamePath, parseOperation } from "./paths.js";
+import { fillsParameter, isSamePath, parseOperation } from "./paths.js";
 import {
   ANY_CALLER,
   type ClientModel,
   type ClientOperation,
   type TypeMember,
 } from "./read-typescript-client.js";
+import type { RequestBody } from "./request-body.js";
 
 /** oasdiff checks a client that always sends the property makes harmless, by what "always sends" must mean. */
 const PROPERTY_RULES: Record<string, "required" | "not-nullable"> = {
@@ -33,6 +35,8 @@ export type ClientRefUsage = {
   model: ClientModel;
   /** Identifiers in the client's own sources; `undefined` when no sources are configured. */
   sourceIdentifiers?: Set<string>;
+  /** Members the client's own sources read by name, as `readMemberUses` writes them. */
+  memberUses?: Set<string>;
   /** The client's own sources; `undefined` when none are configured. */
   sources?: SourceFile[];
   /** The packages this ref installs and declares; `undefined` when its manifests do not tell. */
@@ -48,25 +52,52 @@ export type RefineSummary = { revisions: FindingRevision[]; toSafe: number; with
 export type Call = { usage: ClientRefUsage; operations: ClientOperation[] };
 
 /**
- * Whether the ref's own code calls the operation; without sources every client operation counts. A function
- * the generated client names itself (a hook or a wrapper around the call) counts too: the ref's code calls the
- * wrapper, never the function, so its absence from the sources proves nothing. A function that only returns the path
- * counts where the ref's code names it, which may then send any request to it.
+ * Whether the ref's own code calls the operation; without sources every client operation counts, and so does one
+ * whose function has no name that every caller has to write. A function the generated client names itself (a hook or a
+ * wrapper around the call) counts too: the ref's code calls the wrapper, never the function, so its absence from the
+ * sources proves nothing. A function that only returns the path counts where the ref's code names it, which may then
+ * send any request to it.
  */
 export function isCalled(usage: ClientRefUsage, operation: ClientOperation): boolean {
-  if (operation.isPathOnly) return usage.sourceIdentifiers?.has(operation.functionName ?? "") === true;
-  if (usage.sourceIdentifiers === undefined || operation.functionName === undefined) return true;
-  return (
-    usage.sourceIdentifiers.has(operation.functionName) ||
-    usage.model.referencedFunctions.has(operation.functionName)
+  const { sourceIdentifiers, model } = usage;
+  const { functionName, member, isPathOnly } = operation;
+  if (sourceIdentifiers === undefined) return isPathOnly !== true;
+  if (functionName === undefined || sourceIdentifiers.has(functionName)) return true;
+  if (!isPathOnly && model.referencedFunctions.has(functionName)) return true;
+  return member !== undefined && mayGetWholeObject(usage, operation, member);
+}
+
+/**
+ * Whether code that gets the object around the operation's function may call it by a name of its own, as a query
+ * library calls `queryFn` of `petQueries.list`. Not when a name on the way to the object is never used, and not when
+ * the sources read another client function of the same object by its name, as they do with a client.
+ */
+function mayGetWholeObject(usage: ClientRefUsage, operation: ClientOperation, member: ObjectMember): boolean {
+  const { sourceIdentifiers, memberUses, model } = usage;
+  const isUsed = (name: string) => sourceIdentifiers?.has(name) || model.referencedObjects.has(name);
+  if (!member.containers.every(isUsed)) return false;
+  const [container] = member.containers;
+  return !model.operations.some(
+    ({ functionName, member: other }) =>
+      other?.object === member.object &&
+      functionName !== operation.functionName &&
+      (memberUses?.has(`${container}.${functionName}`) || memberUses?.has(`.${functionName}`)),
   );
 }
 
+/**
+ * The operations of the ref that may call the one of the spec. A client that never writes the path with its parameter
+ * may write a value there (`/settings/theme`); one that does, as a generated client does, means another path by it.
+ */
 export function findCalls(usage: ClientRefUsage, method: string, path: string): ClientOperation[] {
-  return usage.model.operations.filter(
+  const { operations } = usage.model;
+  const isOfMethod = (operation: ClientOperation) => operation.method === "*" || operation.method === method;
+  const isOfPath = (operation: ClientOperation) => isSamePath(operation.pathPattern ?? operation.path, path);
+  const isWritten = operations.some((operation) => isOfMethod(operation) && isOfPath(operation));
+  return operations.filter(
     (operation) =>
-      (operation.method === "*" || operation.method === method) &&
-      isSamePath(operation.pathPattern ?? operation.path, path) &&
+      isOfMethod(operation) &&
+      (isWritten ? isOfPath(operation) : fillsParameter(operation.path, path)) &&
       isCalled(usage, operation),
   );
 }
@@ -84,23 +115,41 @@ export function toEvidence(usage: ClientRefUsage, line?: number): Evidence {
   return evidence;
 }
 
-/** The first back-quoted name in an oasdiff message: `the request property \`a/b\` became required` → ["a", "b"]. */
+/**
+ * The property path an oasdiff message quotes: `the request property \`a/b\` became required` → ["a", "b"].
+ * `undefined` without one, or when a back-quote in the name leaves open where the path ends.
+ */
 export function readPropertyPath(message: string): string[] | undefined {
-  const match = /`([^`]+)`/.exec(message);
-  if (!match) return undefined;
-  const segments = (match[1] as string).split("/").filter((segment) => segment !== "");
-  return segments.length > 0 ? segments : undefined;
+  const [, path, ...rest] = message.split("`");
+  return path && rest.length === 1 ? splitPropertyPath(path) : undefined;
+}
+
+/** The segments between the slashes; the one in `allOf[#/components/schemas/Pet]` separates nothing. */
+function splitPropertyPath(path: string): string[] {
+  const segments = [""];
+  let depth = 0;
+  for (const char of path) {
+    if (char === "[") depth++;
+    if (char === "]") depth = Math.max(0, depth - 1);
+    if (char === "/" && depth === 0) segments.push("");
+    else segments[segments.length - 1] += char;
+  }
+  return segments;
 }
 
 /**
- * The property path as members of the client types: `allOf[...]` segments are dropped, since a
- * generated client flattens allOf into one type or an intersection. `undefined` under `oneOf[...]`
- * or `anyOf[...]`, where no single client type proves the property is always sent.
+ * Segments that stand for a keyword of the schema, not for a property: `additionalProperties` for the values of a map,
+ * `/not`, `/then`, `p/contains` ... of OpenAPI 3.1, and `oneOf[...]`, `prefixItems[...]`, `/patternProperties[...]`.
+ * An empty one stands in front of a keyword at the top and behind the items of an array (`p/items/`).
  */
-function toMemberPath(propertyPath: string[]): string[] | undefined {
-  if (propertyPath.some((segment) => /^(oneOf|anyOf)\[/.test(segment))) return undefined;
-  return propertyPath.filter((segment) => !segment.startsWith("allOf["));
-}
+const SCHEMA_KEYWORD =
+  /^(?:|additionalProperties|not|if|then|else|contains|propertyNames|unevaluatedItems|unevaluatedProperties|.*\[.*\])$/;
+
+/**
+ * The property path as steps through the client types: `allOf[...]` segments are dropped, since every part of an
+ * allOf describes the same value, which a generated client writes as one type or an intersection.
+ */
+const toSteps = (propertyPath: string[]) => propertyPath.filter((segment) => !/^allOf\[.*\]$/.test(segment));
 
 /** Where the client proves it always sends the property: the type declaration, or the call sites' literals. */
 type SentProof = { by: "type"; member: TypeMember } | { by: "call-sites"; sites: SentSite[] };
@@ -116,17 +165,21 @@ export function findAlwaysSent(
   propertyPath: string[],
   rule: "required" | "not-nullable",
 ): Result<SentProof, SentStop | undefined> {
-  const memberPath = toMemberPath(propertyPath);
-  if (memberPath === undefined || operation.body === undefined) return err(undefined);
-  const member = findDeclaredAlwaysSent(usage.model, operation, memberPath, rule);
+  const { body } = operation;
+  if (body === undefined || body.mayBeWrapped) return err(undefined);
+  const memberPath = toSteps(propertyPath);
+  const member = findDeclaredAlwaysSent(usage.model, body, memberPath, rule);
   if (member !== undefined) return ok({ by: "type", member });
   if (usage.sources === undefined || operation.functionName === undefined) return err(undefined);
+  // The call sites are read for object literals only, whose members are properties.
+  if (body.containers !== undefined || memberPath.some((segment) => SCHEMA_KEYWORD.test(segment)))
+    return err(undefined);
   const wrapper = findUsedWrapper(usage, operation.functionName);
   if (wrapper !== undefined) return err({ reason: `${operation.functionName} is also called by ${wrapper}` });
   const sites = findSentLiterals({
     sources: usage.sources,
     functionName: operation.functionName,
-    bodyIndex: operation.body.index,
+    bodyIndex: body.index,
     memberPath,
     clientTypes: usage.model.types,
     clientLiteralTypes: usage.model.literalTypes,
@@ -150,25 +203,41 @@ function findUsedWrapper(usage: ClientRefUsage, functionName: string): string | 
   return undefined;
 }
 
-/** The declaration of the property if the body type always sends it under `rule`, else `undefined`. */
+/**
+ * The declaration of the property if the body type always sends it under `rule`, else `undefined`. Every step must be
+ * one the types make: `items` out of an array, `additionalProperties` out of a map, and a property out of an object.
+ * What is left over, on either side, is no proof.
+ */
 function findDeclaredAlwaysSent(
   model: ClientModel,
-  operation: ClientOperation,
-  memberPath: string[],
+  body: RequestBody,
+  steps: string[],
   rule: "required" | "not-nullable",
 ): TypeMember | undefined {
-  if (operation.body === undefined || operation.body.isOptional) return undefined;
-  let typeName: string | undefined = operation.body.typeName;
+  if (body.isOptional) return undefined;
+  let typeName: string | undefined = body.typeName;
+  let containers = body.containers ?? [];
   let member: TypeMember | undefined;
-  for (const segment of memberPath) {
+  for (const step of steps) {
+    const [container, ...inner] = containers;
+    if (container !== undefined) {
+      if (step !== container) return undefined;
+      containers = inner;
+      member = undefined;
+      continue;
+    }
     // A type of that name may also be declared elsewhere, and then its members prove nothing.
-    if (typeName === undefined || !model.typeValues.has(typeName)) return undefined;
-    member = model.types.get(typeName)?.get(segment);
+    if (SCHEMA_KEYWORD.test(step) || typeName === undefined || !model.typeValues.has(typeName))
+      return undefined;
+    const members = model.types.get(typeName);
+    // A `/` in the name of a property looks like a step of its own.
+    if (members === undefined || [...members.keys()].some((name) => name.includes("/"))) return undefined;
+    member = members.get(step);
     if (member === undefined) return undefined;
     typeName = member.typeName;
+    containers = member.containers ?? [];
   }
-  if (member === undefined) return undefined;
-  return isAlwaysSent(model, member, rule) ? member : undefined;
+  return member !== undefined && isAlwaysSent(model, member, rule) ? member : undefined;
 }
 
 /** Whether the declared type leaves no room for an omitted value or, for `not-nullable`, for `null`. */

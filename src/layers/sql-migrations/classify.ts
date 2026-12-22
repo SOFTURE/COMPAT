@@ -222,6 +222,7 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
       identityInsertTables,
       existenceChecks,
       isNested: depth > 0,
+      runsResult: statement.runsResult === true,
     })) {
       if (match.kind === "identity-insert") {
         if (match.isEnabled) identityInsertTables.add(match.table.key);

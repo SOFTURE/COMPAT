@@ -213,6 +213,33 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it.each(["\\g", "\\gx", "\\gset", "\\gset next_", "\n\\gexec"])(
+    "reports the statement after a query that psql sends with %j",
+    (send) => {
+      const sql = `SELECT 'CREATE ROLE app' AS a WHERE NOT EXISTS (SELECT FROM pg_roles)${send}\nALTER TABLE users\n  DROP COLUMN email;`;
+      const [finding, ...others] = classify([migration("0002", sql)]);
+      expect(finding?.finding).toMatchObject({ id: "drop-column", subject: "0002: users.email" });
+      expect(finding?.finding.evidence[0]?.line).toBe(sql.split("\n").length - 1);
+      expect(others).toEqual([]);
+    },
+  );
+
+  it("reads the statements that psql runs from the rows of a query", () => {
+    const sql = [
+      "SELECT 'DROP TABLE legacy' WHERE EXISTS (SELECT FROM pg_tables WHERE tablename = 'legacy') \\gexec",
+      "WITH t AS (SELECT 1) SELECT 'ALTER TABLE ' || tablename || ' DROP COLUMN note' FROM pg_tables \\gexec",
+      "SELECT statement FROM pending_changes \\gexec",
+      "WITH d AS (DELETE FROM jobs RETURNING id) SELECT 'DROP TABLE job_' || id FROM d \\gexec",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql)]))).toEqual([
+      "drop-table breaking 0002: legacy",
+      "drop-column breaking 0002: dynamic_part.note",
+      "unreadable-sql needs-action 0002: dynamic SQL",
+      "delete-data needs-action 0002: jobs",
+      "drop-table breaking 0002: job_dynamic_part",
+    ]);
+  });
+
   it("reads DbUp's $schema$ qualifier in Postgres as a name, not as a dollar quote", () => {
     const sql = [
       "ALTER TABLE $schema$.users DROP COLUMN legacy;",
@@ -467,6 +494,16 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it.each(["SET NOCOUNT ON", "DECLARE @n int = 1, @m int", "PRINT 'copy'"])(
+    "knows the table of a T-SQL SELECT INTO on the line after %s",
+    (header) => {
+      const sql = `${header}\nSELECT * INTO dbo.Copy FROM dbo.Orders\nDROP TABLE dbo.Copy`;
+      const items = classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" });
+      expect(summary(items)).toEqual(["create-table safe 0002: dbo.Copy", "drop-table safe 0002: dbo.Copy"]);
+      expect(items[0]?.finding.evidence[0]?.line).toBe(2);
+    },
+  );
+
   it("does not read a variable that PL/pgSQL SELECT INTO fills as a table", () => {
     const sql = "DO $$ DECLARE n int; BEGIN SELECT count(*) INTO n FROM pets; DROP TABLE n; END $$;";
     expect(summary(classify([migration("0002", sql)]))).toEqual(["drop-table breaking 0002: n"]);
@@ -669,6 +706,19 @@ describe("classifyMigrations", () => {
         "runs function app.migrate, which these migrations define; its body is not classified: check by hand what it does (the first statement to check is drop-column on users.x)",
       );
       expect(item?.finding.evidence).toEqual([{ ...REVISION, path: "db/A.sql", line: 2 }]);
+    });
+
+    it.each([
+      ["SQL", "LANGUAGE sql AS 'ALTER TABLE users DROP COLUMN x'"],
+      ["PL/pgSQL", "AS 'BEGIN UPDATE users SET a = ''b''; END' LANGUAGE plpgsql"],
+    ])("reads a %s body that is a plain string", (_, body) => {
+      const sql = `CREATE FUNCTION f() RETURNS void ${body};\nSELECT f();\nDROP FUNCTION f();`;
+      expect(summary(check(sql))).toEqual(["unreadable-sql needs-action A: f"]);
+    });
+
+    it("does not read the library and symbol of a C function as a body", () => {
+      const sql = "CREATE FUNCTION f() RETURNS int AS 'DELETE FROM t', 'f' LANGUAGE c;\nSELECT f();";
+      expect(summary(check(sql))).toEqual([]);
     });
 
     it("reports a T-SQL temporary procedure", () => {

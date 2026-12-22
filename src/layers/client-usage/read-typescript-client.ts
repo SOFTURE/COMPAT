@@ -1,7 +1,30 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { createLineLocator } from "../text.js";
+import {
+  CONTROL_WORDS,
+  type Declaration,
+  findBodyEnd,
+  findBoundName,
+  findDeclaration,
+  findExpressionEnd,
+  findListEnd,
+  isClassBody,
+  MEMBER_MODIFIERS,
+  type ObjectMember,
+  OPENERS,
+  readCalleeName,
+  skipGenericBackwards,
+} from "./declarations.js";
 import { CONSTANT_HOLE, HTTP_METHODS, type HttpMethod, normalizePath } from "./paths.js";
-import { countClosedAngles, findGenericEnd, isPunctuation, readTypeShape, type Scan } from "./type-shape.js";
+import { type RequestBody, readRequestBody } from "./request-body.js";
+import {
+  type Container,
+  countClosedAngles,
+  findGenericEnd,
+  isPunctuation,
+  readTypeShape,
+  type Scan,
+} from "./type-shape.js";
 import { readTypeValues, type TypeValue } from "./type-values.js";
 
 /** One HTTP call a generated client can make. `method` is `*` when no method could be read for the path. */
@@ -12,10 +35,12 @@ export type ClientOperation = {
   /** The path with every hole that no parameter fills as `CONSTANT_HOLE`; missing when it has none. */
   pathPattern?: string;
   line: number;
-  /** The client function that makes the call, when it could be read. */
+  /** The client function that makes the call, when every caller of it has to write that name. */
   functionName?: string;
-  /** The type of the parameter sent as the request body and its position, when it could be read. */
-  body?: { typeName: string; isOptional: boolean; index: number };
+  /** For a function that is a member of an object, the object that may be handed on whole. */
+  member?: ObjectMember;
+  /** The parameter sent as the request body, when the body could be read as one. */
+  body?: RequestBody;
   /**
    * The function only returns the path (`getListPetsUrl`), and the requests of the client that use it are operations
    * of their own. It stands for a request of unknown method where the client's own code names it.
@@ -26,8 +51,10 @@ export type ClientOperation = {
 export type TypeMember = {
   isOptional: boolean;
   isNullable: boolean;
-  /** The named type of the member, arrays unwrapped (`Foo[]`, `Array<Foo>` → `Foo`). */
+  /** The named type of the member, without the arrays and maps around it (`Foo[]`, `Record<string, Foo>` → `Foo`). */
   typeName?: string;
+  /** The arrays and maps around `typeName`, outermost first; missing when there is none. */
+  containers?: Container[];
   /**
    * The type names the member's own value may come from: `Foo` and `Bar` of `Foo | Bar<Baz>`. A name may be an
    * alias that holds `null` or `undefined`, or `?` for a type the reader does not read. None for an array, an
@@ -56,6 +83,8 @@ export type ClientModel = {
    * a function without naming it.
    */
   referencedFunctions: Set<string>;
+  /** Objects with client functions that other code of the generated client names, and the keys on the way to them. */
+  referencedObjects: Set<string>;
   /**
    * By client function, the functions of the generated client that call it, directly or through each other
    * (`useCreatePet` around `createPet`). `ANY_CALLER` stands for a use outside every function, such as an alias.
@@ -66,22 +95,7 @@ export type ClientModel = {
 /** A use of a client function that no named function of the generated client holds. */
 export const ANY_CALLER = "*";
 
-const OPENERS: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
-const MEMBER_MODIFIERS = new Set([
-  "public",
-  "private",
-  "protected",
-  "readonly",
-  "static",
-  "declare",
-  "abstract",
-  "override",
-]);
-const NOT_A_DECLARATION = new Set(["if", "for", "while", "switch", "catch", "with", "return", "constructor"]);
-/** Words before a `(` that opens no parameter list, although a block follows it. */
-const CONTROL_WORDS = new Set(["if", "for", "while", "switch", "with"]);
 const DECLARES_VARIABLE = new Set(["const", "let", "var"]);
-const BODY_KEYS = new Set(["body", "data", "json"]);
 /**
  * A path from its first `/`, in whatever characters the spec writes it (`/odata/Products({key})`): a string that is no
  * path adds an operation nobody asks about, one that is left out would read as "not called".
@@ -166,16 +180,6 @@ function toMethod(text: string | undefined): HttpMethod | undefined {
   return (HTTP_METHODS as readonly string[]).includes(lower ?? "") ? (lower as HttpMethod) : undefined;
 }
 
-/** Skips a generic argument list that ends at `close` (a `>` or `>>`), returning the index of its `<`. */
-function skipGenericBackwards(tokens: Token[], close: number): number {
-  let depth = 0;
-  for (let index = close; index >= 0; index--) {
-    depth += countClosedAngles(tokens[index]);
-    if (isPunctuation(tokens[index], "<") && --depth === 0) return index;
-  }
-  return -1;
-}
-
 type JoinedPath = {
   path: string;
   /** Longer paths that a string inside a hole or an operand may give: `/pets/{}` of `` `/pets${id ? `/${id}` : ""}` ``. */
@@ -187,7 +191,35 @@ type JoinedPath = {
 /** Reads `"/a/" + id + "/b"` starting at a path literal. */
 function readConcatenatedPath(s: Scan, start: number): JoinedPath {
   const first = s.tokens[start] as Token;
+  const joined = readJoinedPath(s, start);
+  if (joined !== undefined) return joined;
   return readOperands(s, start + 1, { path: readPathText(first) ?? "", alternatives: readHolePaths(first) });
+}
+
+/** `["/pets", id, "tags"].join("/")` with its first item at `start`; `undefined` for any other array. */
+function readJoinedPath(s: Scan, start: number): JoinedPath | undefined {
+  const close = isPunctuation(s.tokens[start - 1], "[") ? (s.match[start - 1] ?? -1) : -1;
+  const isJoin =
+    close > start &&
+    isPunctuation(s.tokens[close + 1], ".") &&
+    s.tokens[close + 2]?.text === "join" &&
+    isPunctuation(s.tokens[close + 3], "(") &&
+    s.tokens[close + 4]?.text === "/" &&
+    isPunctuation(s.tokens[close + 5], ")");
+  if (!isJoin) return undefined;
+  const parts: string[] = [];
+  for (let from = start; from < close; ) {
+    const end = findListEnd(s, from, close);
+    const item = s.tokens[from] as Token;
+    const isText = item.kind === "string" && end === from + 1;
+    const isParameter = () => isParameterHole(s, start, s.tokens.slice(from, end));
+    parts.push(isText ? item.text : isParameter() ? "{}" : CONSTANT_HOLE);
+    from = end + 1;
+  }
+  const path = readPath(parts.join("/"));
+  return path === undefined
+    ? undefined
+    : readOperands(s, close + 6, { path, alternatives: readHolePaths(s.tokens[start] as Token) });
 }
 
 /** Adds the operands `+ id + "/b"` that follow a path from `start` on. */
@@ -323,14 +355,6 @@ function readHolePaths(token: Token): string[] {
   return paths;
 }
 
-/** The name called by the `(` at `open`, before its type arguments: `get` of `this.http.get<T>(`. */
-function readCalleeName(s: Scan, open: number): string | undefined {
-  let callee = open - 1;
-  if (countClosedAngles(s.tokens[callee]) > 0) callee = skipGenericBackwards(s.tokens, callee) - 1;
-  const token = s.tokens[callee];
-  return token?.kind === "identifier" ? token.text : undefined;
-}
-
 /** `axios.post("/x")`, `client.POST("/x")`, `this.http.get<T>("/x")`: the method named by the callee. */
 function readCalleeMethod(s: Scan, pathIndex: number): HttpMethod | undefined {
   return isPunctuation(s.tokens[pathIndex - 1], "(") ? toMethod(readCalleeName(s, pathIndex - 1)) : undefined;
@@ -358,11 +382,13 @@ function readPathsKeyMethods(s: Scan, pathIndex: number): HttpMethod[] | undefin
   return methods;
 }
 
-/** `method: "POST"`, `method = "POST"` or `request("post", ...)` inside a block, nearest to `near` first. */
-function findMethodInBlock(s: Scan, open: number, near: number): HttpMethod | undefined {
+/**
+ * The method of `method: "POST"`, `method = "POST"` or `request("post", ...)` between two brackets; `*` when these
+ * are several, so that the request may use any of them.
+ */
+function findMethodInBlock(s: Scan, open: number): HttpMethod | "*" | undefined {
   const close = open < 0 ? s.tokens.length : (s.match[open] ?? -1);
-  if (close < 0) return undefined;
-  let best: { method: HttpMethod; distance: number } | undefined;
+  const methods = new Set<HttpMethod>();
   for (let index = open + 1; index < close; index++) {
     const token = s.tokens[index] as Token;
     if (token.kind !== "string") continue;
@@ -373,24 +399,32 @@ function findMethodInBlock(s: Scan, open: number, near: number): HttpMethod | un
       (isPunctuation(previous, ":") || isPunctuation(previous, "=")) &&
       s.tokens[index - 2]?.kind === "identifier" &&
       s.tokens[index - 2]?.text === "method";
-    const isFirstArgument =
-      isPunctuation(previous, "(") &&
-      s.tokens[index - 2]?.kind === "identifier" &&
-      s.tokens[index - 2]?.text === "request";
-    if (!isKeyed && !isFirstArgument) continue;
-    const distance = Math.abs(index - near);
-    if (best === undefined || distance < best.distance) best = { method, distance };
+    const isFirstArgument = isPunctuation(previous, "(") && readCalleeName(s, index - 1) === "request";
+    if (isKeyed || isFirstArgument) methods.add(method);
   }
-  return best?.method;
+  const [method, ...others] = methods;
+  return others.length > 0 ? "*" : method;
 }
 
-function countPathLiterals(s: Scan, open: number): number {
+/** Whether the request whose arguments open at `call` takes nothing that may name a method: `fetch("/pets")`. */
+function hasNoOptions(s: Scan, call: number): boolean {
+  const name = readCalleeName(s, call);
+  if (name === undefined || !REQUEST_NAME.test(name)) return false;
+  const close = s.match[call] ?? -1;
+  return close >= 0 && findListEnd(s, call + 1, close) >= close - 1;
+}
+
+/** Whether the block holds more than one path; the operands of `"/pets/" + id + "/tags"` are one. */
+function hasSeveralPaths(s: Scan, open: number): boolean {
   const close = s.match[open] ?? -1;
-  let count = 0;
+  let isFound = false;
   for (let index = open + 1; index < close; index++) {
-    if (isPathLiteral(s.tokens[index])) count++;
+    if (!isPathLiteral(s.tokens[index])) continue;
+    if (isFound) return true;
+    isFound = true;
+    index = readConcatenatedPath(s, index).end - 1;
   }
-  return count;
+  return false;
 }
 
 function isPathLiteral(token: Token | undefined): boolean {
@@ -409,163 +443,24 @@ function readPath(text: string): string | undefined {
 
 /**
  * The method for a path literal from the code around it: the call it is an argument of
- * (`fetch("/x", { method })`), then its own block, then the block enclosing that one.
+ * (`fetch("/x", { method })`), then its own block, then the block enclosing that one. A block with another path in it
+ * may name the method of that one.
  */
-function readBlockMethod(s: Scan, pathIndex: number): HttpMethod | undefined {
-  const inner = s.block[pathIndex] ?? -1;
+function readBlockMethod(s: Scan, pathIndex: number): HttpMethod | "*" | undefined {
+  let block = s.block[pathIndex] ?? -1;
   const call = s.paren[pathIndex] ?? -1;
-  if (call > inner) {
-    const argument = findMethodInBlock(s, call, pathIndex);
+  if (call > block) {
+    const argument = findMethodInBlock(s, call);
     if (argument !== undefined) return argument;
+    if (hasNoOptions(s, call)) return undefined;
   }
-  if (inner < 0) return undefined;
-  const own = findMethodInBlock(s, inner, pathIndex);
-  if (own !== undefined) return own;
-  const outer = s.block[inner] ?? -1;
-  if (outer < 0 || countPathLiterals(s, outer) > 1) return undefined;
-  return findMethodInBlock(s, outer, pathIndex);
-}
-
-type Declaration = { name: string; nameIndex: number; paramsOpen: number; paramsClose: number; end: number };
-
-/** Tokens after which `{` opens an object type, not a function body: `(): { a: string } {`. */
-const TYPE_CONTINUES = new Set([":", "|", "&", "<", ",", "=>"]);
-/** Tokens that end an expression, so a `:` before them was no return type: `c ? f(x) : y;`. */
-const EXPRESSION_END = new Set([";", ",", ")", "]", "}", "="]);
-
-/**
- * The index that ends the body of the function whose parameter list closes at `close`: the closing brace of
- * `(...) {`, `(...): T {` and `(...) => {`, or the end of the expression of `(...) => value`. -1 when the
- * parentheses are no function's, such as a call followed by the `:` of a conditional.
- */
-function findBodyEnd(s: Scan, close: number): number {
-  let cursor = close + 1;
-  if (isPunctuation(s.tokens[cursor], ":")) {
-    // A return type runs to the `=>` or the `{` of the body.
-    let angles = 0;
-    for (cursor++; cursor < s.tokens.length; cursor++) {
-      const token = s.tokens[cursor] as Token;
-      if (token.kind !== "punctuation") continue;
-      if (token.text === "<") angles++;
-      else if (countClosedAngles(token) > 0) angles = Math.max(0, angles - countClosedAngles(token));
-      else if (angles > 0) continue;
-      else if (token.text === "=>") break;
-      else if (token.text === "{" && !TYPE_CONTINUES.has(s.tokens[cursor - 1]?.text ?? "")) break;
-      else if (EXPRESSION_END.has(token.text)) return -1;
-      else if (OPENERS[token.text] !== undefined) {
-        const end = s.match[cursor] ?? -1;
-        if (end < 0) return -1;
-        cursor = end;
-      }
-    }
-  }
-  if (isPunctuation(s.tokens[cursor], "{")) return s.match[cursor] ?? -1;
-  if (!isPunctuation(s.tokens[cursor], "=>")) return -1;
-  if (isPunctuation(s.tokens[cursor + 1], "{")) return s.match[cursor + 1] ?? -1;
-  return findExpressionEnd(s, cursor + 1);
-}
-
-/**
- * The nearest function or method declared before `index` that contains it: `name(...) {`,
- * `name(...): T {`, `function name(...)`, `name = (...) =>`, `name: async (...) =>`. An option of a call
- * (`useMutation({ mutationFn: (d) => ... })`) is no function of the client; the one around it is.
- */
-function findDeclaration(s: Scan, index: number): Declaration | undefined {
-  for (let open = index - 1; open >= 0; open--) {
-    if (!isPunctuation(s.tokens[open], "(")) continue;
-    const close = s.match[open] ?? -1;
-    if (close < 0 || close >= index) continue;
-    const end = findBodyEnd(s, close);
-    if (end < index) continue;
-    let nameIndex = open - 1;
-    if (countClosedAngles(s.tokens[nameIndex]) > 0) nameIndex = skipGenericBackwards(s.tokens, nameIndex) - 1;
-    if (s.tokens[nameIndex]?.text === "async") nameIndex--;
-    const isKey = isPunctuation(s.tokens[nameIndex], ":");
-    if (isKey || isPunctuation(s.tokens[nameIndex], "=")) nameIndex--;
-    const name = s.tokens[nameIndex];
-    if (isKey && isCallOption(s, nameIndex)) continue;
-    if (name?.kind !== "identifier" || NOT_A_DECLARATION.has(name.text)) continue;
-    return { name: name.text, nameIndex, paramsOpen: open, paramsClose: close, end };
+  for (let level = 0; level < 2 && block >= 0; level++) {
+    if (hasSeveralPaths(s, block)) return undefined;
+    const method = findMethodInBlock(s, block);
+    if (method !== undefined) return method;
+    block = s.block[block] ?? -1;
   }
   return undefined;
-}
-
-/** Whether the key at `index` belongs to an object literal passed to a call. */
-function isCallOption(s: Scan, index: number): boolean {
-  const before = s.tokens[(s.block[index] ?? -1) - 1];
-  return isPunctuation(before, "(") || isPunctuation(before, ",");
-}
-
-type Parameter = { name: string; isOptional: boolean; typeTokens: Token[] };
-
-/** Splits `(a: string, body?: Foo | undefined, ...)` into parameters. */
-function readParameters(s: Scan, open: number, close: number): Parameter[] {
-  const parameters: Parameter[] = [];
-  let index = open + 1;
-  while (index < close) {
-    while (MEMBER_MODIFIERS.has(s.tokens[index]?.text ?? "")) index++;
-    const name = s.tokens[index];
-    const end = findListEnd(s, index, close);
-    if (name?.kind === "identifier") {
-      let cursor = index + 1;
-      const isOptional = isPunctuation(s.tokens[cursor], "?");
-      if (isOptional) cursor++;
-      const typeTokens = isPunctuation(s.tokens[cursor], ":") ? s.tokens.slice(cursor + 1, end) : [];
-      const defaultAt = typeTokens.findIndex((token) => isPunctuation(token, "="));
-      parameters.push({
-        name: name.text,
-        isOptional: isOptional || defaultAt >= 0,
-        typeTokens: defaultAt >= 0 ? typeTokens.slice(0, defaultAt) : typeTokens,
-      });
-    }
-    index = end + 1;
-  }
-  return parameters;
-}
-
-/** Index of the `,` ending a list item that starts at `start`, or `close`; skips brackets and generics. */
-function findListEnd(s: Scan, start: number, close: number): number {
-  let angles = 0;
-  for (let index = start; index < close; index++) {
-    const token = s.tokens[index] as Token;
-    if (token.kind !== "punctuation") continue;
-    if (OPENERS[token.text] !== undefined && (s.match[index] ?? -1) > index) {
-      index = s.match[index] as number;
-      continue;
-    }
-    if (token.text === "<") angles++;
-    else if (countClosedAngles(token) > 0) angles = Math.max(0, angles - countClosedAngles(token));
-    else if (token.text === "," && angles === 0) return index;
-  }
-  return close;
-}
-
-/** Which parameter a call sends as its body: one named in `JSON.stringify(x)`, `data: x`, `body: x`, or one called `body`. */
-function readBody(s: Scan, declaration: Declaration): ClientOperation["body"] {
-  const parameters = readParameters(s, declaration.paramsOpen, declaration.paramsClose);
-  const names = new Set(parameters.map((parameter) => parameter.name));
-  let sent: string | undefined;
-  for (let index = declaration.paramsClose + 1; index < declaration.end && sent === undefined; index++) {
-    const token = s.tokens[index] as Token;
-    if (token.kind !== "identifier" || !names.has(token.text)) continue;
-    const previous = s.tokens[index - 1];
-    const isStringified =
-      isPunctuation(previous, "(") &&
-      s.tokens[index - 2]?.text === "stringify" &&
-      [")", ","].some((end) => isPunctuation(s.tokens[index + 1], end));
-    const isKeyed = isPunctuation(previous, ":") && BODY_KEYS.has(s.tokens[index - 2]?.text ?? "");
-    if (isStringified || isKeyed) sent = token.text;
-  }
-  const index = parameters.findIndex((candidate) => candidate.name === (sent ?? "body"));
-  const parameter = parameters[index];
-  if (parameter === undefined) return undefined;
-  const shape = readTypeShape(parameter.typeTokens);
-  if (shape.typeName === undefined) return undefined;
-  return {
-    typeName: shape.typeName,
-    isOptional: parameter.isOptional || shape.isUndefinable || shape.isNullable,
-    index,
-  };
 }
 
 /** Whether the string is the default of a base URL: `baseUrl ?? "https://api.test/v1"`, `BASE_PATH = "https://..."`. */
@@ -600,6 +495,8 @@ type OperationRead = {
   read: Set<number>;
   /** Indexes of the name tokens of the functions the operations were read from. */
   declared: Set<number>;
+  /** These functions: inside one its name is a parameter (`createPet = (createPet: CreatePet) => ...`) or a recursion. */
+  functions: Map<number, Declaration>;
 };
 
 function readOperations(s: Scan): OperationRead {
@@ -607,6 +504,7 @@ function readOperations(s: Scan): OperationRead {
   const returned: ReturnedPath[] = [];
   const read = new Set<number>();
   const declared = new Set<number>();
+  const functions = new Map<number, Declaration>();
   // Literals inside a concatenation already read are not operations of their own.
   let consumedUntil = 0;
   for (let index = 0; index < s.tokens.length; index++) {
@@ -615,7 +513,11 @@ function readOperations(s: Scan): OperationRead {
     const joined =
       isPathLiteral(token) || isRootPath(s, index)
         ? readConcatenatedPath(s, index)
-        : { path: undefined, alternatives: readHolePaths(token), end: index + 1 };
+        : (readJoinedPath(s, index) ?? {
+            path: undefined,
+            alternatives: readHolePaths(token),
+            end: index + 1,
+          });
     const written = joined.path === undefined ? joined.alternatives : [joined.path, ...joined.alternatives];
     const [path, ...others] = new Set(written.map(normalizePath));
     if (path === undefined) continue;
@@ -628,7 +530,10 @@ function readOperations(s: Scan): OperationRead {
       continue;
     }
     const declaration = findDeclaration(s, index);
-    if (declaration !== undefined) declared.add(declaration.nameIndex);
+    if (declaration !== undefined) {
+      declared.add(declaration.nameIndex);
+      functions.set(declaration.nameIndex, declaration);
+    }
     const role = declaration === undefined ? undefined : readPathRole(s, index, declaration);
     if (declaration === undefined || role === undefined) {
       const request = readRequest(s, index, declaration);
@@ -637,9 +542,9 @@ function readOperations(s: Scan): OperationRead {
       for (const item of [path, ...others])
         returned.push({ path: item, line: token.line, declaration, role });
   }
-  operations.push(...readReturnedPaths(s, returned, { operations, declared }));
+  operations.push(...readReturnedPaths(s, returned, { operations, declared, functions }));
   operations.sort((a, b) => a.line - b.line);
-  return { operations: operations.map(toPlainPath), read, declared };
+  return { operations: operations.map(toPlainPath), read, declared, functions };
 }
 
 /** The operation with its constant holes as parameters in `path`, and as they are in `pathPattern`. */
@@ -658,7 +563,8 @@ function readRequest(
   const request: Omit<ClientOperation, "path"> = { method, line: (s.tokens[index] as Token).line };
   if (declaration === undefined) return request;
   request.functionName = declaration.name;
-  const body = readBody(s, declaration);
+  if (declaration.member !== undefined) request.member = declaration.member;
+  const body = readRequestBody(s, index, declaration);
   if (body !== undefined) request.body = body;
   return request;
 }
@@ -722,7 +628,7 @@ const MAX_RETURNED_THROUGH = 4;
 function readReturnedPaths(
   s: Scan,
   returned: readonly ReturnedPath[],
-  { operations, declared }: Pick<OperationRead, "operations" | "declared">,
+  { operations, declared, functions }: Omit<OperationRead, "read">,
 ): ClientOperation[] {
   const found: ClientOperation[] = [];
   const keys = returned.filter(({ role }) => role === "key");
@@ -740,6 +646,7 @@ function readReturnedPaths(
         path,
         line,
         functionName: declaration.name,
+        ...(declaration.member === undefined ? {} : { member: declaration.member }),
         ...(sites.length > 0 ? { isPathOnly: true } : {}),
       });
       for (const { index, suffix, caller } of sites) {
@@ -747,7 +654,10 @@ function readReturnedPaths(
         const key = JSON.stringify([index, joined]);
         if (seen.has(key)) continue;
         seen.add(key);
-        if (caller !== undefined) declared.add(caller.nameIndex);
+        if (caller !== undefined) {
+          declared.add(caller.nameIndex);
+          functions.set(caller.nameIndex, caller);
+        }
         const role = caller === undefined ? undefined : readPathRole(s, index, caller);
         if (caller === undefined || role === undefined) {
           found.push({ ...readRequest(s, index, caller), path: joined });
@@ -863,17 +773,38 @@ function isModuleListName(s: Scan, index: number): boolean {
  * hook or a wrapper, passed on, or exported under another name. Such a function is reachable from the
  * client's own code although that code never names it.
  */
-function findReferencedFunctions(s: Scan, { operations, declared }: OperationRead): Set<string> {
+function findReferencedFunctions(s: Scan, { operations, declared, functions }: OperationRead): Set<string> {
   const names = new Set(
     operations.flatMap(({ functionName, isPathOnly }) => (isPathOnly ? [] : (functionName ?? []))),
   );
   const referenced = new Set<string>();
+  const own = new Map<string, Declaration[]>();
+  for (const item of functions.values()) own.set(item.name, [...(own.get(item.name) ?? []), item]);
   s.tokens.forEach((token, index) => {
     for (const hole of token.holes ?? []) {
       for (const identifier of readIdentifiers(hole)) if (names.has(identifier)) referenced.add(identifier);
     }
     if (token.kind !== "identifier" || !names.has(token.text) || declared.has(index)) return;
+    if (own.get(token.text)?.some(({ paramsOpen, end }) => index > paramsOpen && index <= end)) return;
     if (!isDeclarationName(s, index) && !isModuleListName(s, index)) referenced.add(token.text);
+  });
+  return referenced;
+}
+
+/** The names of `ObjectMember.containers` that the generated client uses besides declaring them. */
+function findReferencedObjects(s: Scan, operations: readonly ClientOperation[]): Set<string> {
+  const names = new Set(operations.flatMap(({ member }) => member?.containers ?? []));
+  const referenced = new Set<string>();
+  s.tokens.forEach((token, index) => {
+    for (const hole of token.holes ?? [])
+      for (const name of readIdentifiers(hole)) if (names.has(name)) referenced.add(name);
+    if (token.kind !== "identifier" || !names.has(token.text)) return;
+    const before = s.tokens[index - 1];
+    const isDeclared =
+      before?.kind === "identifier" && ["const", "let", "var", "function", "typeof"].includes(before.text);
+    const isField = isPunctuation(s.tokens[index + 1], "=") && MEMBER_START.has(before?.text ?? "");
+    if (isDeclared || isField || isMemberKey(s, index) || isModuleListName(s, index)) return;
+    referenced.add(token.text);
   });
   return referenced;
 }
@@ -904,16 +835,6 @@ function isOwnNameMember(s: Scan, index: number): boolean {
   }
   const isArrowResult = isPunctuation(s.tokens[open - 1], "(") && isPunctuation(s.tokens[open - 2], "=>");
   return isArrowResult || !["(", ",", "["].includes(s.tokens[open - 1]?.text ?? "");
-}
-
-/** Whether the `{` at `open` starts the body of `class Name ... {`. */
-function isClassBody(s: Scan, open: number): boolean {
-  for (let index = open - 1; index >= 0; index--) {
-    const token = s.tokens[index] as Token;
-    if (token.kind === "identifier" && token.text === "class") return true;
-    if (token.kind === "punctuation" && [";", "{", "}", ")", "=>", "="].includes(token.text)) return false;
-  }
-  return false;
 }
 
 /**
@@ -986,6 +907,7 @@ function findUnreadUrls(s: Scan, read: Set<number>): UnreadUrl[] {
     const token = s.tokens[index] as Token;
     if (token.kind === "string" && token.text.includes("/") && !read.has(index)) found.add(index);
   };
+  const clients = findHttpClients(s);
   let assignedUntil = 0;
   for (let index = 0; index < s.tokens.length; index++) {
     const token = s.tokens[index] as Token;
@@ -994,6 +916,7 @@ function findUnreadUrls(s: Scan, read: Set<number>): UnreadUrl[] {
       if (isKey && token.text.startsWith("/")) add(index);
     } else if (isPunctuation(token, "(")) {
       for (const argument of findRequestStrings(s, index)) add(argument);
+      if (isRelativeRequest(s, index, clients)) found.add(index + 1);
     } else if (index >= assignedUntil && token.kind === "identifier" && URL_NAME.test(token.text)) {
       const operator = s.tokens[index + 1];
       const isAssigned = isPunctuation(operator, "=") && !isPunctuation(s.tokens[index + 2], "=");
@@ -1009,6 +932,33 @@ function findUnreadUrls(s: Scan, read: Set<number>): UnreadUrl[] {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: a hole is written as in the text of the token.
       .map(({ text, line }) => ({ text: text.replaceAll(CONSTANT_HOLE, "${}"), line }))
   );
+}
+
+/** Libraries whose `get("pets")` requests a path below the base URL of the client. */
+const HTTP_LIBRARIES = ["axios", "ky", "got"];
+
+/** The names of these libraries and of the clients the source creates with them: `const api = axios.create({ ... })`. */
+function findHttpClients(s: Scan): Set<string> {
+  const clients = new Set(HTTP_LIBRARIES);
+  s.tokens.forEach((token, index) => {
+    const isCreated =
+      token.kind === "identifier" &&
+      HTTP_LIBRARIES.includes(token.text) &&
+      isPunctuation(s.tokens[index - 1], "=") &&
+      ["create", "extend"].includes(s.tokens[index + 2]?.text ?? "");
+    const name = isCreated ? findBoundName(s, index - 1) : undefined;
+    if (name !== undefined) clients.add((s.tokens[name] as Token).text);
+  });
+  return clients;
+}
+
+/** `api.get("pets")` of an HTTP client: a path of one segment, which nothing but the call tells from a name. */
+function isRelativeRequest(s: Scan, open: number, clients: ReadonlySet<string>): boolean {
+  const url = s.tokens[open + 1];
+  if (url?.kind !== "string" || !/^[\w-]+$/.test(url.text) || toMethod(readCalleeName(s, open)) === undefined)
+    return false;
+  const callee = countClosedAngles(s.tokens[open - 1]) > 0 ? skipGenericBackwards(s.tokens, open - 1) : open;
+  return isPunctuation(s.tokens[callee - 2], ".") && clients.has(s.tokens[callee - 3]?.text ?? "");
 }
 
 /** The strings that may be the URL of the request whose arguments open at `open`; none when it is no request. */
@@ -1029,28 +979,6 @@ function findRequestStrings(s: Scan, open: number): number[] {
     }
   }
   return strings;
-}
-
-/** Index after an expression starting at `start`: a `,` or `;` at its depth, an unmatched closer, or a new statement line. */
-function findExpressionEnd(s: Scan, start: number): number {
-  for (let index = start; index < s.tokens.length; index++) {
-    const token = s.tokens[index] as Token;
-    const previous = s.tokens[index - 1] as Token;
-    if (index > start && token.line > previous.line) {
-      const continues = previous.kind === "punctuation" && !["}", ")", "]"].includes(previous.text);
-      const isContinued = token.kind === "punctuation" && ["+", ".", "?."].includes(token.text);
-      if (!continues && !isContinued) return index;
-    }
-    if (token.kind !== "punctuation") continue;
-    if (OPENERS[token.text] !== undefined) {
-      const close = s.match[index] ?? -1;
-      if (close < 0) return index;
-      index = close;
-      continue;
-    }
-    if ([",", ";", ")", "}", "]"].includes(token.text)) return index;
-  }
-  return s.tokens.length;
 }
 
 /** Index after the member that starts at `start` inside a type body closing at `close`. */
@@ -1135,6 +1063,7 @@ function readMembers(s: Scan, open: number): Map<string, TypeMember> {
       line: (name as Token).line,
     };
     if (shape.typeName !== undefined) member.typeName = shape.typeName;
+    if (shape.containers !== undefined) member.containers = shape.containers;
     members.set((name as Token).text, member);
     index = isPunctuation(s.tokens[end], ";") || isPunctuation(s.tokens[end], ",") ? end + 1 : end;
   }
@@ -1171,10 +1100,32 @@ function isAliasEnd(s: Scan, index: number): boolean {
   return next.line > (s.tokens[index - 1] as Token).line;
 }
 
+/** The types after `extends` between a name and its `{`; one with type arguments is left out, as nothing fills them. */
+function readParents(s: Scan, start: number, open: number): string[] {
+  const parents: string[] = [];
+  let from = start;
+  while (from < open && s.tokens[from]?.text !== "extends") from++;
+  for (from++; from < open; ) {
+    const end = Math.min(findListEnd(s, from, open), findWord(s, "implements", from, open));
+    const [name, ...rest] = s.tokens.slice(from, end);
+    if (name?.kind === "identifier" && rest.length === 0) parents.push(name.text);
+    if (s.tokens[end]?.text === "implements") break;
+    from = end + 1;
+  }
+  return parents;
+}
+
+function findWord(s: Scan, word: string, start: number, end: number): number {
+  let index = start;
+  while (index < end && s.tokens[index]?.text !== word) index++;
+  return index;
+}
+
 /** Merges the parts of every intersection into one member map; a part naming an unknown type adds nothing. */
 function resolveIntersections(
   types: Map<string, Map<string, TypeMember>>,
   intersections: Map<string, IntersectionPart[]>,
+  isSingle: (name: string) => boolean,
 ): void {
   const resolve = (name: string, visiting: Set<string>): Map<string, TypeMember> | undefined => {
     const parts = intersections.get(name);
@@ -1182,6 +1133,8 @@ function resolveIntersections(
     visiting.add(name);
     const members = new Map<string, TypeMember>();
     for (const part of parts) {
+      // A name declared twice may mean another type here.
+      if (typeof part === "string" && !isSingle(part)) continue;
       for (const [key, member] of typeof part === "string" ? (resolve(part, visiting) ?? []) : part) {
         members.set(key, member);
       }
@@ -1195,11 +1148,12 @@ function resolveIntersections(
 
 /**
  * `interface X ... {`, `class X ... {`, `type X = {`: the members by type name. `type X = A & { ... }`
- * (how a generated client writes an allOf) gets the members of every part.
+ * and `interface X extends A { ... }` (how generated clients write an allOf) get the members of every part.
  */
 export function readTypes(s: Scan): Map<string, Map<string, TypeMember>> {
   const types = new Map<string, Map<string, TypeMember>>();
   const intersections = new Map<string, IntersectionPart[]>();
+  const isSeen = (name: string) => types.has(name) || intersections.has(name);
   for (let index = 0; index < s.tokens.length; index++) {
     const keyword = s.tokens[index] as Token;
     const name = s.tokens[index + 1];
@@ -1210,7 +1164,7 @@ export function readTypes(s: Scan): Map<string, Map<string, TypeMember>> {
       if (isPunctuation(s.tokens[cursor], "<")) cursor = findGenericEnd(s.tokens, cursor) + 1;
       if (!isPunctuation(s.tokens[cursor], "=")) continue;
       const parts = readIntersection(s, cursor + 1);
-      if (parts !== undefined && !types.has(name.text)) intersections.set(name.text, parts);
+      if (parts !== undefined && !isSeen(name.text)) intersections.set(name.text, parts);
       else if (isPunctuation(s.tokens[cursor + 1], "{")) {
         // `{ ... } | null` and `{ ... }[]` are not the object type they start with.
         const close = s.match[cursor + 1] ?? -1;
@@ -1226,10 +1180,16 @@ export function readTypes(s: Scan): Map<string, Map<string, TypeMember>> {
         if (isPunctuation(token, ";") || isPunctuation(token, "}")) break;
       }
     }
-    if (open < 0 || (s.match[open] ?? -1) < 0 || types.has(name.text)) continue;
-    types.set(name.text, readMembers(s, open));
+    if (open < 0 || (s.match[open] ?? -1) < 0 || isSeen(name.text)) continue;
+    const parents = keyword.text === "type" ? [] : readParents(s, index + 2, open);
+    // The members of the type itself come last and win over inherited ones.
+    if (parents.length > 0) intersections.set(name.text, [...parents, readMembers(s, open)]);
+    else types.set(name.text, readMembers(s, open));
   }
-  resolveIntersections(types, intersections);
+  const declared = new Map<string, number>();
+  for (const name of readDeclaredTypeNames(s)) declared.set(name, (declared.get(name) ?? 0) + 1);
+  const isSingle = (name: string) => declared.get(name) === 1;
+  resolveIntersections(types, intersections, isSingle);
   return types;
 }
 
@@ -1335,6 +1295,7 @@ export function readTypescriptClient(text: string): ClientModel {
       literalTypes: new Set(),
       typeValues: new Map(),
       referencedFunctions: new Set(),
+      referencedObjects: new Set(),
       wrappers: new Map(),
     };
   }
@@ -1351,6 +1312,7 @@ export function readTypescriptClient(text: string): ClientModel {
       typeParameters: readTypeParameters(s),
     }),
     referencedFunctions,
+    referencedObjects: findReferencedObjects(s, read.operations),
     wrappers: findWrappers(s, referencedFunctions),
   };
 }
@@ -1487,4 +1449,22 @@ export function readIdentifiers(text: string): Set<string> {
   for (const token of s.tokens) if (token.kind === "identifier") identifiers.add(token.text);
   for (const name of findNamedMembers(s).keys()) identifiers.add(name);
   return identifiers;
+}
+
+/**
+ * The members a source reads by name: `client.addPet` for each `x.y`, and `.addPet` for each one it calls. They show
+ * that an object is used by the names of its members, not handed to code with names of its own.
+ */
+export function readMemberUses(text: string): Set<string> {
+  const { tokens } = scan(text);
+  const uses = new Set<string>();
+  tokens.forEach((token, index) => {
+    const isMember = isPunctuation(tokens[index - 1], ".") || isPunctuation(tokens[index - 1], "?.");
+    if (token.kind !== "identifier" || !isMember) return;
+    const owner = tokens[index - 2];
+    if (owner?.kind === "identifier") uses.add(`${owner.text}.${token.text}`);
+    const end = isPunctuation(tokens[index + 1], "<") ? findGenericEnd(tokens, index + 1) : index;
+    if (isPunctuation(tokens[end + 1], "(")) uses.add(`.${token.text}`);
+  });
+  return uses;
 }

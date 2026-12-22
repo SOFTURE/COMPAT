@@ -61,10 +61,11 @@ in. Review the file, adjust it, and remove `"enabled": false` from the layers yo
 existing file unless you pass `--force`.
 
 `init` also writes the refs `check` compares by default (see [Configuration](#configuration)). It reads the
-repository's GitHub deployments (with the token and repository the [resolvers](#finding-the-production-ref) use):
-the two environments with the most recent successful deployments become `base` and `revision`, the one named like
-`prod` being the base, otherwise the one deployed less recently. A single deployed environment is compared with
-`HEAD`. With no successful deployment, or when GitHub cannot be read, it writes `latest-tag` and `HEAD` and says why.
+repository's GitHub deployments (with the token and repository the [resolvers](#finding-the-production-ref) use): the
+two environments with the most recent successful deployments (`github-pages` left out) become `base` and `revision`,
+the one named like `prod` being the base, otherwise the one deployed less recently. A single deployed environment is
+compared with `HEAD`. With no successful deployment, or when GitHub cannot be read, it writes `latest-tag` and `HEAD`
+and says why.
 
 What `init` detects:
 
@@ -299,10 +300,25 @@ security requirement are info for oasdiff but `needs-action` here, because a cli
 "null"]` compare as equal; a nullable `$ref` that the two versions wrap differently (`oneOf`) is still reported and
 may need an `accept` entry. A breaking change inside an `allOf` (an inherited DTO, a wrapped reference), which oasdiff
 lowers to a warning, stays `breaking` when it is still there for the operation with every `allOf` merged; a property
-that only moved to a base class is not. Types that a base type names only in `discriminator.mapping` (inheritance as
-.NET generators write it) are compared as if the base type listed them in a `oneOf`; a new such type in a response is
-`needs-action`. This works for JSON specs; for a YAML spec a note says that they were not compared. Parameters
-declared for a whole path count for each of its operations (`--flatten-params`).
+that only moved between a class and its base class is not, also when the endpoint names the base class.
+
+Types that a base type names in `discriminator.mapping` (inheritance as .NET generators write it) are compared as if
+the base type listed them in a `oneOf`, also where an endpoint uses a class in the middle of the hierarchy. What counts
+for a client is the discriminator key, not the schema name: a type that got another name under the same key is no
+break, its other changes are reported, and the same type under another key is `breaking`. A type that is new under such
+a base type in a response is `needs-action`; in a `oneOf` that the spec writes itself it keeps the level oasdiff gives
+it (`breaking`). A type in a `oneOf` without a key is taken for a renamed one only when its content is the same; one
+that also changed counts as removed and added (`breaking`), because nothing in the spec connects the two.
+
+A client can also use a base type itself, unless it is abstract, and then a required property that moved to or from its
+derived classes is a break. The tool takes the base type for a value of its own when the mapping names it, when the
+discriminator property is not required, or when the spec comes from NSwag and has no `x-abstract: true`.
+
+All this works for JSON specs; for a YAML spec a renamed type in a `oneOf` stays `breaking`, and a note says that types
+named only in a mapping were not compared. A note also names a base type whose derived types only one of the specs
+lists, since they cannot be compared either.
+
+Parameters declared for a whole path count for each of its operations (`--flatten-params`).
 
 Not compared, because oasdiff does not: `servers`, `callbacks`, `style` and `explode`, a parameter described by
 `content`, the header name of an `apiKey` scheme, `additionalProperties` that becomes `false`, an operation that loses
@@ -523,15 +539,28 @@ What changes, per `openapi` finding of the client's API that is not accepted and
 (`METHOD /path`):
 
 - No client ref calls the operation → `safe`, reason `not called by mobile@2.0.1, 2.1.1, 2.2.4`.
+  With `sources`, a request is only left out when every caller of its function has to write a name that the sources never
+  write: a function or a variable declared in a statement, a method or a field of a class, or a member of an object
+  (`client = { listPets() { ... } }`, also nested or returned by a function). An option of a call
+  (`useMutation({ mutationFn() { ... } })`), a callback and a named function expression belong to the function around
+  them. A default export, a function without such a name and a member of an object that the sources use whole
+  (`useQuery(petQueries.list)`, no other request of the object read by its name) count as called.
+  A name that the sources build at runtime (`` client[`get${kind}`]() ``) is not seen.
 - `request-property-became-required`, `new-required-request-property` or `request-property-became-not-nullable`, and
   every calling ref always sends the property (the typed body parameter is not optional and the property is declared
   without `?`, and also without `null` for the not-nullable rule) → `safe`, with the declarations as evidence.
+  The request has to send that parameter as it is, alone or in `JSON.stringify(...)`, also through variables of the
+  function. A member of it (`body: data.requestBody`), a copy, the result of a call, a parameter that may change
+  before the request, or an object around it (`http.post(url, { data: pet })`) proves nothing.
   The generated client has to account for every part of that type: an alias (`type PetId = string`), an enum or a class
   is followed to its declaration, and one that adds `null` or `undefined` (`type Status = ... | null`, as orval writes
   a nullable enum) counts as such. `any`, an imported type (but the classes of moment, dayjs, luxon and js-joda), an
   indexed access (`Pet["name"]`), a conditional type, a type parameter and a name declared twice prove nothing.
-  `allOf[...]` segments of the property path are skipped (a generated client flattens allOf into one type or an
-  intersection `A & B`, whose members the reader merges); under `oneOf[...]` or `anyOf[...]` the class stays.
+  The property path of the finding is followed through the types: a property of an object type, `items` out of an array
+  (`Line[]`, `Array<Line>`) and `additionalProperties` out of a map (`Record<string, Line>`, `{ [key: string]: Line }`).
+  `allOf[...]` segments are skipped (a generated client flattens allOf into one type, an intersection `A & B` or an
+  `interface Dog extends Animal`, whose members the reader merges); under `oneOf[...]`, `anyOf[...]` and every other schema keyword (`prefixItems[...]`,
+  `not`, `then`, `patternProperties[...]`) the class stays, also for a property that is named like one.
   A client generated from the base spec declares the property as the base allowed it (`prop?: T`), so with `sources`
   the layer also reads the call sites: every call of the client function must pass an object literal (directly, as a
   local `const`, or through one parameter of the enclosing function: its callers, or `mutate`/`mutateAsync` of the
@@ -578,11 +607,14 @@ template literals included (`` `/api/pets/${encodeURIComponent(`${petId}`)}` ``)
 colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole glued to the end of a path
 (`` `/api/pets${query}` ``, `"/api/pets" + query`) may be a query string, so such a call counts for `/api/pets` too.
 A hole that no parameter of a function fills (`` `/api/${VERSION}/pets` ``) also stands for a literal segment.
+A client that never writes a path with its parameter may write a value there: `/api/settings/theme` then counts for
+`/api/settings/{key}`, and `/api/v1/pets` for `/api/v{version}/pets`.
 It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent or
 yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
-`axios.get("api/pets")`) the reader could not turn into an operation, or `sources` that match no file fail the layer
+`axios.get("api/pets")`, or `api.get("pets")` of a client made with axios, ky or got) the reader could not turn into an operation, or `sources` that match no file fail the layer
 and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
-characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read counts as called with every
+characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read, or may be
+one of several (`method = id ? "PUT" : "POST"`, another request in the same function), counts as called with every
 method. A function that only returns a path (`getListPetsUrl` of an orval fetch client) gives it to the functions that
 request it, and counts with every method where `sources` name it; the path in a cache key (`getListPetsQueryKey`) is no
 request.
@@ -766,7 +798,8 @@ Rules and classes:
 Dynamic SQL (`EXEC(...)`, `EXEC sp_executesql ...`, `EXECUTE ...` inside a `DO` body) is read like any other statement
 when it is a literal, and as far as its literals show it otherwise (`EXECUTE format('ALTER TABLE %I DROP COLUMN x', t)`
 is a `drop-column`, with `dynamic_part` for what only the database knows). Dynamic SQL that shows no such statement
-(`EXEC(@sql)`), or shows it only in part, is `unreadable-sql`.
+(`EXEC(@sql)`), or shows it only in part, is `unreadable-sql`. The statements that psql runs from the rows of a query
+(`SELECT ... \gexec`) are read the same way.
 
 The body of a function or procedure is not classified. When the same new migrations also run the routine (`SELECT
 migrate()`, `EXEC #Migrate`) or drop it for good, and its body holds a statement that would not be `safe`, that is
@@ -802,8 +835,8 @@ T-SQL that is `DROP CONSTRAINT` of the named default, or of a name that the scri
 constraint without saying whose it is (`EXEC(@sql)`, a `DF__...` name, a lookup by table only), later changes of the
 required columns it adds keep their class.
 
-In T-SQL a statement is recognised after a `;`, a `GO` or at the start of a line, so only the first of several
-statements written on one line without `;` is read.
+In T-SQL a statement is recognised after a `;`, a `GO` or at the start of a line (a `SELECT` there only after a `SET`,
+`DECLARE` or `PRINT`), so only the first of several statements written on one line without `;` is read.
 
 `INSERT ... ON CONFLICT ... DO UPDATE` is `update-data`. `insert-explicit-id` looks at a column
 named `id` (any case) and at inserts under `SET IDENTITY_INSERT ... ON`; it reports the id range and the precondition (for example "production `max(Id) < 418`"). When the same migration later moves the
@@ -850,10 +883,11 @@ count as writers, so `files` may be as wide as `**/*`.
 
 The finding stays `needs-action`. An accept entry with `"basis": "migrations-only"` accepts it only while that
 evidence holds: a `writers` entry is configured for the table, no base file matches it, the base migrations insert
-explicit integer ids into the table, and the highest of them is below the first new id. Once a writer appears or the
-ids move, the entry accepts nothing and a note says why (`its basis migrations-only does not hold: base code writes
-dictionaries.PetBreeds (src/Admin/BreedsController.cs:42)`), so the accept cannot outlive its reason. A finding the
-preconditions command turned `breaking` is never accepted by such an entry.
+explicit integer ids into the table, and the highest of them is below the first new id. Once a writer appears, the
+ids move or the `files` of a writer match nothing at the base, the entry accepts nothing and a note says why (`its
+basis migrations-only does not hold: base code writes dictionaries.PetBreeds (src/Admin/BreedsController.cs:42)`), so
+the accept cannot outlive its reason. A finding the preconditions command turned `breaking` is never accepted by such
+an entry.
 
 ### seed
 
