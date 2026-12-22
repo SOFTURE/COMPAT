@@ -1,13 +1,15 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import { ok, type Result } from "../../result.js";
 import { stripComments } from "../config/comments.js";
+import { CSHARP_NAME, CSHARP_NAME_PART } from "../persisted-enums/tokenize.js";
 import { createLineLocator } from "../text.js";
 import type { Site } from "./compare-contracts.js";
 
 /** Generic broker APIs whose type arguments name messages: MassTransit's consumers, contexts and clients. */
 export const BROKER_GENERIC = /\b(IConsumer|ConsumeContext|IRequestClient|Publish|Send)\s*</g;
 /** `Publish(new T ...)` and `Send(new T ...)`: the message type follows `new`. */
-export const BROKER_NEW = /\b(?:Publish|Send)\s*\(\s*new\s+([\w.]+)/g;
+export const BROKER_NEW = new RegExp(`\\b(?:Publish|Send)\\s*\\(\\s*new\\s+([${CSHARP_NAME_PART}.]+)`, "g");
+const NAMES = new RegExp(CSHARP_NAME, "g");
 
 /** APIs of `BROKER_GENERIC` that put a message on the wire; `IConsumer` takes it off. */
 const SENDING_APIS = new Set(["IRequestClient", "Publish", "Send"]);
@@ -74,7 +76,7 @@ export async function findBrokerUsage(
       if (api === "ConsumeContext") continue;
       const role = SENDING_APIS.has(api) ? "publishers" : "consumers";
       const typeArguments = readTypeArguments(code, match.index + match[0].length - 1);
-      for (const name of typeArguments.match(/[A-Za-z_]\w*/g) ?? []) {
+      for (const name of typeArguments.match(NAMES) ?? []) {
         record(name, role, project, { path, line: getLine(match.index) });
       }
     }

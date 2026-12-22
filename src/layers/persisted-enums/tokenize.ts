@@ -20,6 +20,11 @@ export type Token = {
   holes?: string[];
 };
 
+/** A name in C#, as the source of a pattern: letters of any alphabet the tokenizer reads, so `CaféOpened` is one name. */
+export const CSHARP_NAME = "[A-Za-z_\\u00c0-\\uffff][\\w\\u00c0-\\uffff]*";
+/** What may stand in such a name, for a character class. */
+export const CSHARP_NAME_PART = "\\w\\u00c0-\\uffff";
+
 const IDENTIFIER_START = /[A-Za-z_$À-￿]/;
 const IDENTIFIER_PART = /[A-Za-z0-9_$À-￿]/;
 const NUMBER_PART = /[A-Za-z0-9_.]/;

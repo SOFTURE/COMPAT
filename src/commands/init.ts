@@ -7,6 +7,7 @@ import { DEFAULT_COMPOSE_FILES, DEFAULT_DOTENV_FILES } from "../layers/config/co
 import { DEFAULT_NPM_FILES, DEFAULT_NUGET_FILES } from "../layers/dependencies/config.js";
 import { BROKER_GENERIC, BROKER_NEW, readTypeArguments } from "../layers/message-contracts/broker-usage.js";
 import { checkSpecDocument } from "../layers/openapi/spec-document.js";
+import { CSHARP_NAME } from "../layers/persisted-enums/tokenize.js";
 import { LAYERS } from "../layers/registry.js";
 import { guessCheckDefaults } from "../resolve/guess-check-defaults.js";
 import { err, ok, type Result } from "../result.js";
@@ -523,7 +524,7 @@ async function findBrokerTypeNames(tree: RefTree): Promise<Result<Set<string>>> 
     if (text.value === null) continue;
     for (const match of text.value.matchAll(BROKER_GENERIC)) {
       const typeArguments = readTypeArguments(text.value, match.index + match[0].length - 1);
-      for (const name of typeArguments.match(/[A-Za-z_]\w*/g) ?? []) names.add(name);
+      for (const name of typeArguments.match(new RegExp(CSHARP_NAME, "g")) ?? []) names.add(name);
     }
     for (const match of text.value.matchAll(BROKER_NEW)) {
       names.add(match[1]?.split(".").at(-1) ?? "");
