@@ -145,6 +145,13 @@ export function replaceTypeNames(type: string, replace: (written: WrittenName) =
   });
 }
 
+/** The names of two types of one form, by their place: `Acme.Status` and `Other.Status` of `List<...>` of them. */
+export function pairTypeNames(type: string, other: string): [string, string][] {
+  const others = other.match(WHOLE_NAME) ?? [];
+  const names = type.match(WHOLE_NAME) ?? [];
+  return names.length === others.length ? names.map((name, at) => [name, others[at] as string]) : [];
+}
+
 /**
  * Writes the names of `other` as `type` does where one of the two only leaves out the namespace: a name the reader
  * found and one it could not find are then no difference (`Acme.Address` and `Address`).
