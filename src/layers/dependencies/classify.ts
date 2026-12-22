@@ -72,10 +72,23 @@ function isOnlyFileRemoval(
   return describe(kept) === describe(after);
 }
 
+/** The project a version belongs to: the file that declares it, or the manifest a shared lockfile resolved it for. */
+const getProject = ({ path, manifest }: Declaration) => manifest ?? path;
+
+/** The verdict for each project that declares the package at both refs. */
+function compareByProject(before: Declaration[], after: Declaration[]): Verdict[] {
+  return [...new Set(before.map(getProject))].sort(compareText).flatMap((project) => {
+    const isOwn = (declaration: Declaration) => getProject(declaration) === project;
+    const own = after.filter(isOwn);
+    const verdict = own.length === 0 ? null : compareVersionSets(before.filter(isOwn), own);
+    return verdict === null ? [] : [{ ...verdict, message: `${verdict.message} in ${project}` }];
+  });
+}
+
 /**
- * Compares the versions of one package declared at both refs. Several versions at a ref (one per
- * project) compare by their lowest and highest: a version that went down anywhere is a downgrade,
- * otherwise the jump from the lowest base to the highest revision version decides the class.
+ * Compares the versions of one package declared at both refs, over all projects and then project by project: one that
+ * moves to a version another project already has changes no set of versions, and one that goes down may stand beside
+ * an upgrade.
  */
 function compareDeclarations(
   before: Declaration[],
@@ -83,6 +96,20 @@ function compareDeclarations(
   revisionFiles: ReadonlySet<string>,
 ): Verdict | null {
   if (isOnlyFileRemoval(before, after, revisionFiles)) return null;
+  const whole = compareVersionSets(before, after);
+  if (whole !== null && whole.id !== "dependency-upgraded") return whole;
+  const projects = compareByProject(before, after);
+  const downgraded = projects.find(({ id }) => id === "dependency-downgraded");
+  if (downgraded !== undefined || whole !== null) return downgraded ?? whole;
+  return projects.find((verdict) => verdict.class !== "safe") ?? projects[0] ?? null;
+}
+
+/**
+ * Compares two sets of versions. Several versions at a ref (one per
+ * project) compare by their lowest and highest: a version that went down anywhere is a downgrade,
+ * otherwise the jump from the lowest base to the highest revision version decides the class.
+ */
+function compareVersionSets(before: Declaration[], after: Declaration[]): Verdict | null {
   const beforeVersions = uniqueVersions(before);
   const afterVersions = uniqueVersions(after);
   if (JSON.stringify(beforeVersions) === JSON.stringify(afterVersions)) return null;

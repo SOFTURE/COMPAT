@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { globSchema } from "../../git/glob.js";
 import { ENUM_STORAGES, MEMBER_CHANGE_IDS } from "./compare-enums.js";
+import { CSHARP_NAME, CSHARP_NAME_PART } from "./tokenize.js";
 
 export const ENUM_CHANGE_IDS = [...MEMBER_CHANGE_IDS, "enum-added", "enum-removed"] as const;
 
@@ -11,7 +12,7 @@ export const PERSISTED_ENUM_FINDING_IDS = [...ENUM_CHANGE_IDS, "enum-member-expo
 
 export type PersistedEnumFindingId = (typeof PERSISTED_ENUM_FINDING_IDS)[number];
 
-const identifier = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "must be a C# or TypeScript identifier");
+const identifier = z.string().regex(new RegExp(`^${CSHARP_NAME}$`), "must be a C# or TypeScript identifier");
 
 const relativePath = z
   .string()
@@ -27,7 +28,7 @@ const storage = z.enum(ENUM_STORAGES);
 const exposedField = z
   .string()
   .regex(
-    /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_$][A-Za-z0-9_$]*)+$/,
+    new RegExp(`^${CSHARP_NAME}(\\.(?!\\d)[$${CSHARP_NAME_PART}]+)+$`),
     "must be Type.property, for example NotificationDto.type",
   );
 

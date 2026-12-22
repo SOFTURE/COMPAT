@@ -20,6 +20,8 @@ export type Declaration = {
   line: number;
   unresolved?: string;
   resolution?: Resolution;
+  /** The manifest a lockfile resolved the version for, when the lockfile installs several. */
+  manifest?: string;
 };
 
 /** NuGet package ids are case-insensitive; npm names are compared as written. */

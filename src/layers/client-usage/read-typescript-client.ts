@@ -1334,6 +1334,22 @@ export function isPlainString(token: Token): boolean {
   );
 }
 
+const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
+/**
+ * An attribute of a template whose value is code: `@submit="save"`, `:items="api.list"`, `v-if="..."` and `v-on:click` of
+ * Vue, `(click)`, `[items]` and `*ngIf` of Angular, `onclick` of HTML. The value of any other (`type="submit"`) is text.
+ */
+const CODE_ATTRIBUTE = /\s(?:[@:#*([]|v-|x-|on)[^\s=<>"'`]*=(?:"([^"]*)"|'([^']*)')/g;
+
+/** Whether a file holds nothing but script; `.vue`, `.svelte` and `.html` files hold templates too. */
+export const isScriptFile = (path: string) => SCRIPT_FILE.test(path);
+
+/** The code in the attributes of the templates of a file, one piece per attribute; none in a script. */
+export function readTemplateCode(text: string, path: string): string[] {
+  if (isScriptFile(path)) return [];
+  return [...text.matchAll(CODE_ATTRIBUTE)].map((match) => match[1] ?? match[2] ?? "");
+}
+
 /** An opening tag and the JSX text after it, up to the end: `<Text style={a}>see `. */
 const JSX_TEXT_BEFORE = /<[A-Za-z](?:[^\n]*[^/=\s])?>[^<>]*$/;
 
@@ -1443,11 +1459,13 @@ export function findNamedMembers(s: Scan): Map<string, number> {
  * Every identifier in a TypeScript source, for finding which client functions it references, and the members it
  * names by a string. Words the tokenizer did not read as code count too: a reader miss must read as "called".
  */
-export function readIdentifiers(text: string): Set<string> {
+export function readIdentifiers(text: string, path = "source.ts"): Set<string> {
   const identifiers = readHiddenWords(text);
   const s = scan(text);
   for (const token of s.tokens) if (token.kind === "identifier") identifiers.add(token.text);
   for (const name of findNamedMembers(s).keys()) identifiers.add(name);
+  for (const code of readTemplateCode(text, path))
+    for (const name of readIdentifiers(code)) identifiers.add(name);
   return identifiers;
 }
 

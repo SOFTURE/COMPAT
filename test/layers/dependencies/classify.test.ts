@@ -156,6 +156,70 @@ describe("classifyPackages", () => {
     expect(aligned.findings[0]?.message).toBe("7.2.0, 8.4.0 → 8.4.0: major upgrade");
   });
 
+  describe("a project whose move leaves the versions of all projects the same", () => {
+    const files = ["src/Api/Api.csproj", "src/Worker/Worker.csproj", "src/Tools/Tools.csproj"];
+    const of = (...versions: string[]) =>
+      index(...versions.map((version, at): Entry => ["MassTransit", version, files[at]]));
+    const run = (base: string[], revision: string[]) =>
+      classify(of(...base), of(...revision), { revisionFiles: files }).findings;
+
+    it.each<[string, string[], string[], string, string]>([
+      [
+        "an upgrade",
+        ["8.2.5", "7.3.1", "7.3.1"],
+        ["8.2.5", "8.2.5", "7.3.1"],
+        "dependency-upgraded",
+        "needs-action",
+      ],
+      [
+        "a minor upgrade",
+        ["7.3.1", "7.2.0", "7.2.0"],
+        ["7.3.1", "7.3.1", "7.2.0"],
+        "dependency-upgraded",
+        "safe",
+      ],
+      [
+        "a downgrade",
+        ["8.2.5", "8.2.5", "7.3.1"],
+        ["8.2.5", "7.3.1", "7.3.1"],
+        "dependency-downgraded",
+        "needs-action",
+      ],
+      [
+        "a tag",
+        ["8.2.5", "latest", "latest"],
+        ["8.2.5", "8.2.5", "latest"],
+        "dependency-changed",
+        "needs-action",
+      ],
+      [
+        "a swap",
+        ["8.2.5", "7.3.1", "7.3.1"],
+        ["7.3.1", "8.2.5", "7.3.1"],
+        "dependency-downgraded",
+        "needs-action",
+      ],
+    ])("reports %s", (_, base, revision, id, findingClass) => {
+      expect(summary(run(base, revision))).toEqual([`MassTransit ${id} ${findingClass}`]);
+    });
+
+    it("names the versions and the file of the project", () => {
+      expect(run(["8.2.5", "7.3.1", "7.3.1"], ["8.2.5", "8.2.5", "7.3.1"])[0]?.message).toBe(
+        "7.3.1 → 8.2.5: major upgrade in src/Worker/Worker.csproj",
+      );
+    });
+
+    it("reports a downgrade beside an upgrade", () => {
+      expect(summary(run(["1.2.0", "1.1.0", "1.2.0"], ["1.1.0", "1.1.0", "1.3.0"]))).toEqual([
+        "MassTransit dependency-downgraded needs-action",
+      ]);
+    });
+
+    it("reports nothing when no project moves", () => {
+      expect(run(["8.2.5", "7.3.1", "7.3.1"], ["8.2.5", "7.3.1", "7.3.1"])).toEqual([]);
+    });
+  });
+
   it("ignores the same version written differently", () => {
     expect(classify(index(["Polly", "8.4"]), index(["Polly", "8.4.0"])).findings).toEqual([]);
   });

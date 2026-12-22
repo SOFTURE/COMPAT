@@ -1,5 +1,5 @@
 import { type EnumDeclaration, parseEnums } from "../persisted-enums/parse-enums.js";
-import { type Token, tokenize } from "../persisted-enums/tokenize.js";
+import { CSHARP_NAME, CSHARP_NAME_PART, type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { getLineAt } from "../text.js";
 
 const CONTRACT_KINDS = ["class", "record", "record struct", "struct", "interface"] as const;
@@ -108,8 +108,12 @@ const OPENERS: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
  * A declaration-looking line (`public sealed record Foo`, `enum Bar`), comments excluded. Any such
  * name the parser did not walk past means a lost declaration, which must fail, never read as absent.
  */
-const DECLARATION_LINE =
-  /^[ \t]*(?:\[[^\]\n]*\][ \t]*)*(?:(?:public|internal|private|protected|file|static|sealed|abstract|partial|readonly|ref|unsafe|new)[ \t]+)*(?:record[ \t]+(?:class|struct)|record|class|struct|interface|enum)[ \t]+@?([A-Za-z_][A-Za-z0-9_]*)\b/gm;
+const DECLARATION_LINE = new RegExp(
+  `${/^[ \t]*(?:\[[^\]\n]*\][ \t]*)*(?:(?:public|internal|private|protected|file|static|sealed|abstract|partial|readonly|ref|unsafe|new)[ \t]+)*(?:record[ \t]+(?:class|struct)|record|class|struct|interface|enum)[ \t]+@?/.source}(${CSHARP_NAME})`,
+  "gm",
+);
+/** The end of a type, after which the name of a tuple element needs a blank. */
+const TYPE_END = new RegExp(`[${CSHARP_NAME_PART}?>\\]]$`);
 
 /** Finds the contract types and enums declared in one C# file. Pure; never throws. */
 export function parseContracts(text: string): ParsedContracts {
@@ -735,7 +739,7 @@ function formatType(tokens: Token[]): string {
       const isSystem = segments[0] === "System" && segments.length > 1;
       const name = isSystem || segments.length === 1 ? (SYSTEM_ALIASES[last] ?? last) : segments.join(".");
       // `string? A` and `List<int> A` of a tuple.
-      if (parts.length > 0 && /[\w?>\]]$/.test(parts.at(-1) as string)) parts.push(" ");
+      if (parts.length > 0 && TYPE_END.test(parts.at(-1) as string)) parts.push(" ");
       parts.push(name);
       index++;
       continue;

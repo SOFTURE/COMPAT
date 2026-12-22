@@ -342,6 +342,21 @@ describe("parseContracts", () => {
       ]);
     });
 
+    it.each([
+      ["a record", "public record CaféOpened(int X);", ["N.CaféOpened"]],
+      ["a class with an accent at its start", "public class ÉclairBaked { }", ["N.ÉclairBaked"]],
+      ["a member", "public class A { public string Résumé { get; set; } }", ["N.A"]],
+      ["an enum", "public enum CaféState { Open }", ["N.CaféState"]],
+    ])("reads %s with letters beyond ASCII", (_, text, names) => {
+      const result = parseClean(`namespace N;\n${text}`);
+      expect([...result.types, ...result.enums].map(({ fullName }) => fullName)).toEqual(names);
+    });
+
+    it("flags a lost declaration by its whole name", () => {
+      const lost = parseContracts('public class A { string s = """ ; }\npublic record CaféOpened(int X);\n');
+      expect(lost.failures.map(({ name }) => name)).toContain("CaféOpened");
+    });
+
     it("flags a declaration line the parser did not reach", () => {
       // An unterminated raw string swallows the rest of the file.
       const result = parseContracts(

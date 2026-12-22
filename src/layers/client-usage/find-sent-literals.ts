@@ -3,12 +3,14 @@ import type { Token } from "../persisted-enums/tokenize.js";
 import { findInitializer } from "./declarations.js";
 import { type ClientPackages, createNameResolver, type NameResolver } from "./module-names.js";
 import { findPossibleChange, isWritten } from "./name-uses.js";
+import { findOwnMutateCalls, MUTATE } from "./own-mutations.js";
 import {
   findNamedMembers,
   readDeclaredNames,
   readDeclaredTypeNames,
   readHiddenWords,
   readLiteralTypes,
+  readTemplateCode,
   readTypeParameters,
   readTypes,
   readUnreadWords,
@@ -16,6 +18,7 @@ import {
   type TypeMember,
 } from "./read-typescript-client.js";
 import { readZodTypes } from "./read-zod-types.js";
+import { isReadByKey, readTextNames } from "./text-names.js";
 import { isPunctuation, readTypeShape, type Scan, UNREAD_TYPE } from "./type-shape.js";
 import { NON_NULLISH_TYPES } from "./type-values.js";
 
@@ -46,15 +49,17 @@ type SentQuery = {
   packages?: ClientPackages | undefined;
 };
 
-type File = {
+export type File = {
   path: string;
   s: Scan;
   /** Words that also occur where the scan read no code, so a use of them may be missing from it. */
   hidden: Set<string>;
   /** Words the scan holds in no form: of a regular expression, or of a string that may be JSX text. */
   unread: Set<string>;
-  /** The scans of the holes of its template literals. */
+  /** The scans of the holes of its template literals and of the code in the attributes of its templates. */
   holes: Scan[];
+  /** Of these, the attributes: `@submit="save"` hands the function on. */
+  attributes: Scan[];
   /** Strings that may name a called member (`api["createPet"]`), with their token index. */
   named: Map<string, number>;
   /** The first line where the scan may have lost code; nothing in such a file is proven. */
@@ -82,7 +87,6 @@ type Binding = { position: number; index: number; key?: string };
 /** How many times a body may be passed on through a parameter before the resolver gives up. */
 const MAX_FORWARDING = 1;
 const CONTROL = new Set(["if", "for", "while", "switch", "catch", "with", "return"]);
-const MUTATE = new Set(["mutate", "mutateAsync"]);
 const CHAIN_LINKS = new Set([".", "?."]);
 const DECLARE = new Set(["const", "let", "var"]);
 const VALUE_KEYWORDS = new Set(["function", "class", "enum", "namespace", "module"]);
@@ -105,19 +109,21 @@ const DECLARATION_PREFIX = new Set([
 
 const scans = new WeakMap<readonly SourceFile[], File[]>();
 
-function scanSources(sources: readonly SourceFile[]): File[] {
+export function scanSources(sources: readonly SourceFile[]): File[] {
   let files = scans.get(sources);
   if (files === undefined) {
     files = sources.map((source) => {
       const { s, doubtLine } = scanSource(source.text);
       const hidden = readHiddenWords(source.text);
       const { words: unread, holes } = readUnreadWords(source.text);
+      const attributes = readTemplateCode(source.text, source.path).map((code) => scanSource(code).s);
       return {
         path: source.path,
         s,
         hidden,
         unread,
-        holes,
+        holes: [...holes, ...attributes],
+        attributes,
         named: findNamedMembers(s),
         doubtLine,
         changed: new Map(),
@@ -363,12 +369,16 @@ function findCalls(context: Context, name: string, declared?: Range): Result<Ran
     }
     const named = file.named.get(name);
     if (named !== undefined) return stopAt({ file }, named, `${name} is used without a call`);
-    if (file.hidden.has(name)) {
+    if (file.hidden.has(name) || isInAttribute(file, name)) {
       return err({ reason: `${name} also occurs in ${file.path} where the reader reads no code` });
     }
   }
   return ok(calls);
 }
+
+/** Whether the code in an attribute of a template names a variable or a function: `@submit="save"`. */
+const isInAttribute = (file: File, name: string) =>
+  file.attributes.some(({ tokens }) => tokens.some((token) => isIdentifier(token, name)));
 
 /**
  * `name(...) {`, `name(...) =>` and `name(...): T {` declare a function or method, they do not call
@@ -676,9 +686,15 @@ function findCallers(
     const hook = findEnclosingFunctions(file, node.open).find((outer) => outer.name !== undefined);
     if (hook?.name === undefined || isImportedOtherwise(context, file, hook)) return undefined;
     const mutations = findMutateCalls(context, hook.name);
-    calls = mutations === undefined ? undefined : ok(mutations);
+    const own = mutations && findCallsInHook(file, hook, node);
+    calls = own && ok([...own, ...mutations]);
   } else {
     if (isImportedOtherwise(context, file, node)) return undefined;
+    // `services[name](body)` calls the function by its name in a string.
+    const isReadByName =
+      readTextNames(context.files).has(node.name) &&
+      isReadByKey({ files: context.files, names: context.names, target: file.path });
+    if (isReadByName) return undefined;
     const nameIndex = findNameIndex(file, node.open);
     calls = findCalls(
       context,
@@ -694,6 +710,18 @@ function findCallers(
     callers.push(argument);
   }
   return ok(callers);
+}
+
+/** The calls of `mutate` in the hook that holds the mutation; `undefined` when the hook hands it on otherwise. */
+function findCallsInHook(file: File, hook: FunctionNode, mutationFn: FunctionNode): Range[] | undefined {
+  const { s } = file;
+  const member = findNameIndex(file, mutationFn.open);
+  // Code of the hook that the scan does not hold may call it too.
+  const isLost = (name: string) => file.hidden.has(name) || isInAttribute(file, name);
+  if (member === undefined || !isWhollyRead(file)) return undefined;
+  const findFunctions = (index: number) => findEnclosingFunctions(file, index);
+  const found = findOwnMutateCalls({ s, node: hook, findFunctions, isLost }, member);
+  return found?.map((start) => ({ file, start, end: (s.match[start] ?? start) + 1 }));
 }
 
 /** The last part of a module path without its extension; the folder for an `index` file. */
@@ -775,7 +803,7 @@ function findMutateCalls(context: Context, hook: string): Range[] | undefined {
   const calls: Range[] = [];
   for (const file of context.files) {
     const { tokens, match } = file.s;
-    if (file.hidden.has(hook) || file.named.has(hook)) return undefined;
+    if (file.hidden.has(hook) || file.named.has(hook) || isInAttribute(file, hook)) return undefined;
     for (let index = 0; index < tokens.length; index++) {
       if (!isIdentifier(tokens[index], hook)) continue;
       if (!isPunctuation(tokens[index + 1], "(")) {
@@ -834,7 +862,7 @@ function readMutateNames(file: File, open: number): number[] | undefined {
  */
 function findMemberCalls(file: File, variable: string, calls: Range[]): boolean {
   const { tokens, match } = file.s;
-  if (file.hidden.has(variable)) return false;
+  if (file.hidden.has(variable) || isHandedOnInAttribute(file, variable)) return false;
   for (let index = 0; index < tokens.length; index++) {
     if (!isIdentifier(tokens[index], variable)) continue;
     const before = tokens[index - 1];
@@ -853,6 +881,16 @@ function findMemberCalls(file: File, variable: string, calls: Range[]): boolean 
   }
   return true;
 }
+
+/** Whether an attribute of a template uses the variable other than by a member that sends nothing (`save.isPending`). */
+const isHandedOnInAttribute = (file: File, variable: string) =>
+  file.attributes.some(({ tokens }) =>
+    tokens.some((token, index) => {
+      if (!isIdentifier(token, variable) || CHAIN_LINKS.has(tokens[index - 1]?.text ?? "")) return false;
+      const member = CHAIN_LINKS.has(tokens[index + 1]?.text ?? "") ? tokens[index + 2] : undefined;
+      return member?.kind !== "identifier" || MUTATE.has(member.text);
+    }),
+  );
 
 /** The value of `key` set by an object literal; `undefined` when absent, spread over or computed. */
 function findProperty(literal: Range, key: string): Range | undefined {

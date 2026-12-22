@@ -1,13 +1,19 @@
-import type { SqlName } from "./identifiers.js";
-import { blankParentheses, findClosingParen, maskLiterals, type SqlDialect } from "./statements.js";
+import { IDENTIFIER_PATTERN, type SqlName } from "./identifiers.js";
+import {
+  blankParentheses,
+  findClosingParen,
+  maskLiterals,
+  type SqlDialect,
+  splitTopLevel,
+} from "./statements.js";
 
 /** Finds SQL that a statement builds and runs as text. Shared by the `sql-migrations` and `seed` layers. */
 
 /** T-SQL `EXEC (...)`: dynamic SQL given as an expression in parentheses. */
 const TSQL_EXEC_EXPRESSION = /^EXEC(?:UTE)?\s*\(/i;
-/** T-SQL `EXEC sp_executesql`, optionally schema-qualified, with an optional `@stmt =` name. */
+/** T-SQL `EXEC sp_executesql`, optionally schema-qualified, with an optional `@result =` and `@stmt =` name. */
 const TSQL_SP_EXECUTESQL =
-  /^EXEC(?:UTE)?\s+(?:(?:\[?\w+\]?)?\.){0,2}\[?sp_executesql\]?(?![\w$#@])\s*(?:@stmt\s*=\s*)?/i;
+  /^EXEC(?:UTE)?\s+(?:@\w+\s*=\s*)?(?:(?:\[?\w+\]?)?\.){0,2}\[?sp_executesql\]?(?![\w$#@])\s*(?:@stmt\s*=\s*)?/i;
 /** PL/pgSQL `EXECUTE <expression>` inside a `DO` body. */
 const PLPGSQL_EXECUTE = /^EXECUTE\b\s*/i;
 /** What may follow the literal of a PL/pgSQL `EXECUTE` without changing the executed text. */
@@ -82,21 +88,36 @@ function readLiteral(sql: string, start: number, dialect: SqlDialect): Literal |
   return { text: sql.slice(index + tag.length, close), offset: index + tag.length, end: close + tag.length };
 }
 
+/** What stands between two literals that make one text: `'a' || 'b'`, `N'a' + N'b'`. */
+const CONCATENATION = /^(?:\+|\|\|)?[NE]?$/i;
+
 /**
- * The text of every string literal of an expression, `'...'` or a Postgres dollar quote, in order. `hasTail`:
- * whether something else follows the last one.
+ * The text of every string literal of an expression, `'...'` or a Postgres dollar quote, in order; literals with only
+ * a concatenation between them count as one. `end`: the index after the last one. `hasTail`: whether something else
+ * follows it.
  */
-function readLiterals(expression: string, dialect: SqlDialect): { literals: string[]; hasTail: boolean } {
+function readLiterals(
+  expression: string,
+  dialect: SqlDialect,
+): { literals: string[]; end: number; hasTail: boolean } {
   const literals: string[] = [];
   let index = 0;
+  let lastEnd = 0;
   let hasTail = false;
+  const add = (text: string, start: number, end: number): void => {
+    const last = literals.at(-1);
+    if (last !== undefined && CONCATENATION.test(expression.slice(lastEnd, start).replace(/\s+/g, ""))) {
+      literals[literals.length - 1] = last + text;
+    } else literals.push(text);
+    lastEnd = end;
+    index = end;
+    hasTail = false;
+  };
   while (index < expression.length) {
     const tag = dialect === "postgres" && expression[index] === "$" ? findDollarTag(expression, index) : null;
     const close = tag === null ? -1 : expression.indexOf(tag, index + tag.length);
     if (tag !== null && close !== -1) {
-      literals.push(expression.slice(index + tag.length, close));
-      hasTail = false;
-      index = close + tag.length;
+      add(expression.slice(index + tag.length, close), index, close + tag.length);
       continue;
     }
     const end = skipQuoted(expression, index, dialect);
@@ -106,12 +127,11 @@ function readLiterals(expression: string, dialect: SqlDialect): { literals: stri
       continue;
     }
     if (expression[index] === "'") {
-      literals.push(expression.slice(index + 1, end - 1).replaceAll("''", "'"));
-      hasTail = false;
+      add(expression.slice(index + 1, end - 1).replaceAll("''", "'"), index, end);
     }
     index = end;
   }
-  return { literals, hasTail };
+  return { literals, end: lastEnd, hasTail };
 }
 
 /** Reads `expression` (the text after the dynamic-SQL keyword) as one literal followed by `isTail`, or as an expression. */
@@ -153,15 +173,34 @@ export function findDynamicSql(sql: string, dialect: SqlDialect, isNested: boole
   return readDynamicBody(sql, execute[0].length, dialect, (rest) => PLPGSQL_EXECUTE_TAIL.test(rest));
 }
 
-/** SQL that the select list of a query builds and psql then runs (`SELECT 'CREATE ROLE app' WHERE ... \gexec`). */
-export function readQueriedSql(query: string, dialect: SqlDialect): DynamicSql {
+/** Words that end the select list of a query. */
+const SELECT_LIST_END =
+  /\b(?:FROM|WHERE|GROUP|HAVING|WINDOW|ORDER|LIMIT|OFFSET|FETCH|UNION|INTERSECT|EXCEPT)\b/i;
+/** The name of a column of the result, after the last literal of its expression. */
+const COLUMN_ALIAS = new RegExp(`^(?:AS\\s+)?${IDENTIFIER_PATTERN}$`, "i");
+
+/**
+ * SQL that the select lists of a query build and psql then runs, one statement text per column
+ * (`SELECT 'CREATE ROLE app' WHERE ... \gexec`).
+ */
+export function readQueriedSql(query: string, dialect: SqlDialect): DynamicSql[] {
   const code = blankParentheses(maskLiterals(query, dialect));
-  const select = /\bSELECT\b/i.exec(code);
-  if (!select) return readDynamicBody(query, 0, dialect, () => false);
-  const start = select.index + select[0].length;
-  const length = code.slice(start).search(/\b(?:FROM|WHERE)\b/i);
-  const list = length === -1 ? query : query.slice(0, start + length);
-  return readDynamicBody(list, start, dialect, (rest) => rest === "");
+  const found: DynamicSql[] = [];
+  for (const select of code.matchAll(/\bSELECT\b/gi)) {
+    const start = select.index + select[0].length;
+    const length = code.slice(start).search(SELECT_LIST_END);
+    const list = query.slice(start, length === -1 ? undefined : start + length);
+    let offset = 0;
+    for (const column of splitTopLevel(list, dialect)) {
+      offset = list.indexOf(column, offset);
+      const { end } = readLiterals(column, dialect);
+      const isNamed = end > 0 && COLUMN_ALIAS.test(column.slice(end).trim());
+      const columnEnd = start + offset + (isNamed ? end : column.length);
+      found.push(readDynamicBody(query.slice(0, columnEnd), start + offset, dialect, (rest) => rest === ""));
+      offset += column.length;
+    }
+  }
+  return found.length > 0 ? found : [readDynamicBody(query, 0, dialect, () => false)];
 }
 
 /** Stands for the parts of a dynamic statement that only the database knows. */

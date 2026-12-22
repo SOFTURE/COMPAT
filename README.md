@@ -545,6 +545,10 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   (`useMutation({ mutationFn() { ... } })`), a callback and a named function expression belong to the function around
   them. A default export, a function without such a name and a member of an object that the sources use whole
   (`useQuery(petQueries.list)`, no other request of the object read by its name) count as called.
+  Where some source reads a member that may be a client function by a key (`api[name]()`, or `api[name]` and a module or
+  an object of the client handed on whole), a string with the name of a client function (`useApi("listPets")`) counts as
+  its name, in every source. In a file that is no script (`.vue`, `.html`), so does a name in an attribute that holds
+  code (`@submit="createPet"`, `[load]="api.listPets"`), but not in one that holds text (`name="listPets"`).
   A name that the sources build at runtime (`` client[`get${kind}`]() ``) is not seen.
 - `request-property-became-required`, `new-required-request-property` or `request-property-became-not-nullable`, and
   every calling ref always sends the property (the typed body parameter is not optional and the property is declared
@@ -581,13 +585,15 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   the call itself, reads of its members, a shallow copy (`{ ...body }`), a test (`if (!body)`), `console.*` and
   `JSON.stringify`. A member written or deleted, another name for it, or a call that gets it (`removeEmpty(body)`)
   keeps the class.
+  The bodies that a hook sends itself (`const saveDraft = () => mutation.mutate(draft)`) count like those of its callers.
+  A hook that hands its mutation on (`useAutosave(mutation)`) or returns `mutate` under another name proves nothing.
   Then the finding is `safe`, reason `always sent non-null by the call sites of ...`, with the
   literals as evidence. A spread, an argument or value the reader cannot follow, or the client function passed
   around uncalled keeps the class, and the message says where the reader stopped, e.g. `(client-usage: cannot
   prove data.daysOfWeek non-null at app/pet/[id].tsx:187)`: `no call of <function> in sources`, `<function> is also
   called by <hook> of the generated client` (and the sources use that hook or wrapper), `<function> is used
-  without a call at <file:line>`, `<function> also occurs in <file> where the reader reads no code` (a template hole, or
-  JSX the scanner lost its way in), `cannot follow the body argument at <file:line>`, `cannot follow <param> past
+  without a call at <file:line>`, `<function> also occurs in <file> where the reader reads no code` (a template hole, an attribute
+  of a template, or JSX the scanner lost its way in), `cannot follow the body argument at <file:line>`, `cannot follow <param> past
   <function> (<file:line>)`, `<name> may be changed at <file:line>`, `cannot prove <expr> non-null at <file:line>` or
   `cannot read all of the code at <file:line>`
   (the reader knows no JSX, so a file where JSX text may hide code, as after the apostrophe of `Don't` or a lone bracket,
@@ -696,7 +702,7 @@ both refs and each client's translation map at the client's live refs.
 | `flags` | regex flags out of `i`, `m`, `s`, `u` |
 | `clients[].usage` | the [`client-usage`](#client-usage) clients whose calls are this client's, for `returnedBy`; defaults to the one with the same name |
 | `clients[].deployedWith` | optional `"revision"` for a web client deployed with the server: its map files are also read at the revision, and a new code the revision build translates is `safe`, reason `only web@2.2.4 tabs opened before the deploy; web@<revision> translates it` |
-| `returnedBy[]` | `{ codes, api, operations }`: codes (or globs such as `Shop.*`) that only these operations of the `openapi` API return; `operations` are `METHOD /path/glob`, the method may be `*` (`* /api/shop/**`), and a path parameter is written as in the spec or as `*` (`POST /api/carts/{cartId}/items`); a client that prefixes its paths differently from the spec (`/carts/...` against `/api/carts/...`) still matches; both take one string or a list |
+| `returnedBy[]` | `{ codes, api, operations }`: codes (or globs such as `Shop.*`) that only these operations of the `openapi` API return; `operations` are `METHOD /path/glob`, the method may be `*` (`* /api/shop/**`), and a path parameter is written as in the spec or as `*` (`POST /api/carts/{cartId}/items`); a client that prefixes its paths differently from the spec (`/carts/...` against `/api/carts/...`) still matches, except for a glob that names nothing but the prefix (`/api/**`); `/api/carts/**` includes `/api/carts`; both take one string or a list |
 | `accept[]` | `{ code, client?, reason }`: accepts `error-code-unknown-to-client` for that code (and client); `code` may be a glob such as `Shop.*` |
 
 | Class | Finding ids |
@@ -707,7 +713,8 @@ both refs and each client's translation map at the client's live refs.
 A code the base already returns is live today, so only codes new in the revision count against clients, and a client
 whose every live ref already translates a new code gets no finding. The layer fails closed: a code source that matches
 no file or captures no code at the revision, a client ref missing from the clone, or a map file that is absent or
-yields no code at a client ref fails the layer.
+yields no code at a client ref fails the layer. Comments of C#, TypeScript and JavaScript files are not read, but for the
+`///` ones of C#.
 
 A code counts for every client unless a `returnedBy` entry covers it. With one, and with `client-usage` enabled, the
 finding becomes `safe` for a client whose live refs call none of the matching operations, or call them only as
@@ -799,7 +806,8 @@ Dynamic SQL (`EXEC(...)`, `EXEC sp_executesql ...`, `EXECUTE ...` inside a `DO` 
 when it is a literal, and as far as its literals show it otherwise (`EXECUTE format('ALTER TABLE %I DROP COLUMN x', t)`
 is a `drop-column`, with `dynamic_part` for what only the database knows). Dynamic SQL that shows no such statement
 (`EXEC(@sql)`), or shows it only in part, is `unreadable-sql`. The statements that psql runs from the rows of a query
-(`SELECT ... \gexec`) are read the same way.
+(`SELECT ... \gexec`) are read the same way. A line that runs another file (psql's `\i` and `\ir`, sqlcmd's `:r`) is
+`unreadable-sql`, with the file as its object: the file is read only when the source includes it.
 
 The body of a function or procedure is not classified. When the same new migrations also run the routine (`SELECT
 migrate()`, `EXEC #Migrate`) or drop it for good, and its body holds a statement that would not be `safe`, that is
@@ -808,6 +816,10 @@ migrate()`, `EXEC #Migrate`) or drop it for good, and its body holds a statement
 A table or column name may hold the placeholder of a migration tool: `${schema}` (Evolve, Flyway), `$schema$.` (DbUp) or
 `$(Schema)` (sqlcmd). It is kept as written, so `accept` entries name it that way too. A statement of a kind the rules
 know whose name still cannot be read (`ALTER TABLE :schema.users ...`, `EXEC sp_rename @old, @new`) is `unreadable-sql`.
+
+`ADD [CONSTRAINT c] NOT NULL a` (Postgres 18, `NOT VALID` or not) is `set-not-null`. An `ALTER TABLE` action that no
+rule judges is `unreadable-sql`, unless it is known to do old builds no harm (`OWNER TO`, `VALIDATE CONSTRAINT`,
+`CHECK CONSTRAINT`, `REBUILD`): `ENABLE ROW LEVEL SECURITY`, `ALTER COLUMN ... SET GENERATED ALWAYS` or `SWITCH PARTITION`, for example. `ALTER DOMAIN ... SET NOT NULL` and `ALTER DOMAIN ... ADD` are `add-constraint`.
 
 Renaming a view, function, procedure, aggregate, type, domain, foreign table or schema, or moving one to another
 schema, is a `drop-object`: the old name is gone. When a later statement gives the old name back, it is
@@ -923,7 +935,8 @@ longer has, like a `MERGE` that deletes missing rows.
 Dynamic SQL with a literal body (`EXEC(N'...')`, `EXEC sp_executesql N'...'`, `EXECUTE '...'` inside a `DO` body)
 is unwrapped and its statements are compared like any other, with the lines of the outer file. Dynamic SQL without a
 literal body (`EXEC(@sql)`, `EXECUTE format(...)`, concatenation), `COPY ... FROM` and `BULK INSERT` are reported as
-`unreadable-write`. psql's `\copy` is a client command and is not read.
+`unreadable-write`. psql's `\copy` is a client command and is not read, and files that a seed includes (`\i`, `:r`) are
+compared only when `files` lists them.
 
 When [`persisted-enums`](#persisted-enums) runs too, a `row-added` or `row-changed` finding whose rows write a string
 literal equal to a member that `persisted-enums` reports as `enum-member-added` (string storage) becomes
@@ -1013,7 +1026,7 @@ Reports configuration keys the revision needs that production may not have.
 | `compose` | `${VAR}` interpolation in compose files (default `files`: `**/{docker-compose,compose}{,.*}.{yml,yaml}`); `${VAR:-x}` has a default, `${VAR}` and `${VAR:?msg}` are required. Block scalars (`\|`, `>`) and multi-line quoted scalars are read, a `#` inside them is text. Pass-through `environment` entries (`- KEY`, `[KEY]`, `KEY:`, `KEY: ~`, also through `*alias` and `<<: *alias`) are required: the host supplies the value |
 | `dotenv` | keys of `.env` examples (default `files`: `**/.env.{example,sample,template,dist}`, `**/{example,sample}.env`); with `valuesAreDefaults: false` (the default) every key is required, with `true` a key with a value has a default |
 | `regex` | your own pattern over `files`: named group `key` and an optional `default`; `flags` from `i`, `m`, `s`, `u`; `comments` `none`, `hash` or `slash` blanks comments first. `key` builds the key from several named groups instead, e.g. `"{section}__{member}"`; a group can also come from `enclosing`, a pattern whose nearest match before the key lends its groups (the settings class around a member). A placeholder nothing fills stays empty |
-| `appsettings` | .NET `appsettings*.json` `files` (comments and trailing commas allowed); each leaf is a key named by its configuration path (`Stripe:SecretKey`, arrays by index: `Stripe:Plans:0:ProductId`). A value matching `placeholder` (case-insensitive regex, default `placeholder\|set-via-env\|changeme\|^$`) or `null` has no default, so a real value replaced by a placeholder is `config-key-default-removed` and a new placeholder key `config-key-added-required`; other values are defaults. `environment` (e.g. `"Production"`) layers the sibling `appsettings.{environment}.json` over each file. `service` names the compose service that runs the app: a key without a default that its `environment` sets (`Stripe__SecretKey=...`, in any case, as .NET reads it) is `safe`, with the compose line as evidence, and one it does not set names the service; the service must exist in `composeFiles` in the revision. `composeFiles` defaults to the `files` of the layer's `compose` sources, so a local-dev compose with the same service name is not read as the deploy; only without a `compose` source does it default to every compose file (`**/{docker-compose,compose}{,.*}.{yml,yaml}`). When the service is in more than one of those files, their entries are merged (the first file in listing order wins per key) and a note names the files. Aliases and merge keys of the `environment` itself (`environment: *env`, `<<: *env`) are followed; a whole service merged with `<<`, `extends` and `env_file` are not |
+| `appsettings` | .NET `appsettings*.json` `files` (comments and trailing commas allowed); each leaf is a key named by its configuration path (`Stripe:SecretKey`, arrays by index: `Stripe:Plans:0:ProductId`). A value matching `placeholder` (case-insensitive regex, default `placeholder\|set-via-env\|changeme\|^$`) or `null` has no default, so a real value replaced by a placeholder is `config-key-default-removed` and a new placeholder key `config-key-added-required`; other values are defaults. `environment` (e.g. `"Production"`) layers the sibling `appsettings.{environment}.json` over each file. `service` names the compose service that runs the app: a key without a default that its `environment` sets (`Stripe__SecretKey=...`, in any case, as .NET reads it; `STRIPE_SECRET_KEY=...` sets nothing) is `safe`, with the compose line as evidence, and one it does not set names the service; the service must exist in `composeFiles` in the revision. `composeFiles` defaults to the `files` of the layer's `compose` sources, so a local-dev compose with the same service name is not read as the deploy; only without a `compose` source does it default to every compose file (`**/{docker-compose,compose}{,.*}.{yml,yaml}`). When the service is in more than one of those files, their entries are merged (the first file in listing order wins per key) and a note names the files. Aliases and merge keys of the `environment` itself (`environment: *env`, `<<: *env`) are followed; a whole service merged with `<<`, `extends` and `env_file` are not |
 
 Upgrading from 0.2.x: the `compose` source now also reads block scalars, multi-line quoted scalars and pass-through
 `environment` entries, so a check that passed before may report keys it missed; record intended ones in `accept`.
@@ -1139,7 +1152,8 @@ the manifest asks for more than the lockfile holds (a stale lockfile). A project
 `Directory.Packages.props` in another folder, still compare by what they declare, so an upgrade there is reported
 even when another project locks the same package. Without a lockfile, or with `lockfiles: false` on a source, a
 range compares by its lower bound (`^1.2.3`, `[1.2,2.0)`). When projects declare several versions of one package, a version that went down anywhere is a
-downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class;
+downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class. A project
+that moves to a version another one already has is reported too, with its own versions and its file;
 deleting a manifest is no change of the versions the others declare. The
 layer fails when no dependency file matches at either ref, a `package.json` is not valid JSON, or a lockfile cannot
 be read or has a version this list does not support (set `lockfiles: false` on the source to skip lockfiles).
@@ -1196,7 +1210,8 @@ A target is compared as `host/path`: without the scheme, credentials (`user:pass
 fragment, with a lower-case host and no trailing slash, and with `.` and `..` segments resolved as RFC 3986 does, so
 `https://Maps.googleapis.com/maps/api/place/../geocode/json?address={address}` reads as
 `maps.googleapis.com/maps/api/geocode/json`. Targets are compared across all sources, so a call moved from one file or
-source to another gives no finding.
+source to another gives no finding. Comments of C#, TypeScript and JavaScript files are not read, but for the `///` ones
+of C#, so a call that was commented out at the base is new; in other files a target in a comment counts.
 
 A URL in `appsettings.json` is often only the default the deploy replaces: with `Shop__BaseUrl=${SHOP_BASE_URL}` in
 the compose `environment` of the app, production calls whatever the secret holds, never the host in the file. A source
@@ -1359,10 +1374,10 @@ enums follow the [`persisted-enums`](#persisted-enums) rules under `enumStorage`
 | `message-renamed` | `breaking`: a new full name or namespace changes the message URN; paired by simple name, else by an identical wire shape |
 | `message-entity-name-changed` | `breaking`: `[EntityName]` changed, the builds publish to different exchanges |
 | `message-base-added` | `safe` |
-| `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it |
+| `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it; not when the message still derives from it through another type of the sources |
 | `message-property-added` | `safe` when nullable (`T?`) or initialized (`= null!` and `= default` do not count); `rollback-risk` otherwise; `breaking` when `required` or `[JsonRequired]` |
 | `message-property-removed` | `breaking` |
-| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases and the namespace of a type the sources declare once are normalized first) |
+| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters and the namespace of a type the sources declare once are normalized first) |
 | `message-property-nullability-changed` | `rollback-risk`: only `?` changed, on the property or on a reference type inside it (`List<string>` to `List<string?>`; `List<int>` to `List<int?>` is a type change); the message says what a null does to a value type (fails to deserialize or reads as a default), to a reference type (deserializes, then throws where code dereferences it) or, for a type declared outside the sources, both |
 | `message-property-required` | `breaking`: an existing property became `required` or `[JsonRequired]` |
 | `queue-added` | `rollback-risk`: after a rollback nothing consumes it; drain or delete it |

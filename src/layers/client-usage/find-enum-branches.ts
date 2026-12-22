@@ -1,6 +1,6 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { escapeRegExp } from "../text.js";
-import { isCommentStart, isPlainString, scanTokens } from "./read-typescript-client.js";
+import { isCommentStart, isPlainString, isScriptFile, scanTokens } from "./read-typescript-client.js";
 
 /** An enum that reaches clients as a plain string, and the property names (lower case) that carry it. */
 export type BranchTarget = {
@@ -13,7 +13,6 @@ export type BranchTarget = {
   values?: string[];
 };
 
-const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 const EQUALITY_START = new Set(["=", "!"]);
 const CHAIN_LINK = new Set([".", "?."]);
 const RAW_BRANCH = /\bswitch\b|\bcase\b|[=!]==?|\bRecord\s*</;
@@ -271,7 +270,7 @@ export function findEnumBranches(text: string, target: BranchTarget, path = "sou
     }
   }
 
-  if (!SCRIPT_FILE.test(path)) for (const line of findTemplateBranches(tokens, target)) lines.add(line);
+  if (!isScriptFile(path)) for (const line of findTemplateBranches(tokens, target)) lines.add(line);
   for (const line of findUnparsedLines(text, { tokens, comments, target })) lines.add(line);
   return [...lines].sort((a, b) => a - b);
 }

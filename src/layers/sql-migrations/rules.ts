@@ -19,6 +19,7 @@ import {
 import {
   blankParentheses,
   findClosingParen,
+  INCLUDE_LINE,
   maskComments,
   maskLiterals,
   type SqlDialect,
@@ -184,6 +185,10 @@ const OBJECT_RENAME = pattern(
 const PART_CHANGE = pattern(
   `^ALTER\\s+(?:(MATERIALIZED\\s+VIEW|VIEW)\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME})\\s+RENAME\\s+(?!TO\\b)|(TYPE)\\s+(${NAME})\\s+(?:RENAME|DROP|ALTER)\\s+ATTRIBUTE\\b)`,
 );
+/** Changes to a domain that every column of its type must satisfy from then on. */
+const DOMAIN_TIGHTENED = pattern(
+  `^ALTER\\s+DOMAIN\\s+${NOT_A_NAME}(${NAME})\\s+(?:SET\\s+NOT\\s+NULL|ADD)\\b`,
+);
 /** Statements that may harm an old build in a way no rule judges. */
 const UNJUDGED = pattern(
   `^(?:(DROP)\\s+(EXTENSION)\\s+(?:IF\\s+EXISTS\\s+)?|(ALTER)\\s+(SEQUENCE)\\s+(?:IF\\s+EXISTS\\s+)?(?=${NAME}\\s+RENAME\\s+TO\\b))${NOT_A_NAME}(${NAME})`,
@@ -208,7 +213,7 @@ const SCHEMA_TRANSFER = pattern(
 );
 /** `EXEC` is optional for the first statement of a batch. */
 const SP_RENAME = pattern(
-  `^(?:EXEC(?:UTE)?\\s+)?(?:\\[?sys\\]?\\s*\\.\\s*)?\\[?sp_rename\\]?\\s+(?:@objname\\s*=\\s*)?(${STRING})\\s*,\\s*(?:@newname\\s*=\\s*)?(${STRING})(?:\\s*,\\s*(?:@objtype\\s*=\\s*)?(${STRING}))?`,
+  `^(?:EXEC(?:UTE)?\\s+(?:@\\w+\\s*=\\s*)?)?(?:\\[?sys\\]?\\s*\\.\\s*)?\\[?sp_rename\\]?\\s+(?:@objname\\s*=\\s*)?(${STRING})\\s*,\\s*(?:@newname\\s*=\\s*)?(${STRING})(?:\\s*,\\s*(?:@objtype\\s*=\\s*)?(${STRING}))?`,
 );
 const SETVAL = pattern("^(?:SELECT|PERFORM)\\s+(?:pg_catalog\\s*\\.\\s*)?setval\\s*\\(");
 const SERIAL_SEQUENCE = pattern(
@@ -237,7 +242,7 @@ const HANDLER_CONDITION =
   /^\s*(?:[a-z_]\w*|SQLSTATE\s+'\w+')(?:\s+OR\s+(?:[a-z_]\w*|SQLSTATE\s+'\w+'))*\s*$/i;
 /** Statements of dynamic SQL that no rule reports, however the unknown parts read. */
 const HARMLESS_DYNAMIC_SQL =
-  /^(?:SELECT|INSERT|CREATE|SET|USE|GRANT|REVOKE|DENY|COMMENT|ANALYZE|VACUUM|REINDEX|REFRESH|(?:ALTER|DROP)\s+(?:INDEX|STATISTICS|TRIGGER|POLICY|ROLE|DATABASE|DEFAULT\s+PRIVILEGES)|ALTER\s+TABLE\s.*\s(?:DROP\s+CONSTRAINT|VALIDATE\s+CONSTRAINT|OWNER\s+TO|ENABLE|DISABLE|SET\s*\())\b/is;
+  /^(?:SELECT|INSERT|CREATE|SET|USE|GRANT|REVOKE|DENY|COMMENT|ANALYZE|VACUUM|REINDEX|REFRESH|(?:ALTER|DROP)\s+(?:INDEX|STATISTICS|TRIGGER|POLICY|ROLE|DATABASE|DEFAULT\s+PRIVILEGES)|ALTER\s+TABLE\s.*\s(?:DROP\s+CONSTRAINT|VALIDATE\s+CONSTRAINT|OWNER\s+TO|ENABLE(?!\s+ROW\b)|DISABLE|SET\s*\())\b/is;
 /**
  * Statements that some rule reads. One that starts like this and still matches no rule has a name in a
  * form the reader does not know (`:schema.users`, `sp_rename @old`), so it must not pass silently.
@@ -247,7 +252,29 @@ const KNOWN_STATEMENT = pattern(
   `^(ALTER\\s+TABLE|DROP\\s+TABLE|DROP\\s+(?:${OBJECT_KIND})|TRUNCATE|UPDATE|DELETE|MERGE|INSERT|CREATE\\s+UNIQUE\\s+(?:(?:NON)?CLUSTERED\\s+)?INDEX)\\s+(?!:?=|,)\\S`,
 );
 const KNOWN_RENAME =
-  /^(?:(ALTER\s+TYPE)\s+\S+\s+(?:ADD|RENAME)\s+VALUE\b|(ALTER\s+SCHEMA)\s.*\bTRANSFER\s|(?:EXEC(?:UTE)?\s+)?(?:(?:[\w[\]]+\s*)?\.\s*)*\[?(sp_rename)\]?\s)/is;
+  /^(?:(ALTER\s+TYPE)\s+\S+\s+(?:ADD|RENAME)\s+VALUE\b|(ALTER\s+SCHEMA)\s.*\bTRANSFER\s|(?:EXEC(?:UTE)?\s+(?:@\w+\s*=\s*)?)?(?:(?:[\w[\]]+\s*)?\.\s*)*\[?(sp_rename)\]?\s)/is;
+/** `ADD NOT NULL <column>` of Postgres 18, named or not. */
+const ADD_NOT_NULL = pattern(`^NOT\\s+NULL\\s+(${IDENT})`);
+const CONSTRAINT_HEAD = pattern(`^CONSTRAINT\\s+${IDENT}\\s+`);
+/** T-SQL: an index in the list of `ADD`, where `INDEX` cannot be the name of a column. */
+const ADD_INDEX = pattern(`^INDEX\\s+${IDENT}\\s+(UNIQUE\\b)?`);
+/**
+ * Actions of `ALTER TABLE` that take nothing away from old builds and reject none of their rows. Any other action
+ * without a rule of its own is reported, so one that nobody thought of does not pass silently.
+ */
+const HARMLESS_ACTION: Record<SqlDialect, RegExp> = {
+  postgres:
+    /^(?:(?:VALIDATE\s+CONSTRAINT|DISABLE|ENABLE\s+(?:(?:REPLICA|ALWAYS)\s+)?(?:TRIGGER|RULE)|NO\s+FORCE|CLUSTER\s+ON|SET\s+(?:WITH|WITHOUT|ACCESS\s+METHOD|TABLESPACE|LOGGED|UNLOGGED)|INHERIT|(?:NOT\s+)?OF|OWNER\s+TO|REPLICA\s+IDENTITY|ATTACH\s+PARTITION)\b|(?:RE)?SET\s*\()/i,
+  // Scripts of SQL Server tools write `CHECK CONSTRAINT` after every constraint they add.
+  sqlserver: /^(?:(?:(?:NO)?CHECK\s+CONSTRAINT|ENABLE|DISABLE|REBUILD)\b|SET\s*\()/i,
+};
+/** The same for what follows `ALTER COLUMN <name>`. */
+const HARMLESS_COLUMN_CHANGE: Record<SqlDialect, RegExp> = {
+  postgres:
+    /^(?:SET\s+(?:DEFAULT|STATISTICS|STORAGE|COMPRESSION|INCREMENT|MINVALUE|MAXVALUE|START|CACHE|CYCLE|NO)\b|(?:SET|ADD)\s+GENERATED\s+BY\s+DEFAULT\b|RESTART\b|(?:RE)?SET\s*\()/i,
+  sqlserver:
+    /^(?:(?:ADD|DROP)\s+(?:ROWGUIDCOL|PERSISTED|SPARSE|HIDDEN|NOT\s+FOR\s+REPLICATION)|DROP\s+MASKED)\b/i,
+};
 const CONSTRAINT_NAME_PREFIX = /^(?:PK|FK|AK|IX|DF|CK|UQ)_/i;
 
 const ID_COLUMN = "id";
@@ -279,6 +306,13 @@ function unreadableName(subject: string, table: SqlName | null = null): RuleMatc
   );
 }
 
+/** An action of `ALTER TABLE` that no rule judges and that is not known to be harmless. */
+function unjudgedAction(table: SqlName, action: string): RuleMatch {
+  const words = /^\w+(?:\s+[A-Z]\w*){0,5}/i.exec(action)?.[0].replace(/\s+/g, " ") ?? action.slice(0, 40);
+  const message = `changes ${table.display} in a way that no rule judges (${words}): check by hand that old builds can still read and write its rows`;
+  return rule("unreadable-sql", table, table.display, message);
+}
+
 /** The lowercase type name that a column definition starts with, however it is quoted: `[sys].[timestamp]` gives `timestamp`. */
 function getTypeName(definition: string, dialect: SqlDialect): string {
   const name = pattern(`^${NAME}`).exec(definition);
@@ -289,15 +323,24 @@ function getTypeName(definition: string, dialect: SqlDialect): string {
     : "";
 }
 
+function describeSetNotNull(object: string): string {
+  return `makes ${object} NOT NULL: old builds that leave it empty fail`;
+}
+
 function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleMatch[] {
+  const notNull = dialect === "postgres" ? ADD_NOT_NULL.exec(body.replace(CONSTRAINT_HEAD, "")) : null;
+  if (notNull) {
+    // `NOT VALID` only skips the rows that exist already.
+    const column = notNull[1] as string;
+    const message = describeSetNotNull(columnObject(table, column));
+    return [columnRule("set-not-null", { table, column, message })];
+  }
   const constraint = pattern(
     `^(?:CONSTRAINT\\s+${IDENT}\\s+)?(PRIMARY\\s+KEY|UNIQUE|FOREIGN\\s+KEY|CHECK|EXCLUDE|DEFAULT|PERIOD\\s+FOR)\\b`,
   ).exec(body);
-  if (
-    /^(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE|DEFAULT|PERIOD\s+FOR)\b/i.test(body) &&
-    !constraint
-  )
-    return [];
+  if (!constraint && /^(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE|NOT)\b/i.test(body)) {
+    return [unjudgedAction(table, `ADD ${body}`)];
+  }
   if (constraint) {
     const kind = (constraint[1] as string).replace(/\s+/g, " ").toUpperCase();
     if (kind === "DEFAULT" || kind === "PERIOD FOR") return [];
@@ -310,6 +353,8 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
       ),
     ];
   }
+  const index = dialect === "sqlserver" ? ADD_INDEX.exec(body) : null;
+  if (index) return [matchNewIndex(table, index[1] !== undefined)];
   const column = pattern(`^(?:COLUMN\\s+)?(?:IF\\s+NOT\\s+EXISTS\\s+)?(${IDENT})\\s+(.*)$`).exec(body);
   if (!column) return [unreadableName("ALTER TABLE ... ADD", table)];
   const name = column[1] as string;
@@ -356,14 +401,25 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
   ];
 }
 
-function matchColumnChange(table: SqlName, action: string, dialect: SqlDialect): RuleMatch[] {
+function matchNewIndex(table: SqlName, isUnique: boolean): RuleMatch {
+  const { display } = table;
+  if (!isUnique) return rule("create-index", table, display, `adds an index on ${display}`);
+  const message = `adds a unique index on ${display}: existing rows must be unique, and old builds that write duplicates start failing`;
+  return rule("add-unique-index", table, display, message);
+}
+
+/** `null` for a change that no rule judges and that is not known to be harmless. */
+function matchColumnChange(table: SqlName, action: string, dialect: SqlDialect): RuleMatch[] | null {
   const alter = pattern(`^ALTER\\s+(?:COLUMN\\s+)?(${IDENT})\\s+(.*)$`).exec(action);
   if (!alter) return [unreadableName("ALTER TABLE ... ALTER COLUMN", table)];
   const column = alter[1] as string;
   const object = columnObject(table, column);
   const change = alter[2] as string;
   if (dialect === "sqlserver") {
-    if (!/^COLUMN\b/i.test(action.replace(/^ALTER\s+/i, "")) || /^(?:ADD|DROP)\b/i.test(change)) return [];
+    // `ALTER INDEX ... REBUILD` of a memory-optimized table.
+    if (/^ALTER\s+INDEX\b/i.test(action)) return [];
+    if (!/^ALTER\s+COLUMN\b/i.test(action)) return null;
+    if (/^(?:ADD|DROP)\b/i.test(change)) return HARMLESS_COLUMN_CHANGE.sqlserver.test(change) ? [] : null;
     return [
       {
         ...columnRule("alter-column", {
@@ -374,6 +430,10 @@ function matchColumnChange(table: SqlName, action: string, dialect: SqlDialect):
         isRequired: /\bNOT\s+NULL\b/i.test(maskLiterals(change, dialect)),
       },
     ];
+  }
+  if (/^ALTER\s+CONSTRAINT\b/i.test(action)) {
+    // Postgres 18 can start to enforce a constraint; the other attributes say when it is checked.
+    return /(?<!\bNOT\s+)\bENFORCED\b/i.test(maskLiterals(change, dialect)) ? null : [];
   }
   if (/^(?:SET\s+DATA\s+)?TYPE\b/i.test(change)) {
     return [
@@ -389,7 +449,7 @@ function matchColumnChange(table: SqlName, action: string, dialect: SqlDialect):
       columnRule("set-not-null", {
         table,
         column,
-        message: `makes ${object} NOT NULL: old builds that leave it empty fail`,
+        message: describeSetNotNull(object),
       }),
     ];
   }
@@ -402,7 +462,7 @@ function matchColumnChange(table: SqlName, action: string, dialect: SqlDialect):
       }),
     ];
   }
-  if (/^DROP\s+DEFAULT\b/i.test(change)) {
+  if (/^(?:DROP\s+DEFAULT|SET\s+DEFAULT\s+NULL)\b/i.test(change)) {
     return [
       columnRule("drop-default", {
         table,
@@ -420,13 +480,20 @@ function matchColumnChange(table: SqlName, action: string, dialect: SqlDialect):
       }),
     ];
   }
-  return [];
+  if (/^DROP\s+EXPRESSION\b/i.test(change)) {
+    const message = `drops the expression of ${object}: rows that old builds write leave it empty`;
+    return [columnRule("drop-default", { table, column, message })];
+  }
+  return HARMLESS_COLUMN_CHANGE.postgres.test(change) ? [] : null;
 }
 
 function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDialect): RuleMatch[] {
   const table = parseName(tableRaw, dialect);
   const actions = splitTopLevel(actionsText.replace(/^WITH\s+(?:NO)?CHECK\s+/i, ""), dialect);
   const matches: RuleMatch[] = [];
+  // With an action that only the database knows, the statement as a whole is unreadable dynamic SQL.
+  const reportUnjudged = (action: string): RuleMatch[] =>
+    actions.length === 1 && hasUnknownPart(action) ? [] : [unjudgedAction(table, action)];
   // SQL Server lists several items after one verb: `ADD a int, b int` or `DROP COLUMN a, CONSTRAINT b`.
   let verb: "add" | "drop-column" | "drop-constraint" | "other" = "other";
   for (const action of actions) {
@@ -447,7 +514,7 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
       );
     } else if (/^ALTER\b/i.test(action)) {
       verb = "other";
-      matches.push(...matchColumnChange(table, action, dialect));
+      matches.push(...(matchColumnChange(table, action, dialect) ?? reportUnjudged(action)));
     } else if (/^RENAME\s+TO\b/i.test(action)) {
       verb = "other";
       const target = action.replace(/^RENAME\s+TO\s+/i, "");
@@ -490,6 +557,9 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
     } else if (/^SET\s+SCHEMA\b/i.test(action)) {
       verb = "other";
       matches.push(matchMove(table, action.replace(/^SET\s+SCHEMA\s+/i, ""), dialect));
+    } else if (dialect === "postgres") {
+      // Every action has its own verb there.
+      if (!HARMLESS_ACTION.postgres.test(action)) matches.push(...reportUnjudged(action));
     } else if (verb === "add") {
       matches.push(...matchAddition(table, action, dialect));
     } else if (verb === "drop-column" || verb === "drop-constraint") {
@@ -499,6 +569,9 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
       if (verb === "drop-column") {
         matches.push(...matchDropColumn(table, action.replace(/^COLUMN\s+(?:IF\s+EXISTS\s+)?/i, "")));
       }
+    } else if (action === actions[0] && !HARMLESS_ACTION.sqlserver.test(action)) {
+      // After an action that takes no list, a comma belongs to a later statement of a script without `;`.
+      matches.push(...reportUnjudged(action));
     }
   }
   return matches;
@@ -983,7 +1056,15 @@ function matchDynamicSql(dynamic: DynamicSql, dialect: SqlDialect, context: Matc
 export function matchStatement(sql: string, dialect: SqlDialect, context: MatchContext): StatementMatch[] {
   if (context.runsResult) {
     const itself = matchStatement(sql, dialect, { ...context, runsResult: false });
-    return [...itself, ...matchDynamicSql(readQueriedSql(sql, dialect), dialect, context)];
+    return [
+      ...itself,
+      ...readQueriedSql(sql, dialect).flatMap((dynamic) => matchDynamicSql(dynamic, dialect, context)),
+    ];
+  }
+  if (INCLUDE_LINE.test(sql)) {
+    const path = sql.replace(/^\S+\s+/, "");
+    const message = `runs the file ${path}, which is not read here: check by hand what it does to the schema and the data`;
+    return [rule("unreadable-sql", null, path, message)];
   }
   const identityInsert = IDENTITY_INSERT.exec(sql);
   if (identityInsert) {
@@ -1027,16 +1108,7 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   const index = CREATE_INDEX.exec(sql);
   if (index) {
     const name = parseName(index[2] as string, dialect);
-    return index[1]
-      ? [
-          rule(
-            "add-unique-index",
-            name,
-            name.display,
-            `adds a unique index on ${name.display}: existing rows must be unique, and old builds that write duplicates start failing`,
-          ),
-        ]
-      : [rule("create-index", name, name.display, `adds an index on ${name.display}`)];
+    return [matchNewIndex(name, index[1] !== undefined)];
   }
   const dropTable = DROP_TABLE.exec(sql);
   if (dropTable) {
@@ -1072,6 +1144,13 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
       const { display } = parseName(unjudged[5] as string, dialect);
       const message = `${action} ${display}: check by hand that no old build uses it`;
       return [rule("unreadable-sql", null, display, message)];
+    }
+    const domain = DOMAIN_TIGHTENED.exec(sql);
+    if (domain) {
+      const name = parseName(domain[1] as string, dialect);
+      const message = `adds a rule to domain ${name.display}: existing rows of its columns must satisfy it, and old builds that write values breaking it start failing`;
+      const changedObject = getObjectRef({ kind: "domain", name, rest: "", dialect });
+      return [{ ...rule("add-constraint", null, name.display, message), changedObject }];
     }
     const partChange = PART_CHANGE.exec(sql);
     if (partChange) {

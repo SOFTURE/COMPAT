@@ -16,7 +16,7 @@ import { type AddedStringMember, refineSeedFindings } from "./refine-seed.js";
 
 export const EXPOSED_ADDED_ID = "enum-member-exposed-added";
 
-import { type SourceLanguage, tokenize } from "./tokenize.js";
+import { CSHARP_NAME, type SourceLanguage, tokenize } from "./tokenize.js";
 
 export const PERSISTED_ENUMS_LAYER = "persisted-enums";
 
@@ -60,8 +60,11 @@ type Unreadable = { path: string; reason: string; isInComment?: boolean };
 type SourceIndex = { byName: Map<string, Located[]>; unreadable: Map<string, Unreadable[]> };
 
 /** A declaration-looking line (`public enum Status`, `export const enum Status`), also inside a block comment. */
-const DECLARATION_LINE =
-  /^[ \t]*(?:(?:public|internal|private|protected|file|new|export|declare|const)[ \t]+)*enum[ \t]+@?([A-Za-z_][A-Za-z0-9_]*)\b/gm;
+const DECLARATION_LINE = new RegExp(
+  `^[ \\t]*(?:(?:public|internal|private|protected|file|new|export|declare|const)[ \\t]+)*enum[ \\t]+@?(${CSHARP_NAME})`,
+  "gm",
+);
+const ENUM_NAME = new RegExp(`^${CSHARP_NAME}$`);
 
 /**
  * A finding with the member names it is about; the accept allowlist matches on them. `storedValue`
@@ -201,7 +204,7 @@ async function mapWithConcurrency<T, R>(
 /** The simple enum name from a captured type: `Domain.NotificationType?` is `NotificationType`. */
 function toEnumName(captured: string): string | null {
   const name = captured.trim().replace(/\?$/, "").split(/\.|::/).at(-1)?.trim() ?? "";
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : null;
+  return ENUM_NAME.test(name) ? name : null;
 }
 
 async function discoverEnums(

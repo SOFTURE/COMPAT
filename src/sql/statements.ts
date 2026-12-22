@@ -33,6 +33,8 @@ const STATEMENT_BREAKPOINT = /^-->\s*statement-breakpoint\b/;
 /** The psql commands that send the query before them, so it needs no `;`: `\g`, `\gx`, `\gset`, `\gexec`, `\gdesc`. */
 const PSQL_SEND = /\\g(?:x|set|exec|desc)?(?!\w)/y;
 const PSQL_RUN_RESULT = "\\gexec";
+/** A line that runs another file: psql's `\i` and `\ir`, also in full, and sqlcmd's `:r`. */
+export const INCLUDE_LINE = /^(?:\\(?:i|ir|include|include_relative)|:r)[ \t]+\S/i;
 /** T-SQL only: these must be alone in their batch, and their body needs no terminator of its own. */
 export const WHOLE_BATCH_STATEMENT =
   /^(?:CREATE(?:\s+OR\s+ALTER)?|ALTER)\s+(?:PROC|PROCEDURE|FUNCTION|TRIGGER|VIEW)\b/i;
@@ -118,6 +120,10 @@ function isLineStart(text: string, index: number): boolean {
   return start === 0 || text[start - 1] === "\n";
 }
 
+function isIncludeLine(text: string, index: number): boolean {
+  return INCLUDE_LINE.test(text.slice(index, index + 24)) && isLineStart(text, index);
+}
+
 /**
  * For the `;` at `index` that ends a `COPY ... FROM stdin`, the end of the inline data after it (its `\.`
  * line included); `null` for any other statement. psql reads those lines as data, not as SQL.
@@ -165,6 +171,8 @@ function tokenize(text: string, dialect: SqlDialect): Range[] {
     } else if (char === "\\" && dialect === "postgres" && isLineStart(text, index)) {
       // A psql command (`\set`, `\echo`, `\connect`): it runs in the client and ends with the line.
       push("comment", index, scanLineComment(text, index));
+    } else if (char === ":" && dialect === "sqlserver" && isIncludeLine(text, index)) {
+      push("comment", index, scanLineComment(text, index));
     } else if (char === ";" && dialect === "postgres") {
       const end = statementStart === -1 ? null : findCopyDataEnd(text, statementStart, index);
       if (end === null) index += 1;
@@ -180,11 +188,15 @@ function tokenize(text: string, dialect: SqlDialect): Range[] {
 }
 
 /** The text with every comment replaced by what `mask` gives for it, a text of the same length. */
-function replaceComments(text: string, dialect: SqlDialect, mask: (comment: string) => string): string {
+function replaceComments(
+  text: string,
+  dialect: SqlDialect,
+  mask: (comment: string, offset: number) => string,
+): string {
   let masked = "";
   for (const range of tokenize(text, dialect)) {
     const part = text.slice(range.start, range.end);
-    masked += range.kind === "comment" ? mask(part) : part;
+    masked += range.kind === "comment" ? mask(part, range.start) : part;
   }
   return masked;
 }
@@ -298,14 +310,17 @@ function getBatches(masked: string, ranges: Range[], dialect: SqlDialect): [numb
  * Splits a script into statements. `;` ends a statement outside strings, quoted identifiers,
  * comments and dollar quotes, and so do drizzle's `--> statement-breakpoint` and psql's `\g` commands. In
  * `sqlserver`, a line holding only `GO` also ends one, and a batch
- * that defines a procedure, function, trigger or view stays a single statement.
+ * that defines a procedure, function, trigger or view stays a single statement. A line that runs another file
+ * (`INCLUDE_LINE`) is a statement of its own.
  */
 export function splitStatements(text: string, dialect: SqlDialect): SqlStatement[] {
-  const masked = replaceComments(text, dialect, (comment) =>
-    STATEMENT_BREAKPOINT.test(comment) || isPsqlSend(comment, 0)
+  const includes: { sql: string; offset: number }[] = [];
+  const masked = replaceComments(text, dialect, (comment, offset) => {
+    if (INCLUDE_LINE.test(comment)) includes.push({ sql: comment.trimEnd(), offset });
+    return STATEMENT_BREAKPOINT.test(comment) || isPsqlSend(comment, 0)
       ? `;${blank(comment.slice(1))}`
-      : blank(comment),
-  );
+      : blank(comment);
+  });
   const ranges = tokenize(masked, dialect);
   const lineAt = createLineIndex(text);
   const statements: SqlStatement[] = [];
@@ -341,7 +356,9 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
     }
     emit(start, batchEnd);
   }
-  return statements;
+  if (includes.length === 0) return statements;
+  statements.push(...includes.map(({ sql, offset }) => ({ sql, line: lineAt(offset), offset })));
+  return statements.sort((a, b) => a.offset - b.offset);
 }
 
 /**

@@ -1,12 +1,26 @@
 import type { FindingClass } from "../../model/finding.js";
 import { compareEnums, type EnumStorage } from "../persisted-enums/compare-enums.js";
 import type { EnumChangeId } from "../persisted-enums/config.js";
+import { CSHARP_NAME, CSHARP_NAME_PART } from "../persisted-enums/tokenize.js";
 import type { ContractEnum, ContractProperty, ContractType } from "./parse-contracts.js";
 
 export type Site = { path: string; line: number };
 
 /** A contract type found in one file of one configured source. */
-export type LocatedType = { source: string; path: string; type: ContractType };
+export type LocatedType = {
+  source: string;
+  path: string;
+  type: ContractType;
+  /** Every base type and interface, also through others the sources declare; set by `buildContractIndex`. */
+  bases?: Bases;
+};
+
+/** Base types by full name where the sources declare them, else as written, with their type arguments. */
+type Bases = {
+  /** One per entry of `ContractType.baseTypes`. */
+  direct: string[];
+  all: ReadonlySet<string>;
+};
 
 export type LocatedEnum = { source: string; path: string; storage: EnumStorage; contract: ContractEnum };
 
@@ -52,6 +66,8 @@ const getIdentity = (type: ContractType) => type.urn ?? type.fullName;
 
 const getWireKey = (property: ContractProperty) => property.wireName.toLowerCase();
 
+type Flattened = { type: ContractType; bases: Bases };
+
 /** Merges partial declarations, rejects other duplicates and flattens base types declared in the sources. */
 export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): ContractIndex {
   const failures: string[] = [];
@@ -89,31 +105,41 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     });
   }
 
-  const flattened = new Map<string, ContractType>();
-  const flatten = (located: LocatedType, visiting: Set<string>): ContractType => {
+  const flattened = new Map<string, Flattened>();
+  const flatten = (located: LocatedType, visiting: Set<string>): Flattened => {
     const known = flattened.get(located.type.fullName);
     if (known !== undefined) return known;
     visiting.add(located.type.fullName);
     const properties = new Map(located.type.properties.map((property) => [getWireKey(property), property]));
+    const direct: string[] = [];
+    const all = new Set<string>();
     for (const baseType of located.type.baseTypes) {
       const base = resolveBaseType(baseType, located, merged);
+      const named = base === undefined ? baseType : nameInFull(base, baseType);
+      direct.push(named);
+      all.add(named);
       if (base === undefined || visiting.has(base.type.fullName)) continue;
       const fill = createTypeFiller(base.type.typeParameters, baseType);
-      for (const inherited of flatten(base, visiting).properties) {
+      const { type, bases } = flatten(base, visiting);
+      for (const above of bases.all) all.add(fill(above));
+      for (const inherited of type.properties) {
         const property = { ...inherited, type: fill(inherited.type) };
         // A member declared in the derived type wins over the inherited one.
         if (!properties.has(getWireKey(property))) properties.set(getWireKey(property), property);
       }
     }
     visiting.delete(located.type.fullName);
-    const result = { ...located.type, properties: [...properties.values()] };
+    const result = {
+      type: { ...located.type, properties: [...properties.values()] },
+      bases: { direct, all },
+    };
     flattened.set(located.type.fullName, result);
     return result;
   };
 
   const index: ContractIndex = { types: new Map(), enums: new Map(), failures };
   for (const located of merged.values()) {
-    const type = flatten(located, new Set());
+    const { type, bases } = flatten(located, new Set());
     const identity = getIdentity(type);
     const other = index.types.get(identity);
     if (other !== undefined) {
@@ -122,7 +148,7 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
       );
       continue;
     }
-    index.types.set(identity, { ...located, type });
+    index.types.set(identity, { ...located, type, bases });
   }
   for (const located of enums) {
     const other = index.enums.get(located.contract.fullName);
@@ -135,6 +161,13 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     index.enums.set(located.contract.fullName, located);
   }
   return index;
+}
+
+/** The declared type under its full name, with the type arguments of the entry that names it. */
+function nameInFull({ type }: LocatedType, baseType: string): string {
+  const start = baseType.indexOf("<");
+  const name = type.fullName.replace(/`\d+/g, "").replaceAll("+", ".");
+  return start === -1 ? name : name + baseType.slice(start);
 }
 
 /**
@@ -181,13 +214,29 @@ function splitTypeArguments(list: string): string[] {
   return parts.map((part) => part.trim());
 }
 
+/** A name that is no part of a qualified one, and the `?` behind it. */
+const PLAIN_NAME = new RegExp(
+  `(?<![${CSHARP_NAME_PART}.])${CSHARP_NAME}(?![${CSHARP_NAME_PART}.])(\\??)`,
+  "g",
+);
+const QUALIFIED_NAME = new RegExp(`${CSHARP_NAME}(?:\\.${CSHARP_NAME})+`, "g");
+const NAME_CHARACTER = new RegExp(`[${CSHARP_NAME_PART}]`);
+
 /** Writes the type arguments of a base type into the types of its properties: `T` as `Order` for `Envelope<Order>`. */
 function createTypeFiller(parameters: readonly string[], baseType: string): (type: string) => string {
   const start = baseType.indexOf("<");
   if (parameters.length === 0 || start === -1) return (type) => type;
-  const names = new Map(splitTypeArguments(baseType.slice(start)).map((part, at) => [parameters[at], part]));
+  return createNameFiller(parameters, splitTypeArguments(baseType.slice(start)));
+}
+
+/** Writes each argument for the name of its parameter; all at once, so an argument named like a parameter stays. */
+function createNameFiller(
+  parameters: readonly string[],
+  given: readonly (string | undefined)[],
+): (type: string) => string {
+  const names = new Map(parameters.map((parameter, at) => [parameter, given[at]]));
   return (type) =>
-    type.replace(/(?<![\w.])[A-Za-z_]\w*(?![\w.])(\??)/g, (written: string, mark: string) => {
+    type.replace(PLAIN_NAME, (written: string, mark: string) => {
       const argument = names.get(written.slice(0, written.length - mark.length));
       return argument === undefined
         ? written
@@ -308,7 +357,7 @@ function createSimplifier(base: ContractIndex, revision: ContractIndex): Simplif
   };
   const sides = [collect(base), collect(revision)];
   return (type) =>
-    type.replace(/[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+/g, (written) => {
+    type.replace(QUALIFIED_NAME, (written) => {
       const simple = written.slice(written.lastIndexOf(".") + 1);
       const declared = sides.map((names) => [...(names.get(simple) ?? [])]);
       const isOnly = declared.every((names) => names.length <= 1);
@@ -400,7 +449,7 @@ function findTypeStart(text: string, end: number): number {
     } while (depth > 0 && start > 0);
     if (open === "(") return start;
   }
-  while (start > 0 && /[\w.]/.test(text[start - 1] as string)) start--;
+  while (start > 0 && (text[start - 1] === "." || NAME_CHARACTER.test(text[start - 1] as string))) start--;
   return start;
 }
 
@@ -415,7 +464,7 @@ function dropInnerAnnotations(type: string, declared: Map<string, TypeKind | nul
     const isInner = index < text.length - 1;
     if (isInner && getTypeKind(text.slice(findTypeStart(text, index), index), declared) === "reference") {
       // `string?A` of a tuple is written `string A` without the annotation.
-      const separator = /\w/.test(text[index + 1] as string) ? " " : "";
+      const separator = NAME_CHARACTER.test(text[index + 1] as string) ? " " : "";
       text = text.slice(0, index) + separator + text.slice(index + 1);
     } else index++;
   }
@@ -435,6 +484,13 @@ function compareType(
   current: LocatedType,
   { kinds, simplify }: { kinds: Map<string, TypeKind | null>; simplify: SimplifyType },
 ): ContractChange[] {
+  // `Envelope<T>` and `Envelope<TData>` are one type: the revision's parameters are read under their names at the base.
+  const { typeParameters } = current.type;
+  const isRenamed = typeParameters.join() !== old.type.typeParameters.join();
+  const toBaseNames = isRenamed
+    ? createNameFiller(typeParameters, old.type.typeParameters)
+    : (type: string) => type;
+  const simplifyRevision = (type: string) => simplify(toBaseNames(type));
   const changes: ContractChange[] = [];
   const name = current.type.fullName;
   const scope = current.source;
@@ -453,9 +509,13 @@ function compareType(
     });
   }
   const baseTypes = new Set(old.type.baseTypes.map(simplify));
-  const revisionTypes = new Set(current.type.baseTypes.map(simplify));
-  for (const baseType of old.type.baseTypes) {
+  const revisionTypes = new Set(current.type.baseTypes.map(simplifyRevision));
+  // A type that now stands between the message and `IEvent` keeps it an `IEvent`.
+  const allAtBase = new Set([...(old.bases?.all ?? [])].map(simplify));
+  const allAtRevision = new Set([...(current.bases?.all ?? [])].map(simplifyRevision));
+  for (const [at, baseType] of old.type.baseTypes.entries()) {
     if (revisionTypes.has(simplify(baseType))) continue;
+    if (allAtRevision.has(simplify(old.bases?.direct[at] ?? baseType))) continue;
     changes.push({
       id: "message-base-removed",
       class: "breaking",
@@ -465,8 +525,9 @@ function compareType(
       ...typeSites,
     });
   }
-  for (const baseType of current.type.baseTypes) {
-    if (baseTypes.has(simplify(baseType))) continue;
+  for (const [at, baseType] of current.type.baseTypes.entries()) {
+    if (baseTypes.has(simplifyRevision(baseType))) continue;
+    if (allAtBase.has(simplifyRevision(current.bases?.direct[at] ?? baseType))) continue;
     changes.push({
       id: "message-base-added",
       class: "safe",
@@ -507,7 +568,7 @@ function compareType(
         revision: revisionSite,
       });
     }
-    const [oldType, newType] = [simplify(property.type), simplify(next.type)];
+    const [oldType, newType] = [simplify(property.type), simplifyRevision(next.type)];
     if (oldType === newType) continue;
     const isWholeOnly = stripNullable(oldType) === stripNullable(newType);
     const isNullabilityOnly =

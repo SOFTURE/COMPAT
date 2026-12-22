@@ -24,7 +24,7 @@ export async function scanAppsettingsSource(
 ): Promise<Result<SourceScan>> {
   const files = await tree.listFiles(source.files);
   if (!files.ok) return err(`cannot list files at ${tree.ref}: ${files.error}`);
-  const read = await readOverrides(source, tree, { identify, composeFiles });
+  const read = await readOverrides(source, tree, composeFiles);
   if (!read.ok) return read;
   const { overrides, serviceFiles } = read.value;
   const placeholder = new RegExp(source.placeholder, "i");
@@ -43,10 +43,7 @@ export async function scanAppsettingsSource(
       if (leaves === null) return err(`${layer} at ${tree.ref} is not valid JSON`);
       for (const declaration of toDeclarations(leaves, placeholder)) {
         const key = `${source.prefix ?? ""}${declaration.key}`;
-        const override =
-          declaration.default === null
-            ? (overrides.get(getDotnetId(key)) ?? overrides.get(identify(key.replaceAll(":", "__"))))
-            : undefined;
+        const override = declaration.default === null ? overrides.get(getDeployKeyId(key)) : undefined;
         effective.set(identify(key), {
           ...declaration,
           key,
@@ -82,19 +79,16 @@ function getEnvironmentPath(path: string, environment: string): string {
   return posix.join(posix.dirname(path), `${name}.${environment}.json`);
 }
 
-/** The key as .NET compares it (`STRIPE__SECRETKEY` sets `Stripe:SecretKey`); the NUL keeps it apart from a key identity. */
-const getDotnetId = (key: string) => `\0${getDeployKeyId(key)}`;
-
 type ServiceOverrides = { overrides: Map<string, ServiceOverride>; serviceFiles: string[] };
 
 /**
- * The keys the source's compose service sets, by key identity (`Stripe__SecretKey` as
- * `Stripe:SecretKey`) and by the .NET one, and the compose files that define the service.
+ * The keys the source's compose service sets, by the key .NET reads (`Stripe__SecretKey` and `STRIPE__SECRETKEY` set
+ * `Stripe:SecretKey`, `STRIPE_SECRET_KEY` does not), and the compose files that define the service.
  */
 async function readOverrides(
   source: AppsettingsSource,
   tree: RefTree,
-  { identify, composeFiles }: { identify: KeyIdentity; composeFiles: string[] },
+  composeFiles: string[],
 ): Promise<Result<ServiceOverrides>> {
   const overrides = new Map<string, ServiceOverride>();
   const serviceFiles: string[] = [];
@@ -110,9 +104,8 @@ async function readOverrides(
     if (variables === null) continue;
     serviceFiles.push(path);
     for (const variable of variables) {
-      for (const id of [identify(variable.key.replaceAll(":", "__")), getDotnetId(variable.key)]) {
-        if (!overrides.has(id)) overrides.set(id, { service, path, line: variable.line });
-      }
+      const id = getDeployKeyId(variable.key);
+      if (!overrides.has(id)) overrides.set(id, { service, path, line: variable.line });
     }
   }
   if (serviceFiles.length === 0 && tree.side === "revision") {

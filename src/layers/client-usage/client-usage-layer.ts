@@ -278,7 +278,7 @@ async function readSources({
     if (!text.ok) return text;
     const content = text.value ?? "";
     read.push({ path: file, text: content });
-    for (const identifier of readIdentifiers(content)) identifiers.add(identifier);
+    for (const identifier of readIdentifiers(content, file)) identifiers.add(identifier);
     for (const use of readMemberUses(content)) memberUses.add(use);
     for (const target of targets) {
       const sites = branches.get(getBranchKey(target)) ?? [];

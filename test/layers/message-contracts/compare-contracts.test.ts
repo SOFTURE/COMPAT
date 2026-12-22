@@ -277,6 +277,120 @@ public class A : E<Dictionary<string, int>, ${argument}> { }`;
     ]);
   });
 
+  describe("base types reached through other types of the sources", () => {
+    const EVENTS = "public interface IEvent { } public interface IOrderEvent : IEvent { }";
+    const of = (...declarations: string[]) => ({
+      "a.cs": `namespace N; ${EVENTS} ${declarations.join(" ")}`,
+    });
+    const compareBases = (base: Record<string, string>, revision: Record<string, string>) =>
+      compare(base, revision).filter(([id]) => id?.startsWith("message-base"));
+
+    it.each<[string, string[], string[]]>([
+      [
+        "a new base record in between",
+        ["public record Placed(int X) : IEvent;"],
+        ["public abstract record Order(int X) : IEvent;", "public record Placed(int X) : Order(X);"],
+      ],
+      [
+        "a new interface in between",
+        ["public record Placed(int X) : IEvent;"],
+        ["public record Placed(int X) : IOrderEvent;"],
+      ],
+      [
+        "two types in between",
+        ["public record Placed(int X) : IEvent;"],
+        ["public abstract record Order : IOrderEvent;", "public record Placed(int X) : Order;"],
+      ],
+      [
+        "an interface no longer repeated",
+        ["public record Placed(int X) : IOrderEvent, IEvent;"],
+        ["public record Placed(int X) : IOrderEvent;"],
+      ],
+      [
+        "an interface outside the sources",
+        ["public record Placed(int X) : Shared.IAudited;"],
+        ["public abstract record Order : Shared.IAudited;", "public record Placed(int X) : Order;"],
+      ],
+      [
+        "the type argument of a generic base",
+        ["public record Placed(int X) : IHas<int>;"],
+        ["public abstract record Of<TKey> : IHas<TKey>;", "public record Placed(int X) : Of<int>;"],
+      ],
+    ])("keeps %s", (_, base, revision) => {
+      const removed = compareBases(of(...base), of(...revision)).filter(
+        ([id]) => id === "message-base-removed",
+      );
+      expect(removed).toEqual([]);
+    });
+
+    it.each<[string, string[], string[], string]>([
+      [
+        "a new type in between that lost it",
+        ["public record Placed(int X) : IEvent;"],
+        ["public abstract record Order;", "public record Placed(int X) : Order;"],
+        "N.Placed : IEvent",
+      ],
+      [
+        "another type argument",
+        ["public record Placed(int X) : IHas<int>;"],
+        ["public abstract record Of<TKey> : IHas<TKey>;", "public record Placed(int X) : Of<string>;"],
+        "N.Placed : IHas<int>",
+      ],
+      [
+        "another type of the same simple name",
+        ["public class Outer { public interface IMark { } }", "public record Placed(int X) : Outer.IMark;"],
+        [
+          "public class Outer { public interface IMark { } }",
+          "public interface IMark { }",
+          "public abstract record Order : IMark;",
+          "public record Placed(int X) : Order;",
+        ],
+        "N.Placed : Outer.IMark",
+      ],
+    ])("still reports %s", (_, base, revision, subject) => {
+      expect(compareBases(of(...base), of(...revision))).toContainEqual([
+        "message-base-removed",
+        "breaking",
+        subject,
+      ]);
+    });
+
+    it("does not call a base type new that the message had through another", () => {
+      const revision = of("public record Placed(int X) : IOrderEvent, IEvent;");
+      expect(compareBases(of("public record Placed(int X) : IOrderEvent;"), revision)).toEqual([]);
+    });
+  });
+
+  it("compares types with letters beyond ASCII", () => {
+    const of = (types: string) => ({ "a.cs": `namespace N.Café; ${types}` });
+    const menu = "public record Résumé(int X);";
+    expect(
+      compare(
+        of(`${menu} public record Opened(List<Résumé> A, (Résumé Résumé, int B) C) : IHas<Résumé>;`),
+        of(
+          `${menu} public record Opened(List<N.Café.Résumé?> A, (N.Café.Résumé? Résumé, int B) C) : IHas<N.Café.Résumé>;`,
+        ),
+      ),
+    ).toEqual([
+      ["message-property-nullability-changed", "rollback-risk", "N.Café.Opened.A"],
+      ["message-property-nullability-changed", "rollback-risk", "N.Café.Opened.C"],
+    ]);
+  });
+
+  it.each([
+    ["a renamed type parameter", "E<T>(Guid Id, T Data)", "E<TData>(Guid Id, TData Data)", []],
+    ["a nullable one inside a type", "E<T>(List<T?> Data)", "E<TItem>(List<TItem?> Data)", []],
+    ["one in a base type", "E<T>(T Data) : IHas<T>", "E<TData>(TData Data) : IHas<TData>", []],
+    ["two that swap places", "E<A, B>(A X)", "E<B, A>(A X)", ["message-property-type-changed"]],
+    ["a renamed one of another property", "E<A, B>(A X)", "E<A, C>(C X)", ["message-property-type-changed"]],
+  ])("reads type parameters by their place: %s", (_, base, revision, expected) => {
+    const changes = compare(
+      { "a.cs": `namespace N; public record ${base};` },
+      { "a.cs": `namespace N; public record ${revision};` },
+    );
+    expect(changes.map(([id]) => id)).toEqual(expected);
+  });
+
   it("merges partial declarations and rejects other duplicates", () => {
     const partial = index({
       "a.cs": "namespace N; public partial class C { public int A { get; set; } }",
