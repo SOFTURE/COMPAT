@@ -57,6 +57,14 @@ export type RuleMatch = {
   /** `table` or `table.column` as written. */
   object: string;
   message: string;
+  /** The column the statement changes, unquoted, when it changes one. */
+  column?: string;
+  /** `add-column` and `alter-column` only: whether the statement leaves the column NOT NULL. */
+  isRequired?: boolean;
+  /** `add-column` only: the name of the constraint that holds the column's default (T-SQL). */
+  defaultConstraint?: string;
+  /** `rename-column` only: the new name, unquoted. */
+  renamedColumn?: string;
   /** `create-table` only: written as `CREATE TABLE IF NOT EXISTS`, so the table may exist already. */
   ifNotExists?: boolean;
   /** `rename-table` only: the new name. */
@@ -135,7 +143,7 @@ const DELETE = pattern(`^DELETE\\s+${TOP}(?:FROM\\s+)?(?:ONLY\\s+)?(${NAME})`);
 const MERGE = pattern(`^MERGE\\s+${TOP}(?:INTO\\s+)?(${NAME})`);
 const INSERT = pattern(`^INSERT\\s+(?:INTO\\s+)?(${NAME})\\s*`);
 const IDENTITY_INSERT = pattern(`^SET\\s+IDENTITY_INSERT\\s+(${NAME})\\s+(ON|OFF)\\b`);
-const ALTER_TABLE = pattern(
+export const ALTER_TABLE = pattern(
   `^ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?(${NAME})\\s*\\*?\\s+(.*)$`,
 );
 const ALTER_TYPE = pattern(`^ALTER\\s+TYPE\\s+(${NAME})\\s+(ADD|RENAME)\\s+VALUE\\b`);
@@ -155,6 +163,8 @@ const ALTER_SEQUENCE_RESTART = pattern(
 const ALTER_COLUMN_RESTART = pattern(
   `^ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?(${NAME})\\s+ALTER\\s+(?:COLUMN\\s+)?(${IDENT})\\s.*?\\bRESTART\\b(?:\\s+WITH)?(?:\\s+(\\d+))?\\s*$`,
 );
+/** `CONSTRAINT <name> DEFAULT` in a T-SQL column definition. */
+const NAMED_DEFAULT = pattern(`\\bCONSTRAINT\\s+(${IDENT})\\s+DEFAULT\\b`);
 const DO_BLOCK = pattern("^DO\\s+(?:LANGUAGE\\s+\\w+\\s+)?(\\$\\w*\\$)(.*)\\1(?:\\s+LANGUAGE\\s+\\w+)?$");
 const DEFINED_OBJECT = pattern(
   `^CREATE\\s+(?:OR\\s+(?:REPLACE|ALTER)\\s+)?(MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|PROC|TYPE|SEQUENCE|SCHEMA)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(${NAME})`,
@@ -171,6 +181,14 @@ const ID_COLUMN = "id";
 
 function rule(ruleId: RuleId, table: SqlName | null, object: string, message: string): RuleMatch {
   return { kind: "rule", rule: ruleId, class: RULE_CLASSES[ruleId], table, object, message };
+}
+
+type ColumnRuleOptions = { table: SqlName; column: string; message: string };
+
+/** A rule about one column; `column` is as written. */
+function columnRule(ruleId: RuleId, { table, column, message }: ColumnRuleOptions): RuleMatch {
+  const match = rule(ruleId, table, columnObject(table, column), message);
+  return { ...match, column: unquoteIdentifier(column) };
 }
 
 function columnObject(table: SqlName, column: string): string {
@@ -197,7 +215,8 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
   }
   const column = pattern(`^(?:COLUMN\\s+)?(?:IF\\s+NOT\\s+EXISTS\\s+)?(${IDENT})\\s+(.*)$`).exec(body);
   if (!column) return [];
-  const object = columnObject(table, column[1] as string);
+  const name = column[1] as string;
+  const object = columnObject(table, name);
   // Keywords inside strings or quoted names (`COLLATE "default"`, `CHECK (c <> 'NOT NULL')`) do not count.
   const definition = maskLiterals(column[2] as string, dialect);
   const isRequired = /\bNOT\s+NULL\b|\bPRIMARY\s+KEY\b/i.test(definition);
@@ -209,66 +228,76 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
     /^AS\s*\(/i.test(definition);
   if (isRequired && !hasValue) {
     return [
-      rule(
-        "add-required-column",
+      columnRule("add-required-column", {
         table,
-        object,
-        `adds ${object} as NOT NULL without a default: inserts by old builds do not set it and fail`,
-      ),
+        column: name,
+        message: `adds ${object} as NOT NULL without a default: inserts by old builds do not set it and fail`,
+      }),
     ];
   }
-  return [rule("add-column", table, object, `adds ${object}; old builds ignore it`)];
+  const constraintName = NAMED_DEFAULT.exec(column[2] as string);
+  return [
+    {
+      ...columnRule("add-column", { table, column: name, message: `adds ${object}; old builds ignore it` }),
+      isRequired,
+      ...(constraintName ? { defaultConstraint: unquoteIdentifier(constraintName[1] as string) } : {}),
+    },
+  ];
 }
 
 function matchColumnChange(table: SqlName, action: string, dialect: SqlDialect): RuleMatch[] {
   const alter = pattern(`^ALTER\\s+(?:COLUMN\\s+)?(${IDENT})\\s+(.*)$`).exec(action);
   if (!alter) return [];
-  const object = columnObject(table, alter[1] as string);
+  const column = alter[1] as string;
+  const object = columnObject(table, column);
   const change = alter[2] as string;
   if (dialect === "sqlserver") {
     if (!/^COLUMN\b/i.test(action.replace(/^ALTER\s+/i, "")) || /^(?:ADD|DROP)\b/i.test(change)) return [];
     return [
-      rule(
-        "alter-column",
-        table,
-        object,
-        `redefines ${object} as "${change}": the script does not say whether the type, length or nullability changed; an old build that reads a different type or meets NOT NULL fails (accept it once reviewed as a widening)`,
-      ),
+      {
+        ...columnRule("alter-column", {
+          table,
+          column,
+          message: `redefines ${object} as "${change}": the script does not say whether the type, length or nullability changed; an old build that reads a different type or meets NOT NULL fails (accept it once reviewed as a widening)`,
+        }),
+        isRequired: /\bNOT\s+NULL\b/i.test(maskLiterals(change, dialect)),
+      },
     ];
   }
   if (/^(?:SET\s+DATA\s+)?TYPE\b/i.test(change)) {
     return [
-      rule(
-        "change-column-type",
+      columnRule("change-column-type", {
         table,
-        object,
-        `changes the type of ${object}: old builds read and write the old type`,
-      ),
+        column,
+        message: `changes the type of ${object}: old builds read and write the old type`,
+      }),
     ];
   }
   if (/^SET\s+NOT\s+NULL\b/i.test(change)) {
     return [
-      rule("set-not-null", table, object, `makes ${object} NOT NULL: old builds that leave it empty fail`),
+      columnRule("set-not-null", {
+        table,
+        column,
+        message: `makes ${object} NOT NULL: old builds that leave it empty fail`,
+      }),
     ];
   }
   if (/^DROP\s+NOT\s+NULL\b/i.test(change)) {
     return [
-      rule(
-        "drop-not-null",
+      columnRule("drop-not-null", {
         table,
-        object,
-        `makes ${object} nullable: once the new build writes NULL, an old build that expects a value fails after a rollback`,
-      ),
+        column,
+        message: `makes ${object} nullable: once the new build writes NULL, an old build that expects a value fails after a rollback`,
+      }),
     ];
   }
   if (/^DROP\s+DEFAULT\b/i.test(change)) {
     return [
-      rule(
-        "drop-default",
+      columnRule("drop-default", {
         table,
-        object,
-        `drops the default of ${object}: old builds that rely on it may insert NULL`,
-      ),
+        column,
+        message: `drops the default of ${object}: old builds that rely on it may insert NULL`,
+      }),
     ];
   }
   return [];
@@ -319,14 +348,15 @@ function matchAlterTable(tableRaw: string, actionsText: string, dialect: SqlDial
       const rename = pattern(`^RENAME\\s+(?:COLUMN\\s+)?(${IDENT})\\s+TO\\s+(${IDENT})`).exec(action);
       if (rename) {
         const object = columnObject(table, rename[1] as string);
-        matches.push(
-          rule(
-            "rename-column",
+        const renamedColumn = unquoteIdentifier(rename[2] as string);
+        matches.push({
+          ...columnRule("rename-column", {
             table,
-            object,
-            `renames ${object} to ${unquoteIdentifier(rename[2] as string)}: old builds still use the old name`,
-          ),
-        );
+            column: rename[1] as string,
+            message: `renames ${object} to ${renamedColumn}: old builds still use the old name`,
+          }),
+          renamedColumn,
+        });
       }
     } else if (/^SET\s+SCHEMA\b/i.test(action)) {
       verb = "other";
@@ -357,12 +387,11 @@ function matchDropColumn(table: SqlName, rest: string): RuleMatch[] {
   if (!column) return [];
   const object = columnObject(table, column[1] as string);
   return [
-    rule(
-      "drop-column",
+    columnRule("drop-column", {
       table,
-      object,
-      `drops ${object}: old builds still read or write it and fail once it is gone; drop it in a release after the code stopped using it`,
-    ),
+      column: column[1] as string,
+      message: `drops ${object}: old builds still read or write it and fail once it is gone; drop it in a release after the code stopped using it`,
+    }),
   ];
 }
 
@@ -374,12 +403,16 @@ function matchSpRename(match: RegExpExecArray, dialect: SqlDialect): RuleMatch[]
     const table = parseName(oldName.parts.slice(0, -1).join("."), dialect);
     const object = oldName.display;
     return [
-      rule(
-        "rename-column",
-        table,
-        object,
-        `renames ${object} to ${newName}: old builds still use the old name`,
-      ),
+      {
+        ...rule(
+          "rename-column",
+          table,
+          object,
+          `renames ${object} to ${newName}: old builds still use the old name`,
+        ),
+        column: oldName.parts.at(-1) ?? "",
+        renamedColumn: newName,
+      },
     ];
   }
   const last = oldName.parts[oldName.parts.length - 1] ?? "";

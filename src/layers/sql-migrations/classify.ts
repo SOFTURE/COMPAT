@@ -1,7 +1,14 @@
 import type { RefTree } from "../../git/ref-tree.js";
-import type { Finding } from "../../model/finding.js";
+import type { Evidence, Finding } from "../../model/finding.js";
 import type { SqlName } from "../../sql/identifiers.js";
 import { type SqlDialect, type SqlStatement, splitStatements, splitTsqlLines } from "../../sql/statements.js";
+import {
+  type AddedColumns,
+  reportRequiredColumns,
+  trackColumnRule,
+  trackDefaultChange,
+} from "./added-columns.js";
+import { type DefaultChange, matchDefaultChanges } from "./column-defaults.js";
 import {
   describeExplicitIds,
   type ExplicitIds,
@@ -79,7 +86,7 @@ type ClassifyOptions = {
   revision: Pick<RefTree, "side" | "ref" | "commit">;
 };
 
-type LocatedMatch = { match: RuleMatch | SequenceReset; line: number; order: number };
+type LocatedMatch = { match: RuleMatch | SequenceReset | DefaultChange; line: number; order: number };
 
 /** Statement positions across all new migrations of a source, and where each object is defined. */
 type Walk = { order: number; definedAt: Map<string, number> };
@@ -94,6 +101,7 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
   };
   const visit = (statement: SqlStatement, line: number, depth: number): void => {
     walk.order += 1;
+    const defaultChanges = matchDefaultChanges(statement.sql, dialect);
     const defined = getDefinedObject(statement.sql, dialect);
     if (defined !== null) walk.definedAt.set(defined, walk.order);
     for (const match of matchStatement(statement.sql, dialect, {
@@ -115,6 +123,7 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
         located.push({ match: UNREADABLE_SQL, line, order: walk.order });
       }
     }
+    for (const match of defaultChanges) located.push({ match, line, order: walk.order });
   };
   for (const statement of migration.statements) visitParts(statement, statement.line, 0);
   return located;
@@ -162,7 +171,7 @@ export function getBaseExplicitIds(
         table.sequenceReset ??= { path: migration.path, line };
         continue;
       }
-      if (match.explicitIds === undefined || match.table === null) continue;
+      if (match.kind !== "rule" || match.explicitIds === undefined || match.table === null) continue;
       const table = getTable(match.table.key);
       const range = match.explicitIds.range;
       if (range === null) table.hasUnreadIds = true;
@@ -226,6 +235,7 @@ type LocatedSequenceReset = { reset: SequenceReset; line: number; order: number 
  * make later findings on them `safe`, a dropped object that a later statement creates again is a
  * redefinition, and explicit-id inserts are merged per migration and table. A sequence reset on the
  * table later in the same migration drops the sequence half of their precondition.
+ * A column added NOT NULL with a default that a later statement drops is a required column.
  */
 export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[] {
   const walk: Walk = { order: 0, definedAt: new Map() };
@@ -237,12 +247,18 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
   const created = new Set<string>();
   const classified: ClassifiedFinding[] = [];
   const merged = new Map<string, MergedInsert>();
+  const addedColumns: AddedColumns = new Map();
 
   for (const { migration, matches } of matched) {
     const resets: LocatedSequenceReset[] = [];
     for (const { match, line, order } of matches) {
       if (match.kind === "sequence-reset") {
         resets.push({ reset: match, line, order });
+        continue;
+      }
+      const evidence = buildEvidence(options, migration, line);
+      if (match.kind !== "rule") {
+        trackDefaultChange(addedColumns, match, evidence);
         continue;
       }
       const tableKey = match.table?.key ?? null;
@@ -259,7 +275,11 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
 
       const isRedefined =
         match.droppedObject !== undefined && (walk.definedAt.get(match.droppedObject) ?? 0) > order;
-      const finding = buildFinding({ options, migration, match, line, isNewTable, isRedefined });
+      const finding = buildFinding({ options, migration, match, evidence, isNewTable, isRedefined });
+      // Columns of a table created by these migrations need no tracking: no old build uses the table.
+      if (tableKey !== null && !created.has(tableKey)) {
+        trackColumnRule(addedColumns, { match, finding, evidence });
+      }
       const item = { finding, migration: migration.id, object: match.object };
       if (match.explicitIds && match.table) {
         const key = `${migration.id}\0${match.table.key}`;
@@ -281,6 +301,7 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
       classified.push(item);
     }
   }
+  reportRequiredColumns(addedColumns);
   for (const insert of merged.values()) {
     if (insert.isNewTable) continue;
     const moved = findSequenceMove(insert);
@@ -317,7 +338,7 @@ type BuildFindingOptions = {
   options: ClassifyOptions;
   migration: Migration;
   match: RuleMatch;
-  line: number;
+  evidence: Evidence;
   isNewTable: boolean;
   isRedefined: boolean;
 };
@@ -326,7 +347,7 @@ function buildFinding({
   options,
   migration,
   match,
-  line,
+  evidence,
   isNewTable,
   isRedefined,
 }: BuildFindingOptions): Finding {
@@ -339,16 +360,12 @@ function buildFinding({
     subject: `${migration.id}: ${match.object}`,
     class: isNewTable ? "safe" : RULE_CLASSES[id],
     message,
-    evidence: [
-      {
-        side: options.revision.side,
-        ref: options.revision.ref,
-        commit: options.revision.commit,
-        path: migration.path,
-        line,
-      },
-    ],
+    evidence: [evidence],
   };
+}
+
+function buildEvidence({ revision }: ClassifyOptions, migration: Migration, line: number): Evidence {
+  return { side: revision.side, ref: revision.ref, commit: revision.commit, path: migration.path, line };
 }
 
 function getFindingMessage(id: RuleId, match: RuleMatch, isNewTable: boolean): string {

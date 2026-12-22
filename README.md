@@ -721,7 +721,11 @@ when it is a literal, and as far as its literals show it otherwise (`EXECUTE for
 is a `drop-column`, with `dynamic_part` for what only the database knows). Dynamic SQL that shows no such statement
 (`EXEC(@sql)`) is `unreadable-sql`.
 
-Statements on a table created by the same set of new migrations are `safe`. `insert-explicit-id` looks at a column
+Statements on a table created by the same set of new migrations are `safe`. A column that these migrations add as NOT
+NULL with a default, and whose default they drop later (`DROP DEFAULT`, or `DROP CONSTRAINT` of the named default in
+T-SQL), is `add-required-column`, like one added without a default.
+
+`insert-explicit-id` looks at a column
 named `id` (any case) and at inserts under `SET IDENTITY_INSERT ... ON`; it reports the id range and the precondition (for example "production `max(Id) < 418`"). When the same migration later moves the
 table's identity sequence past those ids (`setval(...)` with `MAX(...)` or a higher literal, `ALTER SEQUENCE ...
 RESTART WITH n`, `ALTER TABLE ... ALTER COLUMN ... RESTART WITH n`), the sequence half of the precondition is

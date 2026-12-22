@@ -486,6 +486,83 @@ describe("classifyMigrations wrappers and order (impl review)", () => {
   });
 });
 
+describe("classifyMigrations columns added by the new migrations", () => {
+  const changesOf = (sql: string[], dialect: SqlDialect = "postgres", baseTables: string[] = []) =>
+    summary(
+      classify(
+        sql.map((text, index) => migration(`000${index + 2}`, text, dialect)),
+        { dialect, baseTables },
+      ),
+    );
+
+  it("reports a NOT NULL column whose default a later migration drops as required", () => {
+    const items = classify([
+      migration("0002", "ALTER TABLE users ADD COLUMN status text NOT NULL DEFAULT 'active';"),
+      migration("0003", "\nALTER TABLE users ALTER COLUMN status DROP DEFAULT;"),
+    ]);
+    expect(summary(items)).toEqual([
+      "add-required-column breaking 0002: users.status",
+      "drop-default needs-action 0003: users.status",
+    ]);
+    expect(items[0]?.finding.message).toBe(
+      "adds users.status as NOT NULL and drops its default later: inserts by old builds do not set it and fail",
+    );
+    expect(items[0]?.finding.evidence).toEqual([
+      { ...REVISION, path: "db/0002.sql", line: 1 },
+      { ...REVISION, path: "db/0003.sql", line: 2 },
+    ]);
+  });
+
+  it.each([
+    ["DROP CONSTRAINT", "ALTER TABLE dbo.Users DROP CONSTRAINT DF_tmp"],
+    ["a DROP list", "ALTER TABLE [dbo].[Users] DROP CONSTRAINT [CK_x], [df_tmp], COLUMN [Old]"],
+  ])("reads the named T-SQL default dropped by %s", (_name, drop) => {
+    const add = "ALTER TABLE dbo.Users ADD Status int NOT NULL CONSTRAINT DF_tmp DEFAULT (0)";
+    expect(changesOf([`${add}\nGO\n${drop}\nGO`], "sqlserver")[0]).toBe(
+      "add-required-column breaking 0002: dbo.Users.Status",
+    );
+  });
+
+  it("follows a renamed column to the drop of its default", () => {
+    const sql = [
+      "ALTER TABLE users ADD COLUMN state text NOT NULL DEFAULT 'a';",
+      "ALTER TABLE users RENAME COLUMN state TO status;",
+      "ALTER TABLE users ALTER COLUMN status DROP DEFAULT;",
+    ];
+    expect(changesOf(sql)[0]).toBe("add-required-column breaking 0002: users.state");
+  });
+
+  it.each<[string, SqlDialect, string]>([
+    ["is set again", "postgres", "ALTER TABLE t ALTER c DROP DEFAULT; ALTER TABLE t ALTER c SET DEFAULT 1;"],
+    ["is dropped with NOT NULL", "postgres", "ALTER TABLE t ALTER c DROP DEFAULT, ALTER c DROP NOT NULL;"],
+    ["is dropped with the column", "postgres", "ALTER TABLE t ALTER c DROP DEFAULT; ALTER TABLE t DROP c;"],
+    [
+      "is replaced",
+      "sqlserver",
+      "ALTER TABLE t DROP CONSTRAINT d; ALTER TABLE t ADD CONSTRAINT e DEFAULT 1 FOR c;",
+    ],
+    [
+      "is dropped for a nullable column",
+      "sqlserver",
+      "ALTER TABLE t DROP CONSTRAINT d; ALTER TABLE t ALTER COLUMN c int NULL;",
+    ],
+    ["stays and another constraint goes", "sqlserver", "ALTER TABLE t DROP CONSTRAINT other;"],
+  ])("keeps the added column safe when its default %s", (_name, dialect, later) => {
+    const add = "ALTER TABLE t ADD c int NOT NULL CONSTRAINT d DEFAULT 0;";
+    expect(changesOf([add, later], dialect)[0]).toBe("add-column safe 0002: t.c");
+  });
+
+  it("does not report a dropped default on a table the new migrations create", () => {
+    const sql =
+      "CREATE TABLE t (id int); ALTER TABLE t ADD c int NOT NULL DEFAULT 0; ALTER TABLE t ALTER c DROP DEFAULT;";
+    expect(changesOf([sql])).toEqual([
+      "create-table safe 0002: t",
+      "add-column safe 0002: t.c",
+      "drop-default safe 0002: t.c",
+    ]);
+  });
+});
+
 describe("applyAccept", () => {
   const items = classify([
     migration("0002", 'ALTER TABLE "Pets" DROP COLUMN "A";\nALTER TABLE "Pets" DROP COLUMN "B";'),
