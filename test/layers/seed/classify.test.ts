@@ -94,25 +94,42 @@ describe("classifySeedFile: rows", () => {
     ]);
   });
 
-  it.each(["TRUNCATE t;", "TRUNCATE TABLE t;", "DELETE FROM t;"])(
-    "compares rows that the seed inserts again after %s as overwritten or deleted",
-    (clear) => {
-      const seed = (...tuples: string[]) => `${clear}\nINSERT INTO t (id, name) VALUES ${tuples.join(", ")};`;
-      const findings = classify(
-        seed("(1, 'a')", "(2, 'b')", "(3, 'c')"),
-        seed("(1, 'a')", "(2, 'z')", "(4, 'd')"),
-      );
-      const refill = "a seed that deletes every row and inserts its own again";
-      expect(
-        findings.map(({ finding }) => [finding.id, finding.class, finding.message.split(/[;:]/)[0]]),
-      ).toEqual([
-        ["row-changed", "needs-action", `changes 1 row(s) of t (id 2) in ${refill}`],
-        ["row-added", "safe", `adds 1 row(s) to t (id 4) in ${refill}`],
-        ["row-deleted", "needs-action", `drops 1 row(s) of t (id 3) from ${refill}`],
-      ]);
-      expect(findings[2]?.finding.evidence).toEqual([{ ...revisionTree, path: "db/seed.sql", line: 1 }]);
-    },
-  );
+  it.each([
+    "TRUNCATE t;",
+    "TRUNCATE TABLE t;",
+    "DELETE FROM t;",
+    "TRUNCATE a, t;",
+    'TRUNCATE TABLE ONLY a, ONLY public."t" *, c RESTART IDENTITY CASCADE;',
+  ])("compares rows that the seed inserts again after %s as overwritten or deleted", (clear) => {
+    const seed = (...tuples: string[]) => `${clear}\nINSERT INTO t (id, name) VALUES ${tuples.join(", ")};`;
+    const findings = classify(
+      seed("(1, 'a')", "(2, 'b')", "(3, 'c')"),
+      seed("(1, 'a')", "(2, 'z')", "(4, 'd')"),
+    );
+    const refill = "a seed that deletes every row and inserts its own again";
+    expect(
+      findings.map(({ finding }) => [finding.id, finding.class, finding.message.split(/[;:]/)[0]]),
+    ).toEqual([
+      ["row-changed", "needs-action", `changes 1 row(s) of t (id 2) in ${refill}`],
+      ["row-added", "safe", `adds 1 row(s) to t (id 4) in ${refill}`],
+      ["row-deleted", "needs-action", `drops 1 row(s) of t (id 3) from ${refill}`],
+    ]);
+    expect(findings[2]?.finding.evidence).toEqual([{ ...revisionTree, path: "db/seed.sql", line: 1 }]);
+  });
+
+  it("reports only the table that a TRUNCATE empties from now on", () => {
+    expect(summary(classify("TRUNCATE a, b CASCADE;", "TRUNCATE b, c, a CASCADE;"))).toEqual([
+      ["truncate", "needs-action", "db/seed.sql: c"],
+    ]);
+    expect(summary(classify("TRUNCATE a, b;", "TRUNCATE a, b CASCADE;"))).toHaveLength(2);
+  });
+
+  it("does not lose a name in the list of a TRUNCATE that it cannot read", () => {
+    expect(summary(classify("SELECT 1;", "TRUNCATE a, :schema.b;"))).toEqual([
+      ["truncate", "needs-action", "db/seed.sql: a"],
+      ["unreadable-write", "needs-action", "db/seed.sql: statement"],
+    ]);
+  });
 
   it("keeps a row removed next to a DELETE of some rows in the database", () => {
     const seed = (tuples: string) =>
@@ -311,6 +328,57 @@ describe("classifySeedFile: other statements and files", () => {
     expect(summary(classify(merge("a"), merge("b"), "sqlserver"))).toEqual([
       ["row-change-ignored", "needs-action", "db/seed.sql: R"],
     ]);
+  });
+
+  describe("with T-SQL common table expressions before the write", () => {
+    const seed = (rows: string, write: string) =>
+      `SET NOCOUNT ON\n\n;WITH data (Id, Name)\nAS (SELECT * FROM (VALUES\n${rows}) c (Id, Name))\n${write}\nPRINT 'done'\nDELETE FROM z WHERE Id = 1`;
+    const merge = (clauses: string) => `MERGE dbo.T AS t\nUSING data AS s ON t.Id = s.Id\n${clauses};`;
+    const update = "WHEN MATCHED THEN\n  UPDATE SET Name = s.Name";
+    const insert = "WHEN NOT MATCHED BY TARGET THEN\n  INSERT (Id, Name)\n  VALUES (s.Id, s.Name)";
+    const remove = "WHEN NOT MATCHED BY SOURCE THEN\n  DELETE";
+
+    it.each([
+      [
+        "a MERGE that deletes",
+        merge(`${update}\n${insert}\n${remove}`),
+        ["delete-data needs-action", "upsert-query needs-action"],
+      ],
+      ["a MERGE that only inserts", merge(insert), ["row-change-ignored needs-action"]],
+      [
+        "an INSERT",
+        "INSERT INTO dbo.T (Id, Name)\nSELECT Id, Name FROM data",
+        ["insert-unguarded needs-action"],
+      ],
+      [
+        "a guarded INSERT",
+        "INSERT INTO dbo.T (Id, Name)\nSELECT Id, Name FROM data d WHERE NOT EXISTS (SELECT 1 FROM dbo.T t WHERE t.Id = d.Id)",
+        ["row-change-ignored needs-action"],
+      ],
+      [
+        "an UPDATE",
+        "UPDATE t\nSET Name = d.Name\nFROM dbo.T t JOIN data d ON d.Id = t.Id",
+        ["update-data needs-action"],
+      ],
+      ["a DELETE", "DELETE t FROM dbo.T t JOIN data d ON d.Id = t.Id", ["delete-data needs-action"]],
+    ])("reports a changed row of %s", (_, write, expected) => {
+      const before = seed("(1, N'a'),\n(2, N'b')", write);
+      const findings = classify(before, seed("(1, N'changed')", write), "sqlserver");
+      expect(findings.map(({ finding, object }) => `${finding.id} ${finding.class} ${object}`)).toEqual(
+        expected.map((finding) => `${finding} dbo.T`),
+      );
+      expect(findings[0]?.finding.evidence[0]?.line).toBe(3);
+      expect(classify(before, before.replaceAll("\n", "\r\n"), "sqlserver")).toEqual([]);
+    });
+
+    it("leaves a write after a query with such an expression alone", () => {
+      const sql = (name: string) =>
+        `WITH a AS (SELECT 1 AS x)\nSELECT x FROM a WHERE x IN (1)\nINSERT INTO dbo.T (Id, Name) VALUES (1, '${name}')`;
+      expect(summary(classify(sql("a"), sql("a").replace("1 AS x", "2 AS x"), "sqlserver"))).toEqual([]);
+      expect(summary(classify(sql("a"), sql("b"), "sqlserver"))).toEqual([
+        ["insert-unguarded", "needs-action", "db/seed.sql: dbo.T"],
+      ]);
+    });
   });
 
   it("reports a new write it cannot read", () => {

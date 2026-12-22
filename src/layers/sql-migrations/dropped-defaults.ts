@@ -20,20 +20,28 @@ type TableDefaults<T> = {
   changed: Set<string>;
   /** Lowercase names of columns that the new migrations add. */
   added: Set<string>;
+  /** Lowercase names of constraints that were dropped and not defined again. */
+  gone: Set<string>;
   dropped: DroppedDefault<T>[];
 };
 
-/** Per table key, the column of every named default that the base's migrations leave behind, by lowercase constraint name. */
-export type BaseDefaults = ReadonlyMap<string, ReadonlyMap<string, string>>;
+/**
+ * Per table key, the column of every named default that the base's migrations leave behind, by lowercase constraint
+ * name; `null` for a constraint that they dropped.
+ */
+export type BaseDefaults = ReadonlyMap<string, ReadonlyMap<string, string | null>>;
 
 const DEFAULT_NAME = /^DF_/i;
 
 /**
- * Whether the name of a default says that it belongs to the column: `DF_Orders_Status`, or the name that SQL Server
- * gives, with the first letters of the column (`DF__Orders__Statu__3B75D760`).
+ * Whether the name of a default says that it belongs to the column of the table (`tableKey`): `DF_Orders_Status`, or the
+ * name that SQL Server gives, with the first letters of the column (`DF__Orders__Statu__3B75D760`).
  */
-function isNamedAfter(constraint: string, column: string): boolean {
+function isNamedAfter(constraint: string, column: string, tableKey: string): boolean {
   const name = constraint.toLowerCase();
+  const prefix = `df_${tableKey.slice(tableKey.indexOf(".") + 1)}_`;
+  // `DF_Orders_Payment_Status` belongs to `Payment_Status`, not to `Status`.
+  if (name.startsWith(prefix)) return name.slice(prefix.length) === column;
   if (name.endsWith(`_${column}`)) return true;
   const start = name.startsWith("df__") ? (name.split("__").at(-2) ?? "") : "";
   return start !== "" && column.startsWith(start);
@@ -47,8 +55,11 @@ export class DefaultTracker<T> {
   constructor(dialect: SqlDialect, base: BaseDefaults = new Map()) {
     this.#dialect = dialect;
     for (const [key, defaults] of base) {
-      const { known } = this.#getTable(key);
-      for (const [constraint, column] of defaults) known.set(constraint, { column, isNew: false });
+      const { known, gone } = this.#getTable(key);
+      for (const [constraint, column] of defaults) {
+        if (column === null) gone.add(constraint);
+        else known.set(constraint, { column, isNew: false });
+      }
     }
   }
 
@@ -57,6 +68,7 @@ export class DefaultTracker<T> {
       known: new Map(),
       changed: new Set(),
       added: new Set(),
+      gone: new Set(),
       dropped: [],
     };
     this.#tables.set(key, table);
@@ -93,7 +105,8 @@ export class DefaultTracker<T> {
 
   #addDefault(key: string, constraint: string | null, column: string): void {
     const name = constraint === null ? `\0${column}` : constraint;
-    const { known } = this.#getTable(key);
+    const { known, gone } = this.#getTable(key);
+    gone.delete(name.toLowerCase());
     // Where an older default still has the name, the statement stands behind a condition and does nothing.
     if (known.get(name.toLowerCase())?.isNew !== false)
       known.set(name.toLowerCase(), { column, isNew: true });
@@ -109,9 +122,11 @@ export class DefaultTracker<T> {
     if (change.kind === "default-set") this.#addDefault(key, change.constraint, change.column);
     if (change.kind !== "constraint-dropped") return;
     const { constraint } = change;
-    const { known, dropped } = this.#getTable(key);
+    const { known, gone, dropped } = this.#getTable(key);
     const found = known.get(constraint.toLowerCase());
     known.delete(constraint.toLowerCase());
+    if (gone.has(constraint.toLowerCase())) return;
+    gone.add(constraint.toLowerCase());
     if (found?.isNew || hasUnknownPart(constraint)) return;
     if (found === undefined && !DEFAULT_NAME.test(constraint)) return;
     const column = found?.column ?? null;
@@ -121,7 +136,7 @@ export class DefaultTracker<T> {
   /** The items of the drops after which the column of an older table has no default and no other finding. */
   getLost(): Set<T> {
     const lost = new Set<T>();
-    for (const { known, changed, added, dropped } of this.#tables.values()) {
+    for (const [key, { known, changed, added, dropped }] of this.#tables) {
       const renewed = [...known].filter(([, { isNew }]) => isNew);
       const names = new Set(renewed.map(([constraint]) => constraint));
       const columns = [...changed, ...renewed.map(([, { column }]) => column.toLowerCase())];
@@ -129,7 +144,7 @@ export class DefaultTracker<T> {
         const isSettled =
           names.has(constraint.toLowerCase()) ||
           (column === null
-            ? [...columns, ...added].some((name) => isNamedAfter(constraint, name))
+            ? [...columns, ...added].some((name) => isNamedAfter(constraint, name, key))
             : columns.includes(column.toLowerCase()));
         if (!isSettled) lost.add(item);
       }
@@ -137,17 +152,19 @@ export class DefaultTracker<T> {
     return lost;
   }
 
-  /** The named defaults that are left. */
+  /** The named defaults that are left, and the constraints that are gone. */
   getNamed(): BaseDefaults {
     return new Map(
-      [...this.#tables].map(([key, { known }]) => [
-        key,
-        new Map(
-          [...known].flatMap(([name, { column }]) =>
-            name.startsWith("\0") ? [] : [[name, column] as const],
-          ),
-        ),
-      ]),
+      [...this.#tables].map(([key, { known, gone }]) => {
+        const named = [...known].filter(([name]) => !name.startsWith("\0"));
+        return [
+          key,
+          new Map<string, string | null>([
+            ...[...gone].map((name) => [name, null] as const),
+            ...named.map(([name, { column }]) => [name, column] as const),
+          ]),
+        ];
+      }),
     );
   }
 }

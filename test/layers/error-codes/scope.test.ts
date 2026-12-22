@@ -318,6 +318,40 @@ describe("scopeErrorCodes operation paths", () => {
     expect(run("POST /api/v2/carts")).toBe("safe");
   });
 
+  it.each<[string, string[], string, string, string]>([
+    [
+      "an admin twin",
+      ["POST /carts/{id}/items", "POST /admin/carts/{id}/items"],
+      "/carts/{}/items",
+      "/admin/carts/{id}/items",
+      "needs-action",
+    ],
+    ["a new version", ["* /carts", "* /v2/carts"], "/carts", "/v2/carts", "needs-action"],
+    ["a new version, named by a glob", ["POST /**/carts"], "/carts", "/v2/carts", "needs-action"],
+    ["the operation itself", ["POST /**/carts"], "/v2/carts", "/v2/carts", "safe"],
+    ["the only operation it can be", ["POST /api/v2/carts"], "/carts", "/api/v2/carts", "safe"],
+  ])(
+    "takes a call for a new operation only when it can be no other: %s",
+    (_, operations, called, added, expected) => {
+      const subject = `POST ${added}`;
+      const finding = createFinding("safe", {
+        layer: "openapi",
+        scope: "b2c",
+        id: "endpoint-added",
+        subject,
+      });
+      const scoped = scopeErrorCodes(cart === undefined ? [] : [cart], {
+        returnedBy: [{ codes: ["Shop.*"], api: "b2c", operations }],
+        clients,
+        calls: [
+          { client: "mobile", api: "b2c", ref: "2.0.1", operations: [{ method: "post", path: called }] },
+        ],
+        results: [{ layer: "openapi", status: "ran", notes: [], findings: [finding] }],
+      });
+      expect(scoped.findings[0]?.class).toBe(expected);
+    },
+  );
+
   it("does not drop a path parameter of the glob to match another resource", () => {
     expect(scope("POST /api/carts/{cartId}/items", "/wishlist/items")?.class).toBe("safe");
     expect(scope("POST /api/carts/{cartId}/items", "/carts/{}/items")?.class).toBe("needs-action");
@@ -373,4 +407,16 @@ describe("error-codes returnedBy config", () => {
       'returnedBy.0.operations.0: use "METHOD /path/glob", for example "* /api/shop/**"',
     ]);
   });
+});
+
+it("keeps the finding of a client that passes on a file nobody finds", () => {
+  const getClass = (isIncomplete: boolean) =>
+    scopeErrorCodes(findings, {
+      returnedBy: config.returnedBy ?? [],
+      clients: config.clients,
+      calls: calls.map((call) => ({ ...call, operations: [], isIncomplete })),
+      results: [openapi],
+    }).findings.find(({ scope, subject }) => scope === "mobile" && subject === "Shop.Cart.NotFound")?.class;
+  expect(getClass(false)).toBe("safe");
+  expect(getClass(true)).toBe("needs-action");
 });

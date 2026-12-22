@@ -52,6 +52,32 @@ const classify = (base: PackageIndex, revision: PackageIndex, options: Options =
 const summary = (findings: Finding[]) => findings.map((f) => `${f.subject} ${f.id} ${f.class}`);
 
 describe("classifyPackages", () => {
+  it("compares a project that adopts or drops a lockfile with itself", () => {
+    const [api, lock, worker, site] = [
+      "src/Api/Api.csproj",
+      "src/Api/packages.lock.json",
+      "src/Worker/Worker.csproj",
+      "src/Site/Site.csproj",
+    ] as const;
+    const others: Entry[] = [
+      ["Npgsql", "7.0.0", worker],
+      ["Npgsql", "8.0.0", site],
+    ];
+    const compare = (before: string, after: string, versions: [string, string]) =>
+      classify(
+        index(["Npgsql", versions[0], before], ...others),
+        index(["Npgsql", versions[1], after], ...others),
+        { baseFiles: [before, worker, site], revisionFiles: [after, api, worker, site] },
+      ).findings.map((finding) => `${finding.id} ${finding.class} ${finding.message}`);
+    expect(compare(api, lock, ["7.0.0", "8.0.0"])).toEqual([
+      `dependency-upgraded needs-action 7.0.0 → 8.0.0: major upgrade in ${api}`,
+    ]);
+    expect(compare(lock, api, ["8.0.0", "7.0.0"])).toEqual([
+      `dependency-downgraded needs-action 8.0.0 → 7.0.0: downgraded in ${lock}`,
+    ]);
+    expect(compare(api, lock, ["8.0.0", "8.0.0"])).toEqual([]);
+  });
+
   describe("a project new in the revision with an older version", () => {
     const API = "src/Api/Api.csproj";
     const classifyNew = (path: string, api = "8.0.3", baseFiles = [API]) =>

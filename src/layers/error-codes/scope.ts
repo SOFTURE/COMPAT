@@ -1,6 +1,6 @@
 import { globToRegExp, matchesGlob } from "../../git/glob.js";
 import type { Finding, LayerResult } from "../../model/finding.js";
-import { fillConstantHoles, getPossiblePaths, isSamePath, parseOperation } from "../client-usage/paths.js";
+import { fillConstantHoles, getPossiblePaths, normalizePath, parseOperation } from "../client-usage/paths.js";
 import { formatRefs } from "../client-usage/refine.js";
 import type { ClientRefCalls } from "../layer.js";
 import { OPENAPI_LAYER } from "../openapi/classify.js";
@@ -104,6 +104,19 @@ function matchesOperation(call: Operation, glob: string): boolean {
 }
 
 /**
+ * Whether the call can only mean an operation new in the revision: its own path is new, or each operation it matches
+ * is written out and new. `/carts` may be `/api/v2/carts`, but next to `/v2/carts` it is the one the base has.
+ */
+function callsOnlyNew(call: Operation, matched: readonly string[], added: readonly Operation[]): boolean {
+  const isAdded = (path: string) =>
+    added.some((operation) => operation.method === call.method && operation.path === path);
+  return (
+    isAdded(call.path) ||
+    matched.every((glob) => isAdded(normalizePath((glob.split(" ") as [string, string])[1])))
+  );
+}
+
+/**
  * Re-classifies `error-code-unknown-to-client` findings by the operations that return the code: when
  * every `returnedBy` entry matching the code names operations that the client's live refs either do not
  * call or call only as endpoints new in the revision, the finding becomes `safe`. A code no entry covers,
@@ -132,6 +145,9 @@ export function scopeErrorCodes(
       unscoped.add(finding.scope);
       return finding;
     }
+    // A client that passes on a file nobody finds may call any operation.
+    if (refs.some(({ api, isIncomplete }) => isIncomplete && entries.some((entry) => entry.api === api)))
+      return finding;
     const unknown = entries.filter(({ api }) => !knownApis.has(api));
     if (unknown.length > 0) {
       for (const { api } of unknown) unknownApis.add(api);
@@ -143,15 +159,13 @@ export function scopeErrorCodes(
     for (const entry of entries) {
       for (const ref of refs.filter(({ api }) => api === entry.api)) {
         for (const call of ref.operations) {
-          if (!entry.operations.some((glob) => matchesOperation(call, glob))) continue;
+          const matched = entry.operations.filter((glob) => matchesOperation(call, glob));
+          if (matched.length === 0) continue;
           // An added operation the entry does not name says nothing about the ones that return the code.
-          const isNew = (added.get(entry.api) ?? []).some(
-            (operation) =>
-              operation.method === call.method &&
-              isSamePath(call.path, operation.path) &&
-              entry.operations.some((glob) => matchesOperation(operation, glob)),
+          const named = (added.get(entry.api) ?? []).filter((operation) =>
+            entry.operations.some((glob) => matchesOperation(operation, glob)),
           );
-          if (isNew) {
+          if (callsOnlyNew(call, matched, named)) {
             callsNew = true;
             continue;
           }

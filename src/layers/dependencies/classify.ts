@@ -105,11 +105,22 @@ function withoutNewProjects(
   return before.every((declaration) => keptProjects.has(getProject(declaration))) ? kept : after;
 }
 
+/** Whether one path is the `packages.lock.json` of the project at the other, which adopted or dropped it. */
+function isLockfileOf(path: string, other: string): boolean {
+  const isLockfile = (candidate: string) => candidate.endsWith("packages.lock.json");
+  return (
+    getFolder(path) === getFolder(other) &&
+    ((isLockfile(path) && PROJECT_FILE.test(other)) || (isLockfile(other) && PROJECT_FILE.test(path)))
+  );
+}
+
 /** The verdict for each project that declares the package at both refs. */
 function compareByProject(before: Declaration[], after: Declaration[]): Verdict[] {
   return [...new Set(before.map(getProject))].sort(compareText).flatMap((project) => {
     const isOwn = (declaration: Declaration) => getProject(declaration) === project;
-    const own = after.filter(isOwn);
+    const same = after.filter(isOwn);
+    const own =
+      same.length > 0 ? same : after.filter((declaration) => isLockfileOf(getProject(declaration), project));
     const verdict = own.length === 0 ? null : compareVersionSets(before.filter(isOwn), own);
     return verdict === null ? [] : [{ ...verdict, message: `${verdict.message} in ${project}` }];
   });

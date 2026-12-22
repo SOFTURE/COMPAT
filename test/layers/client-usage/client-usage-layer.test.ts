@@ -81,6 +81,30 @@ beforeAll(() => {
       },
       tag: "app-9",
     },
+    {
+      files: {
+        "app/client.ts": `export * from "./owners.js";\n${CLIENT}`,
+        "app/owners.ts": 'export const listOwners = () => fetch("/api/owners", { method: "GET" });\n',
+        "app/models/index.ts": "export interface Pet { path: string }\n",
+        "app/typed.ts": `export * from "./models"\nexport type { Pet } from "./models";\n${CLIENT}`,
+        "app/deep.ts": `export * from "./barrel";\n${CLIENT}`,
+        "app/barrel/index.ts": 'export { listOwners } from "../owners";\n',
+        "app/gone.ts": `export * from "./generated";\n${CLIENT}`,
+        "app/user.ts": `import { listOwners } from "./owners";\n${CLIENT}`,
+        "app/alias.ts": `export * from "@/owners";\n${CLIENT}`,
+        "app/listed.ts": `import { listOwners } from "./owners";\nexport { listOwners };\n${CLIENT}`,
+        "app/schema.ts":
+          'export interface paths { "/api/owners": { get: { responses: {} } } }\nexport type ListOwners = { url: "/api/owners" };\n',
+        "app/fetch.ts": `import type { paths } from "./schema";\nexport type { paths } from "./schema";\nexport * from "./schema";\nexport { type Gone } from "./gone-types";\n${CLIENT}`,
+        "app/config.ts": 'export const API_URL = process.env.API_URL ?? "https://api.test/v1";\n',
+        "app/configured.ts": `export { API_URL } from "./config";\nexport { default as logo } from "./logo.svg";\nexport { AxiosError } from "axios";\n${CLIENT}`,
+        "app/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+        "app/relative.ts": 'export const listOwners = () => axios.get("api/owners");\n',
+        "app/unread.ts": `export * from "./relative";\n${CLIENT}`,
+        "package.json": '{ "name": "@acme/app", "dependencies": { "axios": "^1.0.0" } }',
+      },
+      tag: "app-10",
+    },
   ]);
 });
 afterAll(() => repo.cleanup());
@@ -93,6 +117,79 @@ const openapi: LayerResult = {
   ],
   notes: [],
 };
+
+describe("a client that passes on the exports of another file", () => {
+  const results: LayerResult[] = [
+    {
+      layer: "openapi",
+      status: "ran",
+      findings: [
+        createFinding("breaking", { layer: "openapi", scope: "b2c", subject: "GET /api/owners" }),
+        createFinding("breaking", { layer: "openapi", scope: "b2c", subject: "GET /api/orders" }),
+      ],
+      notes: [],
+    },
+  ];
+  const read = async (path: string, clients: string[] = []) => {
+    const outcome = await clientUsageLayer.run({
+      config: clientUsageConfigSchema.parse({
+        clients: [path, ...clients].map((file, index) => ({
+          name: `client-${index}`,
+          api: "b2c",
+          refs: ["app-10"],
+          generatedClient: { kind: "typescript", path: file },
+        })),
+      }),
+      base: {} as RefTree,
+      revision: {} as RefTree,
+      repoDir: repo.dir,
+      tempDir: tmpdir(),
+      env: process.env,
+      log: () => {},
+      results,
+    });
+    if (outcome.status !== "ran") throw new Error(JSON.stringify(outcome));
+    return outcome;
+  };
+  const getClasses = async (path: string, clients?: string[]) =>
+    (await read(path, clients)).revisions?.map(({ finding }) => finding.class);
+
+  it.each(["client", "deep", "alias", "listed", "unread"])(
+    "keeps the class of an operation that the other file may request: app/%s.ts",
+    async (name) => expect(await getClasses(`app/${name}.ts`)).toEqual(["breaking", "safe"]),
+  );
+
+  it.each(["typed", "fetch", "configured", "user"])(
+    "refines as before when the other file requests nothing: app/%s.ts",
+    async (name) => {
+      const outcome = await read(`app/${name}.ts`);
+      expect(outcome.revisions?.map(({ finding }) => finding.class)).toEqual(["safe", "safe"]);
+    },
+  );
+
+  it("keeps every class when the other file is not there", async () => {
+    expect(await getClasses("app/gone.ts")).toEqual(["breaking", "breaking"]);
+    expect((await read("app/gone.ts")).calls).toEqual([expect.objectContaining({ isIncomplete: true })]);
+  });
+
+  it("reads the other file as a client when the configuration names it", async () => {
+    const [owners] = (await read("app/client.ts", ["app/owners.ts"])).revisions ?? [];
+    expect(owners?.finding.message).toContain("called by client-1@app-10 (client-usage)");
+  });
+
+  it("names the file in the message, the evidence, the notes and the calls", async () => {
+    const outcome = await read("app/client.ts");
+    const [owners] = outcome.revisions ?? [];
+    expect(owners?.finding.message).toMatch(
+      /; may be called by client-0@app-10 \(client-usage\); the client passes on app\/owners\.ts, which may request it and is not read$/,
+    );
+    expect(owners?.finding.evidence.at(-1)).toMatchObject({ path: "app/owners.ts", line: 1 });
+    expect(outcome.notes).toContain(
+      'client "client-0" at app-10: app/client.ts passes on the exports of app/owners.ts, which are not read; an operation that they may request keeps its class',
+    );
+    expect(outcome.calls?.[0]?.operations).toContainEqual({ method: "get", path: "/api/owners" });
+  });
+});
 
 function run(
   client: Record<string, unknown>,

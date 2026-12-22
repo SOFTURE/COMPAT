@@ -32,6 +32,9 @@ const PROPERTY_RULES: Record<string, "required" | "not-nullable"> = {
 
 const MAX_EVIDENCE = 10;
 
+/** A file whose exports the generated client passes on; one that is not there has no operations to tell. */
+export type PassedOnFile = { path: string; operations?: ClientOperation[] };
+
 /** What one client ref calls, read from its generated client. */
 export type ClientRefUsage = {
   client: string;
@@ -41,6 +44,8 @@ export type ClientRefUsage = {
   /** Repository-relative path of the generated client at this ref. */
   clientPath: string;
   model: ClientModel;
+  /** Files whose requests the client's code may reach through the generated client, although nothing reads who does. */
+  passedOn?: PassedOnFile[];
   /** Identifiers in the client's own sources; `undefined` when no sources are configured. */
   sourceIdentifiers?: Set<string>;
   /** Members the client's own sources read by name, as `readMemberUses` writes them. */
@@ -57,7 +62,10 @@ export type ClientRefUsage = {
 
 export type RefineSummary = { revisions: FindingRevision[]; toSafe: number; withEvidence: number };
 
-export type Call = { usage: ClientRefUsage; operations: ClientOperation[] };
+/** `passedOnFrom` names the file of `ClientRefUsage.passedOn` that may make the request, which proves nothing about it. */
+type CalledOperation = ClientOperation & { passedOnFrom?: string };
+
+export type Call = { usage: ClientRefUsage; operations: CalledOperation[] };
 
 /**
  * Whether the ref's own code calls the operation; without sources every client operation counts, and so does one
@@ -125,16 +133,27 @@ function mayGetWholeObject(usage: ClientRefUsage, operation: ClientOperation, me
  * The operations of the ref that may call the one of the spec. A client that never writes the path with its parameter
  * may write a value there (`/settings/theme`); one that does, as a generated client does, means another path by it.
  */
-export function findCalls(usage: ClientRefUsage, method: string, path: string): ClientOperation[] {
-  const { operations } = usage.model;
+export function findCalls(usage: ClientRefUsage, method: string, path: string): CalledOperation[] {
+  const called = findOperations(usage.model.operations, method, path).filter((item) => isCalled(usage, item));
+  const passedOn = (usage.passedOn ?? []).flatMap(({ path: passedOnFrom, operations }) =>
+    operations === undefined
+      ? [{ method: "*" as const, path, line: 0, passedOnFrom }]
+      : findOperations(operations, method, path).map(({ body: _, ...item }) => ({ ...item, passedOnFrom })),
+  );
+  return [...called, ...passedOn];
+}
+
+function findOperations(
+  operations: readonly ClientOperation[],
+  method: string,
+  path: string,
+): ClientOperation[] {
   const isOfMethod = (operation: ClientOperation) => operation.method === "*" || operation.method === method;
   const isOfPath = (operation: ClientOperation) => isSamePath(operation.pathPattern ?? operation.path, path);
   const isWritten = operations.some((operation) => isOfMethod(operation) && isOfPath(operation));
   return operations.filter(
     (operation) =>
-      isOfMethod(operation) &&
-      (isWritten ? isOfPath(operation) : fillsParameter(operation.path, path)) &&
-      isCalled(usage, operation),
+      isOfMethod(operation) && (isWritten ? isOfPath(operation) : fillsParameter(operation.path, path)),
   );
 }
 
@@ -149,6 +168,22 @@ export function toEvidence(usage: ClientRefUsage, line?: number): Evidence {
   const evidence: Evidence = { side: "client", ref: usage.ref, commit: usage.commit, path: usage.clientPath };
   if (line !== undefined) evidence.line = line;
   return evidence;
+}
+
+/** Where the call is made; the client itself for a file that is not there. */
+export function toCallEvidence(usage: ClientRefUsage, { line, passedOnFrom }: CalledOperation): Evidence {
+  if (line === 0) return toEvidence(usage);
+  return { ...toEvidence(usage, line), ...(passedOnFrom === undefined ? {} : { path: passedOnFrom }) };
+}
+
+/** Names the files that may make the calls, since nothing reads what the client's code does with them. */
+export function describePassedOn(calls: readonly Call[]): string {
+  const files = new Set(
+    calls.flatMap(({ operations }) => operations.flatMap(({ passedOnFrom }) => passedOnFrom ?? [])),
+  );
+  return files.size === 0
+    ? ""
+    : `; the client passes on ${[...files].join(", ")}, which may request it and is not read`;
 }
 
 /**
@@ -381,10 +416,10 @@ function refineFinding(finding: Finding, usages: readonly ClientRefUsage[]): Fin
         : { ...toEvidence(attempt.usage, attempt.stop.site.line), path: attempt.stop.site.path };
     const refined: Finding = {
       ...finding,
-      message: `${finding.message}; ${omitters} may send it without \`${property}\`${rule === "not-nullable" ? " or with null" : ""} (client-usage${attempt === undefined ? "" : `: ${attempt.stop.reason}`})${describeStaleBundle(omitting.map(({ call }) => call))}`,
+      message: `${finding.message}; ${omitters} may send it without \`${property}\`${rule === "not-nullable" ? " or with null" : ""} (client-usage${attempt === undefined ? "" : `: ${attempt.stop.reason}`})${describePassedOn(omitting.map(({ call }) => call))}${describeStaleBundle(omitting.map(({ call }) => call))}`,
       evidence: capEvidence(finding, [
         ...(stoppedAt === undefined ? [] : [stoppedAt]),
-        ...omitting.flatMap(({ call }) => call.operations.map((item) => toEvidence(call.usage, item.line))),
+        ...omitting.flatMap(({ call }) => call.operations.map((item) => toCallEvidence(call.usage, item))),
       ]),
     };
     if (attempt !== undefined) {
@@ -396,12 +431,13 @@ function refineFinding(finding: Finding, usages: readonly ClientRefUsage[]): Fin
     return refined;
   }
 
+  const isRead = calls.some(({ operations }) => operations.some((item) => item.passedOnFrom === undefined));
   return {
     ...finding,
-    message: `${finding.message}; called by ${formatRefs(calls.map((call) => call.usage))} (client-usage)${describeStaleBundle(calls)}`,
+    message: `${finding.message}; ${isRead ? "called" : "may be called"} by ${formatRefs(calls.map((call) => call.usage))} (client-usage)${describePassedOn(calls)}${describeStaleBundle(calls)}`,
     evidence: capEvidence(
       finding,
-      calls.flatMap((call) => call.operations.map((item) => toEvidence(call.usage, item.line))),
+      calls.flatMap((call) => call.operations.map((item) => toCallEvidence(call.usage, item))),
     ),
   };
 }

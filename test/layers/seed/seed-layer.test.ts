@@ -109,3 +109,79 @@ describe("seed layer", () => {
     expect(result.findings.map((finding) => finding.id)).toEqual(["update-data", "row-added"]);
   });
 });
+
+describe("seed layer without a seed file at the base path", () => {
+  const upsert = (body: string) =>
+    `INSERT INTO t (id, a) VALUES (1, '${body}') ON CONFLICT (id) DO UPDATE SET a = EXCLUDED.a;`;
+  const MISSING =
+    'source "db": the base holds no file of this source, so a file that was not moved counts as new';
+
+  const check = async (before: Record<string, string>, after: Record<string, string | null>) => {
+    const moved = createRepo([
+      { files: { "README.md": "app", ...before }, tag: "v1" },
+      { files: after, tag: "v2" },
+    ]);
+    try {
+      const opened = await Promise.all([
+        openRefTree({ repoDir: moved.dir, ref: "v1", side: "base", tempRoot }),
+        openRefTree({ repoDir: moved.dir, ref: "v2", side: "revision", tempRoot }),
+      ]);
+      if (!opened[0].ok || !opened[1].ok) throw new Error("cannot open refs");
+      const result = await seedLayer.run({
+        config: seedLayer.configSchema.parse({
+          sources: [{ name: "db", dialect: "postgres", files: ["database/**/*.sql"] }],
+        }),
+        base: opened[0].value,
+        revision: opened[1].value,
+        repoDir: moved.dir,
+        tempDir: tempRoot,
+        env: process.env,
+        log: () => {},
+      });
+      if (result.status !== "ran") throw new Error(`layer status ${result.status}`);
+      const findings = result.findings.map(
+        ({ id, class: level, evidence }) => `${id} ${level} ${evidence[0]?.side} ${evidence[0]?.path}`,
+      );
+      return { findings, notes: result.notes.slice(1) };
+    } finally {
+      moved.cleanup();
+    }
+  };
+
+  it("compares a moved file with the base file of the same name", async () => {
+    const { findings, notes } = await check(
+      {
+        "db/a/seed.sql": upsert("x"),
+        "db/b/seed.sql": "INSERT INTO u (id) VALUES (1) ON CONFLICT DO NOTHING;",
+      },
+      {
+        "db/a/seed.sql": null,
+        "db/b/seed.sql": null,
+        "database/a/seed.sql": upsert("y"),
+        "database/b/seed.sql": "SELECT 1;",
+      },
+    );
+    expect(findings).toEqual([
+      "row-changed needs-action revision database/a/seed.sql",
+      "row-removed safe base db/b/seed.sql",
+    ]);
+    expect(notes).toEqual([
+      MISSING,
+      'source "db": database/a/seed.sql is compared with db/a/seed.sql of the base',
+      'source "db": database/b/seed.sql is compared with db/b/seed.sql of the base',
+    ]);
+  });
+
+  it.each([
+    ["that the revision still has", { "db/seed.sql": upsert("x") }, {}],
+    [
+      "when two would do",
+      { "db/seed.sql": upsert("x"), "old/seed.sql": upsert("z") },
+      { "db/seed.sql": null, "old/seed.sql": null },
+    ],
+  ])("does not compare it with a file %s", async (_, before, gone) => {
+    const { findings, notes } = await check(before, { ...gone, "database/seed.sql": upsert("y") });
+    expect(findings).toEqual(["row-added safe revision database/seed.sql"]);
+    expect(notes).toEqual([MISSING]);
+  });
+});

@@ -586,7 +586,9 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   `z.infer`/`z.output`/`z.input<typeof s>` of a local or imported `s = z.object({ ... })` counts, also
   through `s = base.superRefine(...)` (or `refine`, `strict`, `strip`, `passthrough`, `describe`) of such a schema, its
   members read from the schema: no `.optional()`/`.exactOptional()`/`.nullable()`/`.nullish()`, and for `z.input` no
-  `.default()`/`.prefault()`).
+  `.default()`/`.prefault()`;
+  a member of such a type (`z.infer<typeof s>["item"]`), a union with `null` and a schema `as` another type prove
+  nothing).
   The `const` or the parameter that carries the body must reach the call as it is: in its scope the reader allows only
   the call itself, reads of its members, a shallow copy (`{ ...body }`), a test (`if (!body)`), `console.*` and
   `JSON.stringify`. A member written or deleted, another name for it, or a call that gets it (`removeEmpty(body)`)
@@ -614,14 +616,20 @@ A re-classified finding keeps its rule id and shows `reclassified from <class> b
 report carries `reclassified: { from, by, reason }` and evidence with `side: "client"`.
 
 The TypeScript reader understands NSwag, swaggie, orval, axios or fetch style clients (a path literal plus
-`method: "POST"`, `.post(...)` or `request("post", ...)`) and openapi-typescript `paths`. Template holes, nested
+`method: "POST"`, `.post(...)` or `request("post", ...)`) and openapi-typescript `paths`. It
+does not read the method of a call that takes the URL as an option (`client.post({ url })`, as `@hey-api/openapi-ts` writes it),
+so such an operation counts as called with every method. Template holes, nested
 template literals included (`` `/api/pets/${encodeURIComponent(`${petId}`)}` ``), read as path parameters, and so do
 colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole glued to the end of a path
 (`` `/api/pets${query}` ``, `"/api/pets" + query`) may be a query string, so such a call counts for `/api/pets` too.
 A hole that no parameter of a function fills (`` `/api/${VERSION}/pets` ``) also stands for a literal segment.
 A client that never writes a path with its parameter may write a value there: `/api/settings/theme` then counts for
 `/api/settings/{key}`, and `/api/v1/pets` for `/api/v{version}/pets`.
-It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent or
+A file whose exports the generated client passes on (`export * from "./pets"`, also by an alias or by an import that it
+exports) is not read as a client of its own, unless the configuration names it: an operation that code in it may request
+is never "not called" and keeps its class, and the message and a note name the file. When the file is not there, that
+goes for every operation. `export type` and the types in the file count for nothing.
+It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent,
 yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
 `axios.get("api/pets")`, or `api.get("pets")` of a client made with axios, ky or got) the reader could not turn into an operation, or `sources` that match no file fail the layer
 and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
@@ -759,10 +767,19 @@ blocks of its script), one the revision deletes is `migration-removed` (both `ne
 old version). An edited repeatable migration of Flyway or Evolve (`R__views.sql`) runs again on the deploy, so what its
 statements do gives findings too, unless the base's version of the file gives the same one.
 
-When the revision moved a folder source, the base's migrations are read from the old folder: one that the revision no
-longer has and that holds a migration with the same path inside it and the same content. When the base holds no
-migration of a source at all (its EF script is committed first in this release, or the moved folder was not found),
-every migration counts as new and a note says so. If some statements are `safe` only because these migrations also
+When the revision moved a folder source, so that the base has no migration at its path, the base's migrations are read
+from the old folder: the one whose files are gone from the revision and that holds most migrations with the same path
+inside it, or the same name, and the same content. A file that comes from any other folder (`db/contract/V3__drop.sql`
+kept there until its release, or a folder merged into the source) counts as new, because git does not show whether
+production ran it: its statements give findings. What it creates counts as old for the other new migrations, so a later
+`DROP` of it keeps its class. A note names such files and their folder; accept the findings of those that production
+has run. A migration that moved to another folder inside the source (`V1__init.sql` to
+`2024/V1__init.sql`) with the same name and content counts as deployed: its statements give no findings, only one
+`migration-removed`, because a tool that knows migrations by their path may run it again. The name is the file name of
+Flyway and Evolve, otherwise the path from the last part with a digit (`20240101_init/migration.sql`).
+
+When the base holds no migration of a source at all (its EF script is committed first in this release, or the moved
+folder was not found), every migration counts as new and a note says so. If some statements are `safe` only because these migrations also
 create what they change, one `base-migrations-missing` (`breaking`) finding says how many and names the first: such a
 statement may drop a column that production has. Check the migrations that production has not run, then accept the
 finding once, with the source's `path` (`.` for the repository root) as `migration`:
@@ -847,7 +864,8 @@ Statements on a table created by the same set of new migrations (`CREATE TABLE` 
 the base's migrations already left that table behind (a guarded `CREATE TABLE` then changes nothing) or the new table
 takes the name of an older one. So are dropping, renaming or changing the type of a
 column that these migrations add, unless the column may be older (`ADD COLUMN IF NOT EXISTS`, an add behind a condition,
-or a name that an older column had); making it NOT NULL keeps its class. A column that these migrations add as NOT
+a name that an older column had, or a column that the base's migrations left behind, which a renamed or squashed
+migration adds again); making it NOT NULL keeps its class. A column that these migrations add as NOT
 NULL with a default, and whose default they drop later, is `add-required-column`, like one added without a default. In
 T-SQL that is `DROP CONSTRAINT` of the named default, or of a name that the script looks up in
 `sys.default_constraints` by the column's name, as EF Core does before every change of a column. When the script drops a
@@ -891,7 +909,8 @@ A max below the first inserted id adds `production max(Id) = 417 < 418 (precondi
 finding `safe` when the migration also moves the identity sequence (otherwise it stays `needs-action` for the
 sequence half); a max at or above it turns the finding `breaking` (the insert collides). It stays `needs-action` when
 the insert skips or updates a row that has its id: `ON CONFLICT` without a column list or on the id column, or an
-earlier `IF NOT EXISTS (...)` in the migration that reads the whole table or looks for one of its ids. A table missing from the
+earlier `IF NOT EXISTS (...)` in the migration that reads the whole table or looks for one of its ids; or when an earlier
+`DELETE` of the migration drops the whole table's rows, or the rows of all its ids and nothing else (`WHERE Id IN (1, 2)`). A table missing from the
 output keeps its class with a note; a failing command adds a note and changes nothing. `timeoutSeconds` defaults
 to 60.
 
@@ -903,7 +922,7 @@ its identity sequence`, `insert no explicit ids`, `insert explicit ids ... that 
 entry for the table it adds whether base code outside the migrations writes it: `no base code outside the
 migrations matches the writers of dictionaries.PetBreeds`, or `base code outside the migrations writes
 dictionaries.PetBreeds (src/Admin/BreedsController.cs:42)` with that line as evidence. The base's migration files never
-count as writers, so `files` may be as wide as `**/*`.
+count as writers, and neither does a config of this tool, so `files` may be as wide as `**/*`.
 
 The finding stays `needs-action`. An accept entry with `"basis": "migrations-only"` accepts it only while that
 evidence holds: a `writers` entry is configured for the table, no base file matches it, the base migrations insert
@@ -917,8 +936,9 @@ an entry.
 
 Seed scripts that run on every deploy are compared row by row: per table and row key, across all files of a source.
 The row key is the `ON CONFLICT (...)` target, else the `MERGE ... ON` pairs, else the first column. A seed that
-empties a table first (`TRUNCATE`, or `DELETE` without `WHERE`) overwrites changed rows and deletes the ones it no
-longer has, like a `MERGE` that deletes missing rows.
+empties a table first (`TRUNCATE`, also of several tables, or `DELETE` without `WHERE`) overwrites changed rows and deletes the ones it no
+longer has, like a `MERGE` that deletes missing rows. When the base has no file under `files`, each file is compared with
+the one of the same name that the revision moved from elsewhere; a note says which.
 
 ```json
 {
@@ -947,7 +967,9 @@ longer has, like a `MERGE` that deletes missing rows.
 Dynamic SQL with a literal body (`EXEC(N'...')`, `EXEC sp_executesql N'...'`, `EXECUTE '...'` inside a `DO` body)
 is unwrapped and its statements are compared like any other, with the lines of the outer file. Dynamic SQL without a
 literal body (`EXEC(@sql)`, `EXECUTE format(...)`, concatenation), `COPY ... FROM` and `BULK INSERT` are reported as
-`unreadable-write`. psql's `\copy` is a client command and is not read, and files that a seed includes (`\i`, `:r`) are
+`unreadable-write`. A write is compared with the common table expressions before it. Rows that reach it another way are
+not: through a T-SQL variable (`DECLARE @json nvarchar(max) = N'...'`), or a temporary table filled by `SELECT ... INTO` or
+`CREATE TABLE ... AS`. psql's `\copy` is a client command and is not read, and files that a seed includes (`\i`, `:r`) are
 compared only when `files` lists them.
 
 When [`persisted-enums`](#persisted-enums) runs too, a `row-added` or `row-changed` finding whose rows write a string
@@ -1250,7 +1272,8 @@ with `service` reads that compose `environment` at each ref (`Shop__BaseUrl` set
 That gives `outbound-added Shop:BaseUrl` with the message `outbound call through config key Shop:BaseUrl
 (SHOP_BASE_URL at deploy via Shop__BaseUrl of compose service api; file default api-shop-dev.example.com) is new in the
 revision`, and the file line and the compose entry as evidence. A new file default under a key the deploy sets gives
-no finding, since production does not call it. The finding's topic is the variable the compose value interpolates
+no finding, since production does not call it. A value the compose file writes out (`Shop__BaseUrl:
+https://api.example.com`) is what production calls, so another one in the revision is `outbound-added` too. The finding's topic is the variable the compose value interpolates
 (`SHOP_BASE_URL`), or the key in upper snake case, so the Markdown report shows it in one entry with the `config`
 finding of the same key. Only the compose service is read; a key set elsewhere in the deploy (an Ansible role, a
 vault) is not seen, and its target stays the file's host.
@@ -1375,7 +1398,9 @@ failed, the layer fails without consumer findings and names the consumer source,
 `queueFrom`, an endpoint rename reports every consumer of an existing message as `message-consumer-moved`.
 
 What counts: every public, non-static `class`, `record`, `record struct`, `struct` and `interface` (nested ones too),
-identified by its full name (`Namespace.Outer+Inner`, generic arity as `` `1 ``) or its `[MessageUrn]`. Its wire
+identified by its message URN: the one its full name gives (`Acme.Orders:Outer+Placed` for `Acme.Orders.Outer+Placed`,
+generic arity as `` `1 ``) or its `[MessageUrn]`, with or without `useDefaultPrefix` and a leading `urn:message:`. So a
+type that moves to another namespace with `[MessageUrn("Acme.Orders:Placed")]` keeps its identity. Its wire
 properties are the public instance properties with a public getter and the positional parameters of a record; fields,
 static and computed (`=>`) properties, methods and `[JsonIgnore]` members are not. `[JsonPropertyName]` sets the wire
 name; names are compared case-insensitively. Properties of base types declared in the sources are inherited, but for a
@@ -1397,17 +1422,17 @@ as the other ref tells which one it is. Public enums follow the [`persisted-enum
 | `message-added` | `safe`; `needs-action` when one project publishes it and another consumes it (see below) |
 | `message-removed` | `needs-action`: drain its queues before the deploy |
 | `message-renamed` | `breaking`: a new full name or namespace changes the message URN; paired by simple name, else by an identical wire shape |
-| `message-entity-name-changed` | `breaking`: `[EntityName]` changed, the builds publish to different exchanges |
+| `message-entity-name-changed` | `breaking`: `[EntityName]` changed, the builds publish to different exchanges; not when it only writes out the exchange RabbitMQ gets without it (`Acme.Orders:Placed`) |
 | `message-base-added` | `safe` |
 | `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it; not when the message still derives from it through another type of the sources, and not for `IEquatable<T>`, `IComparable`, `ICloneable`, `IFormattable`, `IDisposable` and `IAsyncDisposable` of .NET |
 | `message-property-added` | `safe` when nullable (`T?`) or initialized (`= null!` and `= default` do not count); `rollback-risk` otherwise; `breaking` when `required` or `[JsonRequired]` |
 | `message-property-removed` | `breaking`; `needs-action` when only a base type of several meanings (see below) may still have it |
-| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters, and a namespace that is written or that a `using` gives, are normalized first) |
+| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters, and a namespace that is written or that a `using` gives, are normalized first; also when the type of that name became an object where it was an enum, or the other way round) |
 | `message-property-nullability-changed` | `rollback-risk`: only `?` changed, on the property or on a reference type inside it (`List<string>` to `List<string?>`; `List<int>` to `List<int?>` is a type change); the message says what a null does to a value type (fails to deserialize or reads as a default), to a reference type (deserializes, then throws where code dereferences it) or, for a type declared outside the sources, both |
 | `message-property-required` | `breaking`: an existing property became `required` or `[JsonRequired]` |
 | `queue-added` | `rollback-risk`: after a rollback nothing consumes it; drain or delete it |
 | `queue-removed` | `needs-action`: drain it before the deploy |
-| `enum-member-added`, `enum-member-removed`, `enum-member-renamed`, `enum-member-renumbered`, `enum-member-unresolved`, `enum-added`, `enum-removed` | as in `persisted-enums` |
+| `enum-member-added`, `enum-member-removed`, `enum-member-renamed`, `enum-member-renumbered`, `enum-member-unresolved`, `enum-added`, `enum-removed` | as in `persisted-enums`; one that moved to another namespace or out of a type, and that a property still names, is `enum-removed` and `enum-added`, and its members are compared all the same |
 
 A new message is checked for deploy order in the revision's C# code. A project (the nearest folder with a `.csproj`)
 publishes it through `Publish<T>`, `Send<T>`, `Publish(new T ...)`, `Send(new T ...)` or `IRequestClient<T>`, and

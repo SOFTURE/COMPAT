@@ -5,12 +5,13 @@ import { CSHARP_NAME, CSHARP_NAME_PART } from "../persisted-enums/tokenize.js";
 import {
   type ContractIndex,
   createNameFiller,
+  getDefaultEntityName,
   getWireKey,
   type LocatedType,
   type Site,
 } from "./build-contract-index.js";
 import type { ContractProperty } from "./parse-contracts.js";
-import { alignTypeNames, toDottedName } from "./resolve-types.js";
+import { alignTypeNames, pairTypeNames, toDottedName } from "./resolve-types.js";
 
 export type ContractChangeId =
   | "message-added"
@@ -47,8 +48,13 @@ const NAME_CHARACTER = new RegExp(`[${CSHARP_NAME_PART}]`);
 /** Compares the contracts of the two refs. Pure: the layer turns the changes into findings. */
 export function compareContracts(base: ContractIndex, revision: ContractIndex): ContractChange[] {
   const changes: ContractChange[] = [];
-  const removed = [...base.types.entries()].filter(([identity]) => !revision.types.has(identity));
-  const added = [...revision.types.entries()].filter(([identity]) => !base.types.has(identity));
+  const [atBase, atRevision] = [collectWrittenUrns(base), collectWrittenUrns(revision)];
+  const removed = [...base.types.entries()].filter(
+    ([identity, old]) => !revision.types.has(identity) && !atRevision.has(getWrittenUrn(old)),
+  );
+  const added = [...revision.types.entries()].filter(
+    ([identity, current]) => !base.types.has(identity) && !atBase.has(getWrittenUrn(current)),
+  );
   const pairs = pairRenames(
     removed.map(([, located]) => located),
     added.map(([, located]) => located),
@@ -56,9 +62,16 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
   const paired = new Set(pairs.values());
   const kinds = collectTypeKinds(base, revision);
   const simplify = createSimplifier(base, revision, findMovedTypes(base, revision, pairs));
+  const names: NameComparison = {
+    base: collectDeclaredNames(base),
+    revision: collectDeclaredNames(revision),
+    movedEnums: new Map(),
+  };
 
   for (const [identity, old] of base.types) {
-    const current = revision.types.get(identity) ?? pairs.get(old);
+    // The type itself, which has another identity where a type of the same URN stands next to it at one ref only.
+    const same = atRevision.get(getWrittenUrn(old));
+    const current = revision.types.get(identity) ?? same ?? pairs.get(old);
     if (current === undefined) {
       changes.push({
         id: "message-removed",
@@ -71,7 +84,7 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
       });
       continue;
     }
-    if (!revision.types.has(identity)) {
+    if (!revision.types.has(identity) && same === undefined) {
       changes.push({
         id: "message-renamed",
         class: "breaking",
@@ -83,7 +96,9 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
         revision: { path: current.path, line: current.type.line },
       });
     }
-    changes.push(...compareType(old, current, { kinds, simplify }));
+    changes.push(...compareType(old, current, { kinds, simplify, names }));
+    if (same !== undefined && same !== current)
+      changes.push(...compareType(old, same, { kinds, simplify, names }));
   }
   for (const [, located] of added) {
     if (paired.has(located)) continue;
@@ -96,9 +111,19 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
       revision: { path: located.path, line: located.type.line },
     });
   }
-  changes.push(...compareEnumIndexes(base, revision));
+  changes.push(...compareEnumIndexes(base, revision, names.movedEnums));
   return changes;
 }
+
+/** The type and the URN its `[MessageUrn]` writes; empty without one. */
+const getWrittenUrn = ({ type }: LocatedType) => (type.urn === null ? "" : `${type.fullName}\0${type.urn}`);
+
+const collectWrittenUrns = (index: ContractIndex) =>
+  new Map(
+    [...index.types.values()].flatMap((located): [string, LocatedType][] =>
+      located.type.urn === null ? [] : [[getWrittenUrn(located), located]],
+    ),
+  );
 
 /**
  * Pairs a removed type with an added one when they are the only ones with that simple name, or
@@ -159,6 +184,37 @@ function findMovedTypes(
     if (next !== undefined && isOnly) moved.set(toDottedName(fullName), toDottedName(next));
   }
   return moved;
+}
+
+/** The enums of one ref by the name code writes, and such names of its other types. */
+type DeclaredNames = { enums: Map<string, string>; types: Set<string> };
+
+/** What the names in a property type stand for, where the types read the same at both refs. */
+type NameComparison = {
+  base: DeclaredNames;
+  revision: DeclaredNames;
+  /** Enums that a property names under another full name in the revision, by their full name at the base. */
+  movedEnums: Map<string, string>;
+};
+
+const collectDeclaredNames = (index: ContractIndex): DeclaredNames => ({
+  enums: new Map([...index.enums.keys()].map((fullName) => [toDottedName(fullName), fullName])),
+  types: new Set([...index.types.values()].map(({ type }) => toDottedName(type.fullName))),
+});
+
+/** Whether a name means an enum at one ref and an object at the other, which the wire writes in another way. */
+const hasOtherForm = ({ base, revision }: NameComparison, names: [string, string][]) =>
+  names.some(
+    ([name, next]) =>
+      (base.enums.has(name) && !revision.enums.has(next) && revision.types.has(next)) ||
+      (revision.enums.has(next) && !base.enums.has(name) && base.types.has(name)),
+  );
+
+function addMovedEnums({ base, revision, movedEnums }: NameComparison, names: [string, string][]): void {
+  for (const [name, next] of names) {
+    const [old, current] = [base.enums.get(name), revision.enums.get(next)];
+    if (old !== undefined && current !== undefined && old !== current) movedEnums.set(old, current);
+  }
 }
 
 const stripNullable = (type: string) => type.replace(/\?$/, "");
@@ -323,7 +379,11 @@ const NULLABILITY_RISKS: Record<TypeKind | "unknown", string> = {
 function compareType(
   old: LocatedType,
   current: LocatedType,
-  { kinds, simplify }: { kinds: Map<string, TypeKind | null>; simplify: SimplifyType },
+  {
+    kinds,
+    simplify,
+    names,
+  }: { kinds: Map<string, TypeKind | null>; simplify: SimplifyType; names: NameComparison },
 ): ContractChange[] {
   // `Envelope<T>` and `Envelope<TData>` are one type: the revision's parameters are read under their names at the base.
   const { typeParameters } = current.type;
@@ -347,7 +407,7 @@ function compareType(
     base: { path: old.path, line: old.type.line },
     revision: { path: current.path, line: current.type.line },
   };
-  if (old.type.entityName !== current.type.entityName) {
+  if (!isSameEntityName(old, current)) {
     changes.push({
       id: "message-entity-name-changed",
       class: "breaking",
@@ -423,12 +483,18 @@ function compareType(
       });
     }
     const [oldType, newType] = toComparable(property.fullType ?? property.type, next.fullType ?? next.type);
-    if (oldType === newType) continue;
     const isWholeOnly = stripNullable(oldType) === stripNullable(newType);
-    const isNullabilityOnly =
+    const isSameName =
       isWholeOnly ||
       stripNullable(dropInnerAnnotations(oldType, kinds)) ===
         stripNullable(dropInnerAnnotations(newType, kinds));
+    const named = isSameName
+      ? pairTypeNames(property.fullType ?? property.type, toBaseNames(next.fullType ?? next.type))
+      : [];
+    addMovedEnums(names, named);
+    const isOtherForm = hasOtherForm(names, named);
+    if (oldType === newType && !isOtherForm) continue;
+    const isNullabilityOnly = isSameName && !isOtherForm;
     // A changed annotation inside the type is one of a reference type, whatever the type around it is.
     const risk = isWholeOnly ? (getTypeKind(stripNullable(next.type), kinds) ?? "unknown") : "reference";
     changes.push({
@@ -438,7 +504,9 @@ function compareType(
       subject: `${name}.${next.name}`,
       message: isNullabilityOnly
         ? `${property.type} -> ${next.type}: ${NULLABILITY_RISKS[risk]}`
-        : `${property.type === next.type ? `${oldType} -> ${newType}` : `${property.type} -> ${next.type}`}: messages of one build may not deserialize in the other`,
+        : isOtherForm
+          ? `${property.type} names an enum at one ref and an object at the other: messages of one build do not deserialize in the other`
+          : `${property.type === next.type ? `${oldType} -> ${newType}` : `${property.type} -> ${next.type}`}: messages of one build may not deserialize in the other`,
       base: site,
       revision: revisionSite,
     });
@@ -463,6 +531,11 @@ function compareType(
   }
   return changes;
 }
+
+/** Whether both publish to one exchange; `[EntityName]` may also write out the name a type has without it. */
+const isSameEntityName = ({ type: old }: LocatedType, { type: current }: LocatedType) =>
+  old.entityName === current.entityName ||
+  (old.entityName ?? getDefaultEntityName(old)) === (current.entityName ?? getDefaultEntityName(current));
 
 /** Whether a base type is one of these; one the sources declare is written with its namespace. */
 const isSystemInterface = (baseType: string) => SYSTEM_INTERFACES.has(baseType.replace(/<.*$/, ""));
@@ -494,24 +567,36 @@ function classifyAddedProperty(property: ContractProperty): Pick<ContractChange,
   };
 }
 
-/** Enums of the sources, compared with the persisted-enums rules under the source's storage. */
-function compareEnumIndexes(base: ContractIndex, revision: ContractIndex): ContractChange[] {
+/**
+ * Enums of the sources, compared with the persisted-enums rules under the source's storage. One that moved is compared
+ * with itself where it stands now: only its members travel.
+ */
+function compareEnumIndexes(
+  base: ContractIndex,
+  revision: ContractIndex,
+  moved: ReadonlyMap<string, string>,
+): ContractChange[] {
   const changes: ContractChange[] = [];
   for (const [fullName, old] of base.enums) {
-    const current = revision.enums.get(fullName);
-    if (current === undefined) {
+    const isGone = !revision.enums.has(fullName);
+    const name = (isGone ? moved.get(fullName) : undefined) ?? fullName;
+    const current = revision.enums.get(name);
+    if (isGone) {
       changes.push({
         id: "enum-removed",
         class: "needs-action",
         scope: old.source,
         subject: fullName,
-        message: "the enum is no longer declared; check that no message in flight still carries it",
+        message:
+          current === undefined
+            ? "the enum is no longer declared; check that no message in flight still carries it"
+            : `the enum is ${name} in the revision; messages carry only its members, which are compared`,
         base: { path: old.path, line: old.contract.declaration.line },
       });
-      continue;
     }
+    if (current === undefined) continue;
     for (const change of compareEnums({
-      enumName: fullName,
+      enumName: name,
       storage: current.storage,
       base: old.contract.declaration,
       revision: current.contract.declaration,

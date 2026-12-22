@@ -5,6 +5,7 @@ import {
   classifyMigrations,
   findUnprovenSafe,
   getBaseExplicitIds,
+  getCreatedColumns,
   getCreatedObjects,
   getCreatedTables,
   getNamedDefaults,
@@ -477,6 +478,46 @@ describe("classifyMigrations", () => {
       "object-redefined needs-action 0002: v_pets",
       "drop-object breaking 0002: v_old",
     ]);
+  });
+
+  it.each<[string, string, string[]]>([
+    [
+      "a materialized view for a view",
+      "DROP VIEW v; CREATE MATERIALIZED VIEW v AS SELECT 1;",
+      ["object-redefined needs-action 0002: v"],
+    ],
+    [
+      "a view for a materialized view",
+      "DROP MATERIALIZED VIEW v; CREATE VIEW v AS SELECT 1;",
+      ["object-redefined needs-action 0002: v"],
+    ],
+    [
+      "a materialized view that is renamed to the name",
+      "CREATE MATERIALIZED VIEW n AS SELECT 1; ALTER VIEW v RENAME TO o; ALTER MATERIALIZED VIEW n RENAME TO v; DROP VIEW o;",
+      ["object-redefined needs-action 0002: v"],
+    ],
+    [
+      "a materialized view that is dropped for good",
+      "DROP VIEW v; CREATE MATERIALIZED VIEW v AS SELECT 1; DROP MATERIALIZED VIEW v;",
+      ["object-redefined needs-action 0002: v", "drop-object breaking 0002: v"],
+    ],
+    [
+      "a materialized view that is renamed away",
+      "DROP VIEW v; CREATE MATERIALIZED VIEW v AS SELECT 1; ALTER MATERIALIZED VIEW v RENAME TO w;",
+      ["object-redefined needs-action 0002: v", "drop-object breaking 0002: v"],
+    ],
+    [
+      "a table",
+      "DROP VIEW v; CREATE TABLE v (a int);",
+      ["drop-object breaking 0002: v", "create-table safe 0002: v"],
+    ],
+    [
+      "a materialized view of another schema",
+      "DROP VIEW v; CREATE MATERIALIZED VIEW s.v AS SELECT 1;",
+      ["drop-object breaking 0002: v"],
+    ],
+  ])("judges a view that gives way to %s", (_, sql, expected) => {
+    expect(summary(classify([migration("0002", sql)]))).toEqual(expected);
   });
 
   it("reads a type replaced through renames as a redefinition and ignores the name of the new one", () => {
@@ -1586,6 +1627,25 @@ describe("a dropped T-SQL default of an older column", () => {
     expect(summary(check([], sql, "DF__Orders__Statu__3B75D760"))).toEqual(expected);
   });
 
+  it.each([
+    ["DF_Orders_Payment_Status", "Status", [LOST.replace(/\.Status$/, "")]],
+    ["DF_Orders_Payment_Status", "Payment_Status", []],
+    ["DF_Sales_Orders_Status", "Status", []],
+  ])(
+    "matches the name %s to the new default of %s only when it is the whole column",
+    (name, column, lost) => {
+      const sql = `${DROP}\nALTER TABLE dbo.Orders ADD CONSTRAINT DF_New DEFAULT (1) FOR ${column}`;
+      expect(summary(check([], sql, name))).toEqual(lost);
+    },
+  );
+
+  it("is not reported for a constraint that the base dropped, unless the base defined it again", () => {
+    const add = "ALTER TABLE dbo.Orders ADD CONSTRAINT {c} DEFAULT (0) FOR Status";
+    expect(check([TABLE, DROP], DROP)).toEqual([]);
+    expect(check([DROP], DROP)).toEqual([]);
+    expect(summary(check([TABLE, DROP, add], DROP))).toEqual([LOST]);
+  });
+
   it("gives no finding on a table that the release creates or only the session sees", () => {
     const own =
       "CREATE TABLE dbo.New (a int CONSTRAINT DF_a DEFAULT (0))\nALTER TABLE dbo.New DROP CONSTRAINT DF_a, DF_b";
@@ -1608,4 +1668,68 @@ describe("a dropped T-SQL default of an older column", () => {
 it("gives the line of the statement after a label", () => {
   const sql = "DO $$ BEGIN\n<<batch>>\n\nLOOP\n  DELETE FROM a;\nEND LOOP;\nEND $$;";
   expect(classify([migration("0002", sql)])[0]?.finding.evidence[0]?.line).toBe(5);
+});
+
+describe("getCreatedColumns", () => {
+  const read = (sql: string, dialect: SqlDialect = "postgres") =>
+    Object.fromEntries(
+      [...getCreatedColumns([migration("1", sql, dialect)], dialect)].map(([key, names]) => [
+        key,
+        [...names],
+      ]),
+    );
+
+  it.each<[string, SqlDialect, string, Record<string, string[]>]>([
+    [
+      "of a created table",
+      "postgres",
+      'CREATE TABLE t ("Id" int, note text);',
+      { "public.t": ["id", "note"] },
+    ],
+    ["added and dropped", "postgres", "ALTER TABLE t ADD a int, ADD b int, DROP a;", { "public.t": ["b"] }],
+    [
+      "of renamed columns and tables",
+      "postgres",
+      "CREATE TABLE s (a int);\nALTER TABLE s RENAME a TO b;\nALTER TABLE s RENAME TO t;",
+      { "public.t": ["b"] },
+    ],
+    ["of a dropped table", "postgres", "CREATE TABLE t (a int);\nDROP TABLE t;", {}],
+    [
+      "of T-SQL",
+      "sqlserver",
+      "CREATE TABLE dbo.T ([A] int);\nEXEC sp_rename 'dbo.T.A', 'B', 'COLUMN';\nALTER TABLE T ADD C int, D int;",
+      { "dbo.t": ["b", "c", "d"] },
+    ],
+  ])("gives the columns %s", (_, dialect, sql, expected) => {
+    expect(read(sql, dialect)).toEqual(expected);
+  });
+
+  it("keeps the class for a column that the base creates with its table, unless the release dropped it", () => {
+    const baseColumns = getCreatedColumns(
+      [migration("1", "CREATE TABLE t (id int, a int, b int);")],
+      "postgres",
+    );
+    const findings = classifyMigrations({
+      sourceName: "app",
+      dialect: "postgres",
+      migrations: [
+        migration("2", "ALTER TABLE t ADD a int;\nALTER TABLE t DROP a;"),
+        migration(
+          "3",
+          "ALTER TABLE t DROP b;\nALTER TABLE t ADD b int NOT NULL DEFAULT 1;\nALTER TABLE t ALTER b DROP DEFAULT;",
+        ),
+      ],
+      baseTables: new Set(["public.t"]),
+      baseColumns,
+      baseObjects: new ObjectList(),
+      revision: REVISION,
+    });
+    expect(summary(findings)).toEqual([
+      "add-column safe 2: t.a",
+      "drop-column breaking 2: t.a",
+      "drop-column breaking 3: t.b",
+      "add-required-column breaking 3: t.b",
+      "drop-default needs-action 3: t.b",
+    ]);
+  });
 });

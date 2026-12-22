@@ -50,6 +50,8 @@ type TreeRef = Pick<RefTree, "side" | "ref" | "commit">;
 export type SeedFile = {
   /** Repository-relative path of the seed file. */
   path: string;
+  /** The path at the base, when the revision moved the file into the globs of the source. */
+  basePath?: string;
   /** Statements of the file at the base; `null` when the file is new in the revision. */
   base: SeedStatement[] | null;
   /** Statements of the file at the revision; `null` when the revision removed the file. */
@@ -548,7 +550,12 @@ function compareOther(options: ClassifySeedSourceOptions, base: Located[], revis
 export function classifySeedSource(options: ClassifySeedSourceOptions): ClassifiedFinding[] {
   const locate = (side: "base" | "revision") =>
     options.files.flatMap((file) =>
-      (file[side] ?? []).map((statement): Located => ({ ...statement, path: file.path })),
+      (file[side] ?? []).map(
+        (statement): Located => ({
+          ...statement,
+          path: side === "base" ? (file.basePath ?? file.path) : file.path,
+        }),
+      ),
     );
   const base = locate("base");
   const revision = locate("revision");

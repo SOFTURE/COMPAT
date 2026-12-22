@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "../../result.js";
 import type { Token } from "../persisted-enums/tokenize.js";
-import { findInitializer } from "./declarations.js";
+import { findBodyEnd, findExpressionEnd, findInitializer } from "./declarations.js";
 import { type ClientPackages, createNameResolver, type NameResolver } from "./module-names.js";
 import { findPossibleChange, isWritten } from "./name-uses.js";
 import { findOwnMutateCalls, MUTATE } from "./own-mutations.js";
@@ -91,8 +91,6 @@ const CHAIN_LINKS = new Set([".", "?."]);
 const DECLARE = new Set(["const", "let", "var"]);
 const VALUE_KEYWORDS = new Set(["function", "class", "enum", "namespace", "module"]);
 const CONVERSIONS = new Set(["as", "satisfies"]);
-/** Tokens after which `{` opens a type, not a function body: `(): { a: string } {`. */
-const TYPE_CONTINUES = new Set([":", "|", "&", "<", ",", "=>"]);
 /** Tokens before `name(...): T {` that make it a declaration, not a call followed by a `:`. */
 const DECLARATION_PREFIX = new Set([
   "{",
@@ -363,6 +361,9 @@ function findCalls(context: Context, name: string, declared?: Range): Result<Ran
         // A declaration of `name` neither calls it nor passes it around.
         if (close >= 0) continue;
       }
+      // `name?(body: Pet): Promise<Pet>` of an interface.
+      const optional = isPunctuation(tokens[index + 1], "?") ? (match[index + 2] ?? -1) : -1;
+      if (optional > index && isDeclaration(file, index, optional)) continue;
       // `import { name as other }` lets the file call it as `other`, which is never looked for.
       if (isImported(file, index) && !isIdentifier(tokens[index + 1], "as")) continue;
       return stopAt({ file }, index, `${name} is used without a call`);
@@ -381,8 +382,8 @@ const isInAttribute = (file: File, name: string) =>
   file.attributes.some(({ tokens }) => tokens.some((token) => isIdentifier(token, name)));
 
 /**
- * `name(...) {`, `name(...) =>` and `name(...): T {` declare a function or method, they do not call
- * one. The return type form counts only where a declaration can start, so `c ? f(x) : y` stays a call.
+ * `name(...) {`, `name(...) =>`, `name(...): T {` and `name(...): T` of an interface declare a function or method,
+ * they do not call one. The return type form counts only where a declaration can start, so `c ? f(x) : y` stays a call.
  */
 function isDeclaration(file: File, nameIndex: number, close: number): boolean {
   const { tokens } = file.s;
@@ -390,9 +391,7 @@ function isDeclaration(file: File, nameIndex: number, close: number): boolean {
   if (isPunctuation(after, "{") || isPunctuation(after, "=>")) return true;
   if (!isPunctuation(after, ":")) return false;
   const before = tokens[nameIndex - 1];
-  const isMemberStart =
-    before === undefined || (before.kind !== "string" && DECLARATION_PREFIX.has(before.text));
-  return isMemberStart && readFunction(file, nameIndex + 1, close) !== undefined;
+  return before === undefined || (before.kind !== "string" && DECLARATION_PREFIX.has(before.text));
 }
 
 /** The identifier at `index` is a name in an `import { ... }` clause. */
@@ -591,26 +590,7 @@ function findEnclosingFunctions(file: File, index: number): FunctionNode[] {
 
 /** The function whose parameter list is `(open, close)`, or `undefined` when the parentheses are not one. */
 function readFunction(file: File, open: number, close: number): FunctionNode | undefined {
-  const { tokens, match } = file.s;
-  let cursor = close + 1;
-  if (isPunctuation(tokens[cursor], ":")) {
-    // A return type annotation runs until the `=>` or the `{` of the body.
-    for (cursor++; cursor < tokens.length; cursor++) {
-      const token = tokens[cursor] as Token;
-      if (isPunctuation(token, "=>")) break;
-      if (isPunctuation(token, "{") && !TYPE_CONTINUES.has(tokens[cursor - 1]?.text ?? "")) break;
-      if (isPunctuation(token, ";")) return undefined;
-      if (token.kind === "punctuation" && "([{".includes(token.text))
-        cursor = Math.max(cursor, match[cursor] ?? cursor);
-    }
-  }
-  let bodyEnd: number;
-  if (isPunctuation(tokens[cursor], "{")) bodyEnd = match[cursor] ?? -1;
-  else if (isPunctuation(tokens[cursor], "=>")) {
-    bodyEnd = isPunctuation(tokens[cursor + 1], "{")
-      ? (match[cursor + 1] ?? -1)
-      : findExpressionEnd(file, cursor + 1);
-  } else return undefined;
+  const bodyEnd = findBodyEnd(file.s, close);
   if (bodyEnd < 0) return undefined;
   const node: FunctionNode = { open, close, bodyEnd };
   const name = readFunctionName(file, open);
@@ -631,21 +611,6 @@ function readFunctionName(file: File, open: number): string | undefined {
   }
   if (isIdentifier(token) && !CONTROL.has((token as Token).text)) return (token as Token).text;
   return undefined;
-}
-
-/** The end of an expression starting at `start`: the first top-level `,` or `;`, or the enclosing closer. */
-function findExpressionEnd(file: File, start: number): number {
-  const { tokens, match } = file.s;
-  for (let index = start; index < tokens.length; index++) {
-    const token = tokens[index] as Token;
-    if (token.kind !== "punctuation") continue;
-    if ("([{".includes(token.text)) {
-      index = Math.max(index, match[index] ?? index);
-      continue;
-    }
-    if (",;)]}".includes(token.text)) return index;
-  }
-  return tokens.length;
 }
 
 /** The parameter of the function that binds `name`: directly, or as a key of a destructured object. */
@@ -1133,10 +1098,10 @@ function readDeclarations(context: Context, file: File, name: string): Declarati
       const equals = findInitializer(file.s, index + 2);
       if (isPunctuation(tokens[index + 2], ":")) {
         declarations.push(
-          fromAnnotation(index + 3, equals < 0 ? findExpressionEnd(file, index + 3) : equals, false),
+          fromAnnotation(index + 3, equals < 0 ? findExpressionEnd(file.s, index + 3) : equals, false),
         );
       } else if (token.text === "const" && equals >= 0) {
-        const end = findExpressionEnd(file, equals + 1);
+        const end = findExpressionEnd(file.s, equals + 1);
         declarations.push({ isNonNullish: isNonNullish(context, { file, start: equals + 1, end }) });
       } else declarations.push({ isNonNullish: false });
       continue;

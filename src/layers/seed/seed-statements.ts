@@ -101,7 +101,9 @@ const MERGE = pattern(
 );
 const UPDATE = pattern(`^UPDATE\\s+${TOP}(?:ONLY\\s+)?(${NAME})`);
 const DELETE = pattern(`^DELETE\\s+${TOP}(?:FROM\\s+)?(?:ONLY\\s+)?(${NAME})`);
-const TRUNCATE = pattern(`^TRUNCATE\\s+(?:TABLE\\s+)?(?:ONLY\\s+)?(${NAME})`);
+const TRUNCATE = pattern(`^TRUNCATE\\s+(?:TABLE\\s+)?(?=(?:ONLY\\s+)?${NAME})`);
+/** One table of the list of a `TRUNCATE`; `RESTART IDENTITY CASCADE` may follow the last one. */
+const TRUNCATED_TABLE = pattern(`^(?:ONLY\\s+)?(${NAME})(?:\\s*\\*)?`);
 const DO_BLOCK = pattern("^DO\\s+(?:LANGUAGE\\s+\\w+\\s+)?(\\$\\w*\\$)(.*)\\1(?:\\s+LANGUAGE\\s+\\w+)?$");
 const ON_CONFLICT = pattern("\\bON\\s+CONFLICT\\b(.*?)\\bDO\\s+(UPDATE|NOTHING)\\b");
 const WHERE_NOT_EXISTS = pattern("\\bWHERE\\s+NOT\\s+EXISTS\\s*\\(");
@@ -118,6 +120,7 @@ const ELSIF = /^ELS(?:E\s+)?IF\b/i;
 const IF_NOT_EXISTS = /^IF\s+NOT\s+EXISTS\s*\(/i;
 const LOOP_OPENER = /^(?:WHILE|FOR|FOREACH|LOOP)\b/i;
 const WRITE_WORD = /\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE)\b/i;
+const WRITE_START = /^(?:INSERT|UPDATE|DELETE|MERGE)\b/i;
 const NOT_A_WRITE = /^(?:GRANT|REVOKE|CREATE|ALTER|DROP|COMMENT|EXPLAIN)\b/i;
 /** Dynamic SQL that writes no rows, provided that no word of a write stands in its literals. */
 const HARMLESS_DYNAMIC_SQL =
@@ -451,10 +454,9 @@ function readWrite(piece: Piece, guard: string | null, dialect: SqlDialect): See
   if (insert) return readInsert(piece, insert, guard, dialect);
   const merge = MERGE.exec(sql);
   if (merge) return readMerge(piece, merge, dialect);
-  const simple: [RegExp, "update" | "delete" | "truncate"][] = [
+  const simple: [RegExp, "update" | "delete"][] = [
     [UPDATE, "update"],
     [DELETE, "delete"],
-    [TRUNCATE, "truncate"],
   ];
   for (const [regex, kind] of simple) {
     const found = regex.exec(sql);
@@ -464,6 +466,22 @@ function readWrite(piece: Piece, guard: string | null, dialect: SqlDialect): See
     }
   }
   return null;
+}
+
+/** One statement for every table that a `TRUNCATE` empties; `null` for any other statement. */
+function readTruncate({ sql, line }: Piece, dialect: SqlDialect): SeedStatement[] | null {
+  const head = TRUNCATE.exec(sql)?.[0];
+  if (head === undefined) return null;
+  const items = splitTopLevel(sql.slice(head.length), dialect);
+  const tables = items.map((item) => ({ item, match: TRUNCATED_TABLE.exec(item) }));
+  const last = tables.at(-1);
+  const options = last?.item.slice(last.match?.[0].length ?? last.item.length) ?? "";
+  return tables.map(({ item, match }): SeedStatement => {
+    if (match === null) return { kind: "unknown-write", text: normalizeSql(head + item, dialect), line };
+    const table = parseName(match[1] as string, dialect);
+    // Each table with the options of the statement, so another table in the list changes nothing for this one.
+    return { kind: "truncate", table, text: normalizeSql(head + match[0] + options, dialect), line };
+  });
 }
 
 /** State shared by the statements of one sequence (a script, or one `DO` body). */
@@ -549,6 +567,12 @@ function readPieceHead(reader: Reader, { piece, inlineGuard }: GuardedPiece): Gu
     if (WHOLE_BATCH_STATEMENT.test(sql)) return null;
     const next = findNextTsqlStatement(sql);
     if (next !== -1) {
+      const end = findCteWriteEnd(sql, next);
+      if (end !== -1) {
+        const whole = { sql: sql.slice(0, end).trimEnd(), line: piece.line };
+        readCteWrite(reader, { whole, writeStart: next, guard: inlineGuard ?? getGuard(reader) });
+        return continueAfter(end);
+      }
       readPiece(reader, { sql: sql.slice(0, next).trimEnd(), line: piece.line }, inlineGuard);
       return continueAfter(next);
     }
@@ -565,6 +589,11 @@ function readPieceHead(reader: Reader, { piece, inlineGuard }: GuardedPiece): Gu
     pushUnknownWrite(reader, piece);
     return null;
   }
+  const truncated = readTruncate(piece, dialect);
+  if (truncated) {
+    reader.out.push(...truncated);
+    return null;
+  }
   const write = readWrite(piece, guard, dialect);
   if (write) reader.out.push(write);
   else if (
@@ -574,6 +603,32 @@ function readPieceHead(reader: Reader, { piece, inlineGuard }: GuardedPiece): Gu
     pushUnknownWrite(reader, piece);
   }
   return null;
+}
+
+/**
+ * Where the statement ends that starts with T-SQL common table expressions and whose own write starts a line, at
+ * `writeStart`; -1 when `sql` is not such a statement (`WITH a AS (...) SELECT ...` before another one).
+ */
+function findCteWriteEnd(sql: string, writeStart: number): number {
+  if (!/^WITH\b/i.test(sql) || !WRITE_START.test(sql.slice(writeStart, writeStart + 10))) return -1;
+  // The queries of the expressions stand in parentheses, so a `SELECT` outside them is the statement itself.
+  if (findTopLevelWord(sql.slice(0, writeStart), /^SELECT\b/i, "sqlserver") !== -1) return -1;
+  const next = findNextTsqlStatement(sql, writeStart + 1);
+  return next === -1 ? sql.length : next;
+}
+
+type CteWrite = { whole: Piece; writeStart: number; guard: string | null };
+
+/** Reads the write after common table expressions; its text holds them, because they may hold the rows it writes. */
+function readCteWrite(reader: Reader, { whole, writeStart, guard }: CteWrite): void {
+  const write = readWrite({ ...whole, sql: whole.sql.slice(writeStart) }, guard, reader.dialect);
+  if (write === null || write.kind === "rows" || write.kind === "unknown-write")
+    pushUnknownWrite(reader, whole);
+  else {
+    const text = normalizeSql(whole.sql, reader.dialect);
+    const isGuarded = write.kind === "insert-query" && guard !== null;
+    reader.out.push({ ...write, text: isGuarded ? `IF NOT EXISTS ${guard} ${text}` : text });
+  }
 }
 
 function pushUnknownWrite(reader: Reader, piece: Piece): void {

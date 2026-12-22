@@ -70,9 +70,12 @@ function describeSource(source: TargetSource, sides: TargetSides): string {
   return `target source "${source.name}": ${counts}; ${deployed} at revision read from a key compose service "${source.service}" sets`;
 }
 
-/** The id a deployed key is compared by; the NUL keeps it apart from every normalized target. */
-function getDeployedKeyTargetId(key: string): string {
-  return `\0${getDeployKeyId(key)}`;
+/**
+ * The id a deployed key is compared by: the key, and the target the deploy writes out for it, if it does. The NUL keeps
+ * it apart from every normalized target.
+ */
+function getDeployedKeyTargetId(key: string, { target }: DeployOverride): string {
+  return `\0${getDeployKeyId(key)}${target === undefined ? "" : `\0${target}`}`;
 }
 
 /** The configuration key of an occurrence: its `key` capture, or the appsettings path of the leaf holding it. */
@@ -121,7 +124,7 @@ async function readTree(
         key === undefined || deploy === undefined
           ? [occurrence.target, { kind: "host", source: source.name, evidence }]
           : [
-              getDeployedKeyTargetId(key),
+              getDeployedKeyTargetId(key, deploy),
               {
                 kind: "deployed-key",
                 source: source.name,

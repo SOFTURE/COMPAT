@@ -20,7 +20,7 @@ const compare = (base: string, revision: string) =>
 /** The members of `N.Placed`, by wire name. */
 const wireNames = (text: string) =>
   index(text)
-    .types.get("N.Placed")
+    .types.get("N:Placed")
     ?.type.properties.map(({ wireName }) => wireName)
     .sort();
 

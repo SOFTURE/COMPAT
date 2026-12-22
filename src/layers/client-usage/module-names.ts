@@ -73,8 +73,8 @@ type ModuleNames = {
 const isWord = (token: Token | undefined, text?: string) =>
   token?.kind === "identifier" && (text === undefined || token.text === text);
 
-/** The items of `{ a, type b, c as d }` between the braces, as the name before and after `as`. */
-function readNameList(s: Scan, open: number): { from: string; to: string }[] {
+/** The items of `{ a, type b, c as d }` between the braces, as the name before and after `as`; types only when wanted. */
+function readNameList(s: Scan, open: number, withTypes: boolean): { from: string; to: string }[] {
   const names: { from: string; to: string }[] = [];
   const close = s.match[open] ?? open;
   let words: string[] = [];
@@ -85,7 +85,8 @@ function readNameList(s: Scan, open: number): { from: string; to: string }[] {
       continue;
     }
     // `type User`, but `type as Kind` renames a value called `type`.
-    if (words.length === 2 || words.length === 4) words = words.slice(1);
+    const isType = words.length === 2 || words.length === 4;
+    if (isType) words = withTypes ? words.slice(1) : [];
     const [from, , to] = words;
     if (from !== undefined) names.push({ from, to: to ?? from });
     words = [];
@@ -93,8 +94,11 @@ function readNameList(s: Scan, open: number): { from: string; to: string }[] {
   return names;
 }
 
-/** The `import` and `export` statements of a file, as far as they pass names between modules. */
-function readModuleNames(s: Scan): ModuleNames {
+/**
+ * The `import` and `export` statements of a file, as far as they pass names between modules; without types, those that
+ * the source marks as `type` are left out.
+ */
+function readModuleNames(s: Scan, withTypes = true): ModuleNames {
   const { tokens, match } = s;
   const names: ModuleNames = { clauses: [], imports: new Map(), exports: new Map(), stars: [] };
   const readSpecifier = (from: number) =>
@@ -105,7 +109,10 @@ function readModuleNames(s: Scan): ModuleNames {
     if (!isExport && !isWord(tokens[index], "import")) continue;
     let cursor = index + 1;
     // `import type User from`, but `import type from` binds a value called `type`.
-    if (isWord(tokens[cursor], "type") && !isWord(tokens[cursor + 1], "from")) cursor++;
+    if (isWord(tokens[cursor], "type") && !isWord(tokens[cursor + 1], "from")) {
+      if (!withTypes) continue;
+      cursor++;
+    }
     if (isExport && isWord(tokens[cursor], "default")) {
       cursor++;
       while (/^(?:abstract|async|class|function|interface|enum)$/.test(tokens[cursor]?.text ?? "")) cursor++;
@@ -123,7 +130,7 @@ function readModuleNames(s: Scan): ModuleNames {
       if (!isStar) found.push({ from: "*", to: tokens[cursor + 2]?.text ?? "" });
       cursor += isStar ? 1 : 3;
     } else if (isPunctuation(tokens[cursor], "{")) {
-      found.push(...readNameList(s, cursor));
+      found.push(...readNameList(s, cursor, withTypes));
       cursor = (match[cursor] ?? cursor) + 1;
     }
     const specifier = readSpecifier(cursor);
@@ -135,6 +142,18 @@ function readModuleNames(s: Scan): ModuleNames {
     }
   }
   return names;
+}
+
+/**
+ * The modules whose values a source passes on: `./pets` of `export * from "./pets"`, and of an import of it whose name
+ * the source exports.
+ */
+export function readPassedOnModules(s: Scan): string[] {
+  const { imports, exports, stars } = readModuleNames(s, false);
+  const named = [...exports.values()].flatMap(
+    ({ specifier, name }) => specifier ?? imports.get(name)?.specifier ?? [],
+  );
+  return [...new Set([...stars, ...named])];
 }
 
 export type ModuleFile = {
@@ -182,13 +201,18 @@ function getPackageName(specifier: string): string {
     .join("/");
 }
 
-/** Follows names through the imports and exports of the client's own files. */
-export function createNameResolver({ files, client, packages }: ModuleOptions): NameResolver {
-  const declared = new Map(files.map((file) => [file.path, file.declared]));
-  declared.set(client.path, client.declared);
-  const modules = new Map(files.map((file) => [file.path, readModuleNames(file.s)]));
-  const typeParameters = new Map(files.map((file) => [file.path, file.typeParameters]));
-  const paths = [...declared.keys()];
+type ModuleFinder = {
+  /** Whether a specifier names a package installed from a registry. */
+  isPackage(specifier: string): boolean;
+  /** The files a specifier may name: one for a path, those of the folder for a package of the repository. */
+  findModules(from: string, written: string): string[];
+};
+
+/** Finds the files that the specifiers of imports and exports name among `paths`. */
+export function createModuleFinder(
+  paths: readonly string[],
+  packages: ClientPackages | undefined,
+): ModuleFinder {
   const byModule = new Map<string, string>();
   for (const path of paths) byModule.set(path.replace(SCRIPT_EXTENSION, ""), path);
   // `./api` names `api.ts` before `api/index.ts`.
@@ -198,7 +222,6 @@ export function createNameResolver({ files, client, packages }: ModuleOptions): 
     if (posix.basename(module) === "index" && !byModule.has(folder)) byModule.set(folder, path);
   }
 
-  /** Whether a specifier names a package installed from a registry. */
   const isPackage = (specifier: string): boolean => {
     if (packages === undefined || /^\.\.?(?:\/|$)/.test(specifier) || ALIAS_MARKER.test(specifier))
       return false;
@@ -208,7 +231,6 @@ export function createNameResolver({ files, client, packages }: ModuleOptions): 
     return packages.installed.has(name) || packages.installed.has(typings);
   };
 
-  /** The files a specifier may name: one for a path, those of the folder for a package of the repository. */
   const findModules = (from: string, written: string): string[] => {
     const specifier = written.replace(SCRIPT_EXTENSION, "");
     if (/^\.\.?(?:\/|$)/.test(specifier)) {
@@ -245,6 +267,17 @@ export function createNameResolver({ files, client, packages }: ModuleOptions): 
     if (entry !== undefined) return [entry];
     return rest === "" ? paths.filter((path) => isInFolder(path, folder)) : [];
   };
+
+  return { isPackage, findModules };
+}
+
+/** Follows names through the imports and exports of the client's own files. */
+export function createNameResolver({ files, client, packages }: ModuleOptions): NameResolver {
+  const declared = new Map(files.map((file) => [file.path, file.declared]));
+  declared.set(client.path, client.declared);
+  const modules = new Map(files.map((file) => [file.path, readModuleNames(file.s)]));
+  const typeParameters = new Map(files.map((file) => [file.path, file.typeParameters]));
+  const { isPackage, findModules } = createModuleFinder([...declared.keys()], packages);
 
   const follow = (from: string, origin: Origin, wanted: string, seen: Set<string>): string | undefined => {
     const found = findModules(from, origin.specifier);

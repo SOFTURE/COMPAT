@@ -114,11 +114,21 @@ describe("applyPreconditions on inserts that existing rows cannot break", () => 
       "sqlserver",
       `IF NOT EXISTS (SELECT 1 FROM Roles) INSERT INTO Roles (Id, Name) VALUES ${VALUES}`,
     ],
+    [
+      "a DELETE of the whole table",
+      "postgres",
+      `DELETE FROM "Roles";\nINSERT INTO "Roles" ("Id", "Name") VALUES ${VALUES};`,
+    ],
+    [
+      "a DELETE of the same ids",
+      "sqlserver",
+      `DELETE dbo.Roles WHERE [Id] IN (418, 7);\nDELETE FROM Roles WHERE Id = 3;\nINSERT INTO Roles (Id, Name) VALUES ${VALUES}`,
+    ],
   ])("keeps %s needs-action when production may have the rows", (_, dialect, sql) => {
     const findings = getClasses(sql, dialect);
     expect(findings.map((finding) => finding.class)).toEqual(["needs-action"]);
     expect(findings[0]?.message).toMatch(
-      /; production max\(id\) = 417 >= 3, so production may have these rows; the insert skips or updates them \(preconditions command\)$/i,
+      /; production max\(id\) = 417 >= 3, so production may have these rows; the migration skips, updates or deletes them first \(preconditions command\)$/i,
     );
   });
 
@@ -132,6 +142,21 @@ describe("applyPreconditions on inserts that existing rows cannot break", () => 
       "ON CONFLICT inside a value",
       "postgres",
       "INSERT INTO roles (id, name) VALUES (3, 'x ON CONFLICT DO NOTHING');",
+    ],
+    [
+      "a DELETE of only some of the ids",
+      "postgres",
+      `DELETE FROM roles WHERE id IN (3);\nINSERT INTO roles (id, name) VALUES ${VALUES};`,
+    ],
+    [
+      "a DELETE with another condition",
+      "postgres",
+      `DELETE FROM roles WHERE id IN (3, 418) AND name = 'x';\nINSERT INTO roles (id, name) VALUES ${VALUES};`,
+    ],
+    [
+      "a DELETE after the insert",
+      "postgres",
+      `INSERT INTO roles (id, name) VALUES ${VALUES};\nDELETE FROM roles;`,
     ],
     [
       "a second insert without a guard",

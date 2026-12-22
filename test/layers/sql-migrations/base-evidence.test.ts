@@ -30,6 +30,12 @@ const HEAD =
 const BASE_IDS =
   "the base migrations insert explicit Id up to 417 into dictionaries.PetBreeds, and never move its identity sequence";
 
+/** A config of the tool holds the patterns of its writers; other JSON does not count as one. */
+const CONFIGS = {
+  "compat.config.json": JSON.stringify({ layers: { "sql-migrations": { sources: [{ writers: WRITERS }] } } }),
+  "data/breeds.json": JSON.stringify({ writers: ["imports a PetBreed"] }),
+};
+
 describe("sql-migrations base evidence for explicit-id inserts (issue #130)", () => {
   let repo: TestRepo;
   let tempRoot: string;
@@ -37,7 +43,10 @@ describe("sql-migrations base evidence for explicit-id inserts (issue #130)", ()
 
   beforeAll(async () => {
     repo = createRepo([
-      { files: { "db/0001.sql": BASE_MIGRATION, "src/PetBreed.cs": "class PetBreed {}" }, tag: "clean" },
+      {
+        files: { "db/0001.sql": BASE_MIGRATION, "src/PetBreed.cs": "class PetBreed {}", ...CONFIGS },
+        tag: "clean",
+      },
       { files: { "src/Admin.cs": "// admin\nvar breed = new PetBreed(name);" }, tag: "writer" },
       { files: { "db/0002.sql": NEW_MIGRATION }, tag: "v2" },
     ]);
@@ -136,6 +145,16 @@ describe("sql-migrations base evidence for explicit-id inserts (issue #130)", ()
     expect(notes).toContain(
       `source "db": accept entry insert-explicit-id in 0002.sql accepted nothing; its basis migrations-only does not hold: ${reason}`,
     );
+  });
+
+  it("does not take the config that names the writers for one", async () => {
+    const files = ["**/*"];
+    const { findings } = await run("clean", { writers: [{ ...WRITERS[0], files }], accept: ACCEPT });
+    expect(findings[0]?.accepted?.reason).toBe("dictionary rows");
+    const other = await run("clean", {
+      writers: [{ ...WRITERS[0], files, patterns: ["imports a PetBreed"] }],
+    });
+    expect(other.findings[0]?.message).toContain("writes dictionaries.PetBreeds (data/breeds.json:1)");
   });
 
   it("still names a writer that it finds next to one without files", async () => {

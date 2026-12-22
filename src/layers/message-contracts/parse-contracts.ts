@@ -37,7 +37,7 @@ export type ContractType = {
   kind: ContractKind;
   line: number;
   isPartial: boolean;
-  /** `[MessageUrn("...")]`: replaces the URN derived from the full name. */
+  /** `[MessageUrn("...")]` without a leading `urn:message:`: replaces the URN derived from the full name. */
   urn: string | null;
   /** `[EntityName("...")]`: the exchange or topic the message is published to. */
   entityName: string | null;
@@ -746,13 +746,42 @@ function readOnlyLiteral(list: Token[], open: number): string | null {
   return list[open]?.text === "(" && isLiteral(argument) && list[at + 1]?.text === ")" ? argument.text : null;
 }
 
-/** The string argument of an attribute named `name` in the lists, `undefined` when absent, `null` when not a literal. */
-function readAttributeString(lists: Token[][], name: string): string | null | undefined {
+/**
+ * The URN of `[MessageUrn("x")]` and `[MessageUrn("x", useDefaultPrefix: false)]`, whose arguments open at `open`,
+ * without the default prefix `urn:message:`; `null` when the arguments are no literals.
+ */
+function readUrn(list: Token[], open: number): string | null {
+  const close = list.findIndex(
+    (token, at) => at > open && token.text === ")" && token.kind === "punctuation",
+  );
+  if (list[open]?.text !== "(" || close === -1) return null;
+  const urns: string[] = [];
+  for (let at = open + 1; at < close; at += 2) {
+    if (list[at]?.kind === "identifier" && list[at + 1]?.text === ":") at += 2;
+    const argument = list[at];
+    const isFlag = argument?.kind === "identifier" && ["true", "false"].includes(argument.text);
+    if (isLiteral(argument)) urns.push(argument.text);
+    else if (!isFlag) return null;
+    if (at + 1 !== close && list[at + 1]?.text !== ",") return null;
+  }
+  const [urn, ...more] = urns;
+  return urn === undefined || more.length > 0 ? null : urn.replace(/^urn:message:/, "");
+}
+
+/**
+ * What `read` gives for the arguments of an attribute named `name` in the lists: a string, or `null` when they are no
+ * literal; `undefined` without the attribute.
+ */
+function readAttributeString(
+  lists: Token[][],
+  name: string,
+  read: (list: Token[], open: number) => string | null = readOnlyLiteral,
+): string | null | undefined {
   for (const list of lists) {
     for (const [position, token] of list.entries()) {
       if (token.kind !== "identifier" || list[position + 1]?.text === ".") continue;
       if (token.text.replace(/Attribute$/, "") !== name) continue;
-      return readOnlyLiteral(list, position + 1);
+      return read(list, position + 1);
     }
   }
   return undefined;
@@ -762,7 +791,7 @@ type IdentityAttributes = { urn: string | null; entityName: string | null; error
 
 /** MassTransit `[MessageUrn("...")]` and `[EntityName("...")]` on a type. */
 function readIdentityAttributes(lists: Token[][]): IdentityAttributes {
-  const urn = readAttributeString(lists, "MessageUrn");
+  const urn = readAttributeString(lists, "MessageUrn", readUrn);
   const entityName = readAttributeString(lists, "EntityName");
   const unreadable = [urn === null ? "MessageUrn" : "", entityName === null ? "EntityName" : ""].filter(
     Boolean,

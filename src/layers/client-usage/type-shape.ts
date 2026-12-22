@@ -51,7 +51,7 @@ const MEMBER_MAPPING_TYPES = new Set(["Partial", "Required", "Readonly"]);
 export const UNREAD_TYPE = "?";
 
 /** The parts of a type at a top-level `|` or `&`; brackets and type arguments keep their own. */
-function splitType(tokens: Token[], separator: "|" | "&"): Token[][] {
+export function splitType(tokens: Token[], separator: "|" | "&"): Token[][] {
   const parts: Token[][] = [[]];
   let depth = 0;
   for (const token of tokens) {

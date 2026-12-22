@@ -422,7 +422,7 @@ public class A : E<Dictionary<string, int>, ${argument}> { }`;
       "b.cs": "namespace N; public partial class C { public int B { get; set; } }",
     });
     expect(partial.failures).toEqual([]);
-    expect(partial.types.get("N.C")?.type.properties.map((property) => property.name)).toEqual(["A", "B"]);
+    expect(partial.types.get("N:C")?.type.properties.map((property) => property.name)).toEqual(["A", "B"]);
     const duplicate = index({
       "a.cs": "namespace N; public class C { }",
       "b.cs": "namespace N; public class C { }",

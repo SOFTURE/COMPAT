@@ -140,15 +140,23 @@ function readAliases({ tokens, match }: Scan): Map<string, Token[]> {
     if (isPunctuation(tokens[start], "<")) start = findGenericEnd(tokens, start) + 1;
     if (!isPunctuation(tokens[start], "=")) continue;
     start++;
-    let end = start;
-    for (; end < tokens.length; end++) {
-      const token = tokens[end] as Token;
-      if (isPunctuation(token, ";") || (end > start && isNextStatement(tokens, end))) break;
-      if (token.kind === "punctuation" && "([{".includes(token.text)) end = Math.max(end, match[end] ?? end);
-    }
-    aliases.set((tokens[index + 1] as Token).text, tokens.slice(start, end));
+    aliases.set(
+      (tokens[index + 1] as Token).text,
+      tokens.slice(start, findAliasEnd({ tokens, match }, start)),
+    );
   }
   return aliases;
+}
+
+/** The index after the type of an alias that starts at `start`: `type Name = ...`. */
+export function findAliasEnd({ tokens, match }: Pick<Scan, "tokens" | "match">, start: number): number {
+  let end = start;
+  for (; end < tokens.length; end++) {
+    const token = tokens[end] as Token;
+    if (isPunctuation(token, ";") || (end > start && isNextStatement(tokens, end))) break;
+    if (token.kind === "punctuation" && "([{".includes(token.text)) end = Math.max(end, match[end] ?? end);
+  }
+  return end;
 }
 
 /** Whether a new statement starts at `index`: a word or a closing brace on a new line that goes on with no type. */
@@ -175,10 +183,21 @@ function readLiteralObjects({ tokens, match }: Scan): Set<string> {
     names.delete(name.text);
     const open = index + 3;
     const close = match[open] ?? -1;
-    const isObject = isPunctuation(tokens[index + 2], "=") && isPunctuation(tokens[open], "{") && close > 0;
+    const isObject =
+      isPunctuation(tokens[index + 2], "=") &&
+      isPunctuation(tokens[open], "{") &&
+      close > 0 &&
+      isWholeValue(tokens, close + 1);
     if (isFirst && isObject && holdsLiterals(tokens.slice(open + 1, close))) names.add(name.text);
   });
   return names;
+}
+
+/** Whether a literal that ends before `index` is the whole value of its variable, with nothing but `as const` behind it. */
+function isWholeValue(tokens: Token[], index: number): boolean {
+  const next = tokens[index];
+  if (isWord(next, "as")) return isWord(tokens[index + 1], "const");
+  return next?.kind !== "punctuation" || [";", ",", "}"].includes(next.text);
 }
 
 function holdsLiterals(body: Token[]): boolean {

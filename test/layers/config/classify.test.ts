@@ -54,6 +54,42 @@ describe("classifyKeys", () => {
     ]);
   });
 
+  it("does not say what the compose service sets for a key with a default, which nobody looked up", () => {
+    const at = (value: string | null): KeyIndex =>
+      new Map([
+        [
+          "Shop:Url",
+          [
+            {
+              key: "Shop:Url",
+              line: 2,
+              default: value,
+              source: "api",
+              path: "appsettings.json",
+              service: "api",
+            },
+          ],
+        ],
+      ]);
+    const [changed] = classify(at("a"), at("b"));
+    expect(changed?.id).toBe("config-key-default-changed");
+    expect(changed?.message).not.toContain("compose service");
+    const [removed] = classify(at("a"), at(null));
+    expect(removed?.message).toMatch(/; compose service "api" does not set it$/);
+  });
+
+  it("does not call a key new that only a new file reads", () => {
+    const tag = { key: "TAG", line: 3, default: null };
+    const findings = classify(
+      index(tag),
+      index(tag, { ...tag, path: "docker-compose.worker.yml" }),
+      new Set([getFileId("compose", "docker-compose.yml")]),
+    );
+    expect(summary(findings)).toEqual(["TAG config-key-added-required needs-action"]);
+    expect(findings[0]?.message).toContain("next to where the base reads the key");
+    expect(findings[0]?.message).not.toContain("new key");
+  });
+
   it("reports a new key that has a default everywhere as safe", () => {
     const findings = classify(index(), index({ key: "Timeout", line: 3, default: "30" }));
     expect(summary(findings)).toEqual(["Timeout config-key-added-optional safe"]);

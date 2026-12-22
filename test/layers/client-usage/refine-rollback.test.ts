@@ -142,3 +142,15 @@ describe("refineRollbackFindings", () => {
     ).toEqual([]);
   });
 });
+
+it("counts a request that a file the client passes on may make", () => {
+  const client = usage();
+  const passedOn = [{ path: "web/raw.ts", operations: client.model.operations }];
+  const model = { ...client.model, operations: [] };
+  const [revision] = refineRollbackFindings(
+    [widening("request-property-became-nullable", "city")],
+    [{ ...client, model, passedOn }],
+  );
+  expect(revision?.finding.class).toBe("rollback-risk");
+  expect(revision?.finding.message).toContain("the client passes on web/raw.ts");
+});

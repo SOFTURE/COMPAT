@@ -872,3 +872,14 @@ describe("normalizePath", () => {
     expect(normalizePath(path)).toBe(expected);
   });
 });
+
+describe("requests of a file that the client passes on", () => {
+  const passedOn = [{ path: "app/raw.ts", operations: usage().model.operations }];
+
+  it("leave a property unproven that the client itself always sends", () => {
+    const { revisions, toSafe } = refineFindings([notNullable("daysOfWeek")], [usage({ passedOn })]);
+    expect(toSafe).toBe(0);
+    expect(revisions[0]?.finding.class).toBe("breaking");
+    expect(revisions[0]?.finding.message).toContain("the client passes on app/raw.ts");
+  });
+});

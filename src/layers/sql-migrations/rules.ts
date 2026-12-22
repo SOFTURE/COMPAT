@@ -277,7 +277,8 @@ const HARMLESS_COLUMN_CHANGE: Record<SqlDialect, RegExp> = {
   sqlserver:
     /^(?:(?:ADD|DROP)\s+(?:ROWGUIDCOL|PERSISTED|SPARSE|HIDDEN|NOT\s+FOR\s+REPLICATION)|DROP\s+MASKED)\b/i,
 };
-const CONSTRAINT_NAME_PREFIX = /^(?:PK|FK|AK|IX|DF|CK|UQ)_/i;
+/** `tmp_ms_xx_constraint_` is what an SSDT publish script puts before the constraints of a table that it rebuilds. */
+const CONSTRAINT_NAME_PREFIX = /^(?:(?:PK|FK|AK|IX|DF|CK|UQ)_|tmp_ms_xx_constraint_)/i;
 
 const ID_COLUMN = "id";
 

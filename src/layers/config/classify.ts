@@ -69,6 +69,10 @@ const MESSAGES: Record<ConfigFindingId, string> = {
     "the revision no longer reads the key; keep the value in production while a rollback to the base is possible",
 };
 
+/** The message of `config-key-added-required` when the base reads the key in another file or source. */
+const NEW_PLACE =
+  "read without a default in a place that is new in the revision, next to where the base reads the key; the value must reach that place in production before the deploy";
+
 /** The message of `config-key-default-removed` when the value came from the compose service, not from the file. */
 const DEPLOY_VALUE_REMOVED =
   "the deploy set the key at the base and no longer does, and the revision still reads it without a default; the value must exist in production before the deploy";
@@ -108,9 +112,11 @@ export function addDeclarations(
 function getMessage(
   { id, isDeployValue }: Pick<SourceVerdict, "id" | "isDeployValue">,
   subject: string,
-  declarations: SourcedDeclaration[],
+  { before, after }: { before: SourcedDeclaration[]; after: SourcedDeclaration[] },
 ): string {
-  const message = isDeployValue === true ? DEPLOY_VALUE_REMOVED : MESSAGES[id];
+  const declarations = [...before, ...after];
+  const isKnown = id === "config-key-added-required" && before.length > 0;
+  const message = isDeployValue === true ? DEPLOY_VALUE_REMOVED : isKnown ? NEW_PLACE : MESSAGES[id];
   const spellings = [...new Set(declarations.map((declaration) => declaration.key))].sort(compareText);
   if (spellings.every((spelling) => spelling === subject)) return message;
   return `${message} (spelled ${spellings.join(", ")})`;
@@ -184,7 +190,9 @@ function describeServices(declarations: SourcedDeclaration[], overridden: boolea
     return `; compose ${formatServices(services)} set${services.length === 1 ? "s" : ""} it`;
   }
   const missing = declarations.filter(
-    (declaration) => declaration.service !== undefined && declaration.override === undefined,
+    // Whether the service sets a key that has a default is not looked up.
+    ({ default: value, service, override }) =>
+      value === null && service !== undefined && override === undefined,
   );
   if (missing.length === 0) return "";
   const services = [...new Set(missing.map((declaration) => declaration.service ?? ""))];
@@ -310,7 +318,7 @@ export function classifyKeys({
         subject: key,
         class: findingClass,
         message:
-          getMessage(merged, key, [...(base.get(key) ?? []), ...(revision.get(key) ?? [])]) +
+          getMessage(merged, key, { before: base.get(key) ?? [], after: revision.get(key) ?? [] }) +
           describeServices(merged.revision, merged.overridden),
         evidence: [
           ...toEvidence(baseTree, merged.base),

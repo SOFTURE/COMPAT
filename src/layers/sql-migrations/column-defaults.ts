@@ -26,16 +26,28 @@ const LISTED_KIND = /^(?:DROP\s+)?(CONSTRAINT|COLUMN)\b\s*/i;
 
 const COLUMN_NAME = pattern(`^(${IDENTIFIER_PATTERN})\\s`);
 
+/** The items of the list of a `CREATE TABLE`: columns and constraints; empty when it has no list. */
+function readTableItems(sql: string, dialect: SqlDialect): string[] {
+  const open = CREATE_TABLE.exec(sql)?.[0].length ?? sql.length;
+  const list = sql.slice(open).trimStart();
+  const close = list.startsWith("(") ? findClosingParen(list, 0, dialect) : -1;
+  return close === -1 ? [] : splitTopLevel(list.slice(1, close), dialect);
+}
+
+/** The columns of a `CREATE TABLE`; the first word of a constraint counts too, because it may name a column. */
+export function readTableColumns(sql: string, dialect: SqlDialect): string[] {
+  return readTableItems(sql, dialect).flatMap((item) => {
+    const column = COLUMN_NAME.exec(item)?.[1];
+    return column === undefined ? [] : [unquoteIdentifier(column)];
+  });
+}
+
 /** The columns of a T-SQL `CREATE TABLE` whose default is a named constraint. */
 export function matchTableDefaults(
   sql: string,
   dialect: SqlDialect,
 ): { constraint: string; column: string }[] {
-  const open = CREATE_TABLE.exec(sql)?.[0].length ?? sql.length;
-  const list = sql.slice(open).trimStart();
-  const close = list.startsWith("(") ? findClosingParen(list, 0, dialect) : -1;
-  if (close === -1) return [];
-  return splitTopLevel(list.slice(1, close), dialect).flatMap((item) => {
+  return readTableItems(sql, dialect).flatMap((item) => {
     const column = COLUMN_NAME.exec(item)?.[1];
     const constraint = NAMED_DEFAULT.exec(item)?.[1];
     if (column === undefined || constraint === undefined) return [];

@@ -39,7 +39,7 @@ export type LocatedEnum = { source: string; path: string; storage: EnumStorage; 
 
 /** One ref's contracts by identity, with inherited properties flattened in. */
 export type ContractIndex = {
-  /** By identity: the `[MessageUrn]` when set, else the full name. */
+  /** By identity: the message URN without its `urn:message:`, which `[MessageUrn]` or the full name gives. */
   types: Map<string, LocatedType>;
   enums: Map<string, LocatedEnum>;
   /** Types that cannot be compared, for example a full name declared twice without `partial`. */
@@ -48,7 +48,13 @@ export type ContractIndex = {
   notes: string[];
 };
 
-const getIdentity = (type: ContractType) => type.urn ?? type.fullName;
+/** `Acme.Orders:Outer+Placed` for `Acme.Orders.Outer+Placed`, as MassTransit writes the URN of a type. */
+const getDefaultIdentity = ({ namespace, fullName }: ContractType) =>
+  namespace === "" ? fullName : `${namespace}:${fullName.slice(namespace.length + 1)}`;
+
+/** The exchange RabbitMQ gets for a type without `[EntityName]`; `null` for a generic type, whose arguments it holds. */
+export const getDefaultEntityName = (type: ContractType) =>
+  type.fullName.includes("`") ? null : getDefaultIdentity(type).replaceAll("+", "-");
 
 export const getWireKey = (property: ContractProperty) => property.wireName.toLowerCase();
 
@@ -274,9 +280,14 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
   };
 
   const index: ContractIndex = { types: new Map(), enums: new Map(), failures, notes: [] };
+  const defaults = new Set(
+    [...merged.values()].filter(({ type }) => type.urn === null).map(({ type }) => getDefaultIdentity(type)),
+  );
   for (const located of merged.values()) {
     const { type, bases, unsure } = flatten(located, new Set());
-    const identity = getIdentity(type);
+    let identity = type.urn ?? getDefaultIdentity(type);
+    // A contract on its way to another namespace may stand next to the old one, whose URN it takes.
+    if (type.urn !== null && defaults.has(identity)) identity += ` (${type.fullName})`;
     const other = index.types.get(identity);
     if (other !== undefined) {
       failures.push(
