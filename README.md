@@ -641,17 +641,15 @@ exports) is not read as a client of its own, unless the configuration names it: 
 is never "not called" and keeps its class, and the message and a note name the file. When the file is not there, or a request in it
 shows no path, that goes for every operation. `export type` and the types in the file count for nothing.
 It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent,
-yields no operation, a request whose URL shows no path at all (`axios.get(PETS + "/" + id)` with `PETS` of another file), or
+yields no operation, a request in a file that holds no path for it (`axios.get(PETS + "/" + id)` with `PETS` of another file), or
 `sources` that match no file fail the layer and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
 characters it holds (`/odata/Products({key})`).
-A request that shows its path only in part neither fails the layer nor counts as "not called": the path texts that it
-reaches in the file, with whatever stands behind them, are paths it may call, and a finding of such an operation keeps
-its class. That goes for a base in a constant, a variable, a member of an object or a field of a class
-(`` `${this.url}/${id}` ``, `PETS + "/" + id`, `url += "/" + id`), for a base class or a factory that gets the path
-(`super("/api/pets")`), for a path that code puts together (`[base, "pets", id].join("/")`, also after
-`parts.push("pets")`, `concat`, `new URL("pets", base)`, `urlJoin(base, "pets")`, a `pathname` that is set), for a relative
-path (`api.get("pets")`), and for what a function of the client gets and passes to a request (`send("pets")`), there
-whatever the method. Such a path proves nothing: a body sent with it does not make a finding `safe`. A query string, a
+A request that shows its path only in part (`` `${PETS}/${id}` ``, `[base, "pets", id].join("/")`, `api.get("pets")`) may
+call the path texts that it reaches in the file, with whatever stands behind them; a request that gets its path from
+elsewhere (from `super("pets")`, `crud("pets")`, `useSWR("pets", fetcher)` or the `query` of an RTK Query endpoint) may call
+every text of the file that can be a path or the end of one, and one that names a path imported from another file may
+call any path. A finding of an operation that such a request may call keeps its class, but the request proves nothing: a body sent
+with it does not make a finding `safe`. A query string, a
 slash that code looks for or cleans up (`path.startsWith("/")`, `url.replace(/\/+$/, "")`) and other text are no path. A path whose HTTP method cannot be read, or may be
 one of several (`method = id ? "PUT" : "POST"`, another request in the same function), counts as called with every
 method. A function that only returns a path (`getListPetsUrl` of an orval fetch client) gives it to the functions that

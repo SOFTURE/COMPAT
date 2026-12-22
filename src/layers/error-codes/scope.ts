@@ -1,6 +1,12 @@
 import { globToRegExp, matchesGlob } from "../../git/glob.js";
 import type { Finding, LayerResult } from "../../model/finding.js";
-import { fillConstantHoles, getPossiblePaths, normalizePath, parseOperation } from "../client-usage/paths.js";
+import {
+  ANY_PREFIX,
+  fillConstantHoles,
+  getPossiblePaths,
+  normalizePath,
+  parseOperation,
+} from "../client-usage/paths.js";
 import { formatRefs } from "../client-usage/refine.js";
 import type { ClientRefCalls } from "../layer.js";
 import { OPENAPI_LAYER } from "../openapi/classify.js";
@@ -98,6 +104,7 @@ function matchesOperation(call: Operation, glob: string): boolean {
   const [method, path] = glob.split(" ") as [string, string];
   const isMethod = method === "*" || call.method === "*" || call.method === method.toLowerCase();
   if (!isMethod) return false;
+  if (call.pathPattern?.startsWith(ANY_PREFIX)) return true;
   return getPossiblePaths(call.pathPattern ?? call.path)
     .flatMap((callPath) => fillConstantHoles(callPath, path))
     .some((callPath) => matchesPath(callPath, path));

@@ -739,7 +739,6 @@ export const addDog = (dog: Dog) => axios.post("/api/dogs", dog);`;
     expect(refine(send, 'send("api/pets")')).toBe("breaking");
     expect(refine(send, "send(`pets/${id}`)", "DELETE /api/pets/{petId}")).toBe("breaking");
     expect(refine(send, "send(`pets/${id}`)")).toBe("safe");
-    expect(refine(send, 'show("pets")')).toBe("safe");
     expect(refine("const show = (name: string) => console.log(name);", 'show("pets")')).toBe("safe");
     const method =
       'class Client { send(path: string) { return axios.request({ url: BASE + path, method: "PUT" }); } }';

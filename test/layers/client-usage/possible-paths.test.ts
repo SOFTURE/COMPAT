@@ -138,6 +138,129 @@ describe("a request that does not show its path plainly", () => {
     ]);
   });
 
+  const CRUD = (get: string) =>
+    `class Crud<T> { constructor(protected http: HttpClient, private path: string) {} getOne(id: string) { return this.http.get<T>(${get}); } }`;
+  const rtk = (endpoints: string) =>
+    `const api = createApi({ reducerPath: "stores", baseQuery: fetchBaseQuery({ baseUrl: API }), tagTypes: ["Stores"], endpoints: (build) => ({ ${endpoints} }) });`;
+  const FETCHER = "const fetcher = (path: string) => http.get(path).then((r) => r.data);\n";
+
+  it.each([
+    [
+      "a base class",
+      `${CRUD("`${env.api}/${this.path}/${id}`")}\nclass Pets extends Crud<Pet> { constructor(http: HttpClient) { super(http, "pets"); } }`,
+    ],
+    [
+      "a base class and a base in front",
+      `${CRUD("`${env.api}/${this.path}/${id}`")}\nclass Pets extends Crud<Pet> { constructor(http: HttpClient) { super(http, env.api + "pets"); } }`,
+    ],
+    [
+      "a base class and +",
+      `${CRUD('this.path + "/" + id')}\nclass Pets extends Crud<Pet> { constructor(http: HttpClient) { super(http, "api/pets"); } }`,
+    ],
+    [
+      "a factory",
+      'const crud = (kind: string) => ({ get: (id: string) => http.get(`/${kind}/${id}`) });\nexport const pets = crud("pets");',
+    ],
+    [
+      "a factory with a prefix",
+      'const crud = (kind: string) => ({ get: (id: string) => http.get(`/api/${kind}/${id}`) });\nexport const pets = crud("pets");',
+    ],
+    [
+      "a factory with options",
+      'const crud = ({ kind }: Options) => ({ get: (id: string) => http.get(`/${kind}/${id}`) });\nexport const pets = crud({ kind: "pets" });',
+    ],
+    [
+      "a factory of hooks",
+      'function crud(kind: string) { return { useOne: (id: string) => useQuery({ queryKey: [kind, id], queryFn: () => http.get(`/${kind}/${id}`) }) }; }\nexport const pets = crud("pets");',
+    ],
+    [
+      "a helper that gets the name last",
+      'const getOne = (id: string, kind: string) => http.get(`/${kind}/${id}`);\nexport const getPet = (id: string) => getOne(id, "pets");',
+    ],
+    [
+      "a hook that gets the function",
+      `${FETCHER}export const usePet = (id: string) => useSWR(\`pets/\${id}\`, fetcher);`,
+    ],
+    ["RTK Query", rtk("getPet: build.query({ query: (id) => `pets/${id}` })")],
+    ["RTK Query and a block", rtk("getPet: build.query({ query(id) { return `pets/${id}`; } })")],
+    [
+      "RTK Query beside a mutation",
+      rtk(
+        'getPet: build.query({ query: (id) => `pets/${id}`, providesTags: ["Stores"] }), add: build.mutation({ query: (body) => ({ url: "pets", method: "POST", body }) })',
+      ),
+    ],
+    [
+      "RTK Query and a constant",
+      `const PETS = "pets";\n${rtk('getPet: build.query({ query: (id) => PETS + "/" + id })')}`,
+    ],
+    [
+      "RTK Query of another file",
+      "baseApi.injectEndpoints({ endpoints: (build) => ({ getPet: build.query({ query: (id) => `pets/${id}` }) }) });",
+    ],
+    ["a client that is called", "export const getPet = (id: string) => ky(`pets/${id}`).json();"],
+    [
+      "a client of another file that is called",
+      'import { api } from "./http";\nexport const getPet = (id: string) => api(`pets/${id}`).json();',
+    ],
+  ])("keeps the class of what it may get from elsewhere through %s", (_, code) => {
+    expect(
+      refine(LIST + code, [PET, "GET /api/stores", "GET /api/stores/{id}", "GET /api/pets/{petId}/photos"]),
+    ).toEqual(["breaking", "safe", "safe", "safe"]);
+  });
+
+  it.each([
+    ["a hook that gets the function", `${FETCHER}export const usePets = () => useSWR("pets", fetcher);`],
+    ["RTK Query", rtk('getPets: build.query({ query: () => "pets" })')],
+    ["a client that is called", 'import { api } from "./http";\nexport const listPets = () => api("pets");'],
+  ])("takes a whole text for no more than it says: %s", (_, code) => {
+    expect(refine(LIST + code, ["GET /api/pets", PET])).toEqual(["breaking", "safe"]);
+  });
+
+  it("adds what an open request puts behind the text, with its method", () => {
+    const client = `${CRUD("`/${this.path}/${id}/photos`")}\nclass Pets extends Crud<Pet> { constructor(http: HttpClient) { super(http, "pets"); } }`;
+    const subjects = ["GET /api/pets/{petId}/photos", "PUT /api/pets/{petId}/photos", PET];
+    expect(refine(LIST + client, subjects)).toEqual(["breaking", "safe", "safe"]);
+  });
+
+  it("may call any path by a name of another file", () => {
+    const client = 'import { URLS } from "./urls";\nexport const getPet = () => axios.get(URLS.pet);\n';
+    expect(refine(client + LIST, ["GET /api/pets", "DELETE /api/pets/{petId}"])).toEqual([
+      "breaking",
+      "safe",
+    ]);
+  });
+
+  it.each([
+    [
+      "a cache key",
+      'export const useStores = () => useQuery({ queryKey: ["stores"], queryFn: () => fetcher("pets") });',
+    ],
+    ["keys", 'export const storeKeys = { all: ["stores"] as const };'],
+    [
+      "a tag",
+      'export const store = { providesTags: (found) => (found ? [{ type: "stores" }] : ["stores"]) };',
+    ],
+    ["a module", 'import stores from "./stores";'],
+    ["the key of an object", 'export const titles = { "stores": 1 };'],
+    ["the key of a member", 'export const title = titles["stores"];'],
+    ["a type", 'export const show = (kind: "stores" | "owners") => kind;\nexport type Kind = "stores";'],
+    ["a comparison", 'export const isStore = (kind: string) => kind === "stores";'],
+    [
+      "a store of values",
+      'export const save = (form: FormData) => { form.append("stores", "1"); localStorage.setItem("stores", "1"); };',
+    ],
+    ["a request sent again", "http.interceptors.response.use(null, (error) => http(error.config));"],
+  ])("takes no path from %s beside an open request", (_, code) => {
+    expect(refine(`${LIST}${FETCHER}export { fetcher };\n${code}`, ["GET /api/stores"])).toEqual(["safe"]);
+  });
+
+  it("takes texts for paths only when some request is open", () => {
+    const wrapper = `const request = (path: string) => fetch(BASE + path);
+export const listOwners = () => request("/api/owners");
+export const listTags = () => { track("stores"); return request("/api/tags"); };`;
+    expect(refine(wrapper, ["GET /api/stores", "GET /api/tags"])).toEqual(["safe", "breaking"]);
+  });
+
   it("knows the method and the names that lead to the path", () => {
     const client = `${LIST}
 const URLS = { pets: "/api/pets", stores: "/api/stores" };
