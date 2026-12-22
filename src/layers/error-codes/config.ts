@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { refListSchema } from "../../resolve/ref-list.js";
+import { getTemplateParts } from "../text.js";
 
 export const ERROR_CODES_LAYER = "error-codes";
 
@@ -62,13 +63,6 @@ export const regexCodeSourceSchema = z
   .superRefine(checkPattern);
 
 export type RegexCodeSource = z.infer<typeof regexCodeSourceSchema>;
-
-const PLACEHOLDER = /\{([A-Za-z0-9_-]+)\}/g;
-
-/** The placeholder names of a composed template, in order of appearance. */
-export function getTemplateParts(template: string): string[] {
-  return [...template.matchAll(PLACEHOLDER)].map((match) => match[1] as string);
-}
 
 export const composedCodeSourceSchema = z
   .strictObject({

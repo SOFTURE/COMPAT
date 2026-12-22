@@ -1037,8 +1037,8 @@ deploy. It does not prove that the call works.
 | `targets[].composeFiles` | where `service` is looked up. Default: the `files` of the [`config`](#config) layer's `compose` sources, so a local-dev compose that sets the same key never counts as the deploy; only without such a source every compose file (`**/{docker-compose,compose}{,.*}.{yml,yaml}`). The service must be in one of them in the revision |
 | `accept[]` | `{ target, reason }`: accepts `outbound-added` for that target; `target` may be a glob such as `maps.googleapis.com/maps/api/geocode/**` (`*` stays within one path segment), or the key of a target the deploy sets (`Shop:BaseUrl`) |
 
-A target is compared as `host/path`: without the scheme, the query string and the fragment, with a lower-case host
-and no trailing slash, and with `.` and `..` segments resolved as RFC 3986 does, so
+A target is compared as `host/path`: without the scheme, credentials (`user:password@`), the query string and the
+fragment, with a lower-case host and no trailing slash, and with `.` and `..` segments resolved as RFC 3986 does, so
 `https://Maps.googleapis.com/maps/api/place/../geocode/json?address={address}` reads as
 `maps.googleapis.com/maps/api/geocode/json`. Targets are compared across all sources, so a call moved from one file or
 source to another gives no finding.

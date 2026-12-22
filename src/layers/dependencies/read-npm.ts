@@ -1,10 +1,8 @@
 import { err, ok, type Result } from "../../result.js";
+import { escapeRegExp, getLineAt } from "../text.js";
 import type { NpmSection } from "./config.js";
-import { type Declaration, getLineAt } from "./declaration.js";
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+import type { Declaration } from "./declaration.js";
+import { isRecord } from "./lockfile.js";
 
 /** The line of `"name":` inside the section, or of the section itself when the key is not found as written. */
 function findLine(text: string, section: string, name: string): number {
@@ -15,9 +13,6 @@ function findLine(text: string, section: string, name: string): number {
   const match = key.exec(text);
   return getLineAt(text, match?.index ?? start.index);
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Reads the dependencies of the given sections of a `package.json`. */
 export function readNpm(text: string, path: string, sections: NpmSection[]): Result<Declaration[]> {

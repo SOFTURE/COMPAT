@@ -94,4 +94,21 @@ describe("scanCompose", () => {
   it("returns nothing for an empty file", () => {
     expect(scanCompose("")).toEqual([]);
   });
+
+  it("reads a line with a long run of blanks once", () => {
+    const blanks = " ".repeat(200_000);
+    const text = [
+      "services:",
+      "  api:",
+      "    environment:",
+      `      note${blanks}text`,
+      `      LABEL: left${blanks}right`,
+      "      - URL=${API_URL}",
+      "      PASSED:",
+    ].join("\n");
+    expect(scanCompose(text)).toEqual([
+      { key: "API_URL", line: 6, default: null },
+      { key: "PASSED", line: 7, default: null },
+    ]);
+  });
 });

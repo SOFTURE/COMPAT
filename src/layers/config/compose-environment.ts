@@ -1,5 +1,5 @@
 import type { KeyDeclaration } from "./classify.js";
-import { getIndent, isBlank, type MaskedYaml } from "./yaml-text.js";
+import { getIndent, isBlank, type MaskedYaml, unquote } from "./yaml-text.js";
 
 /** A node value: the text after `key:` on line `line`, owned by a key indented by `indent`. */
 type NodeStart = { line: number; indent: number; rest: string };
@@ -11,7 +11,9 @@ type Context = {
   emit: (key: string, line: number) => void;
 };
 
-const KEY_LINE = /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"][^:#]*?))[ \t]*:(?:[ \t]+(.*?))?[ \t\r]*$/;
+// A key and a value each end at their last character that is no blank, so a long run of blanks is read once.
+const KEY_LINE =
+  /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"](?:[^:#]*[^ \t:#])?))[ \t]*:(?:[ \t]+((?:.*[^ \t\r])?))?[ \t\r]*$/;
 const NULL_VALUE = /^(?:~|null|Null|NULL)?$/;
 const MAX_ALIAS_DEPTH = 8;
 
@@ -164,11 +166,6 @@ function getFlowMappingKey(entry: string): string | null {
   const match = /^\s*("[^"]*"|'[^']*'|[^:]+?)\s*(?::(?:\s+(.*?))?)?\s*$/.exec(entry);
   if (match === null) return null;
   return NULL_VALUE.test(match[2] ?? "") ? unquote(match[1] as string) : null;
-}
-
-function unquote(text: string): string {
-  const match = /^(["'])(.*)\1$/.exec(text);
-  return match === null ? text : (match[2] as string);
 }
 
 /** A key the host must supply: no value assigned with `=`, no interpolation, no whitespace. */

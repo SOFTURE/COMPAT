@@ -45,6 +45,12 @@ export function isBlank(line: string): boolean {
   return line.trim() === "";
 }
 
+/** A scalar written on one line without the quotes around it; other text as it is. */
+export function unquote(text: string): string {
+  const match = /^(["'])(.*)\1$/.exec(text);
+  return match === null ? text : (match[2] as string);
+}
+
 function isSpace(char: string | undefined): boolean {
   return char === undefined || char === " " || char === "\t" || char === "\r";
 }

@@ -1,6 +1,7 @@
 import { globToRegExp } from "../../git/glob.js";
 import type { RefTree } from "../../git/ref-tree.js";
 import { compareClass, type Evidence, type Finding, type FindingClass } from "../../model/finding.js";
+import { compareText } from "../text.js";
 import type { DependencyAcceptEntry, DependencyFindingId, WatchEntry } from "./config.js";
 import { type Declaration, type Ecosystem, getPackageKey } from "./declaration.js";
 import { compareVersions, getBump, isBreakingUpgrade, parseVersion, type Version } from "./versions.js";
@@ -101,11 +102,6 @@ function describeResolution(declarations: Declaration[]): string {
   if (resolutions.every((resolution) => resolution === "transitive"))
     return "; transitive, resolved from lockfile";
   return "; resolved from lockfile";
-}
-
-function compareText(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
 }
 
 function toEvidence(tree: RefTree, declarations: Declaration[]): Evidence[] {

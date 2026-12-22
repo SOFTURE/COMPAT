@@ -1,4 +1,4 @@
-import { getIndent, isBlank, maskYamlComments } from "./yaml-text.js";
+import { getIndent, isBlank, maskYamlComments, unquote } from "./yaml-text.js";
 
 /**
  * A key a compose service sets in its `environment`, with the 1-based line of the entry and the value as
@@ -6,7 +6,9 @@ import { getIndent, isBlank, maskYamlComments } from "./yaml-text.js";
  */
 type ServiceVariable = { key: string; line: number; value: string | null };
 
-const KEY_LINE = /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"-][^:#]*?))[ \t]*:(?:[ \t]+(.*?))?[ \t\r]*$/;
+// A key and a value each end at their last character that is no blank, so a long run of blanks is read once.
+const KEY_LINE =
+  /^( *)(?:"([^"]*)"|'([^']*)'|([^\s#'"-](?:[^:#]*[^ \t:#])?))[ \t]*:(?:[ \t]+((?:.*[^ \t\r])?))?[ \t\r]*$/;
 
 /**
  * Reads the `environment` of one service under the top-level `services` of a compose file:
@@ -121,9 +123,4 @@ function readFlowMappingEntry(entry: string): EntryText | null {
 function readScalar(text: string | undefined): string | null {
   const value = unquote((text ?? "").trim());
   return /^(?:~|null|Null|NULL)?$/.test(value) ? null : value;
-}
-
-function unquote(text: string): string {
-  const match = /^(["'])(.*)\1$/.exec(text);
-  return match === null ? text : (match[2] as string);
 }

@@ -1,4 +1,5 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
+import { escapeRegExp } from "../text.js";
 
 /** An enum that reaches clients as a plain string, and the property names (lower case) that carry it. */
 export type BranchTarget = {
@@ -19,13 +20,9 @@ const WORD_EDGE = "[A-Za-z0-9_$]";
 const BINDS_AFTER = new Set(["+", "-", "*", "/", "%", "<", ">", ".", "?.", "[", "(", "in", "instanceof"]);
 const BINDS_BEFORE = new Set(["+", "-", "*", "/", "%", "<", ">", "!", "~", "in", "instanceof", "typeof"]);
 
-function escapeRegex(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 /** Matches any of the words as a whole identifier, `$` included. */
 function createWordPattern(words: string[], flags: string): RegExp {
-  const alternatives = words.map(escapeRegex).join("|");
+  const alternatives = words.map(escapeRegExp).join("|");
   return new RegExp(`(?<!${WORD_EDGE})(?:${alternatives})(?!${WORD_EDGE})`, flags);
 }
 

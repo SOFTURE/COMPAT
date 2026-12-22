@@ -1,4 +1,5 @@
-import { type Declaration, getLineAt } from "./declaration.js";
+import { createLineLocator } from "../text.js";
+import type { Declaration } from "./declaration.js";
 import {
   blankComments,
   decodeEntities,
@@ -7,8 +8,28 @@ import {
   readOwnProperties,
 } from "./msbuild-properties.js";
 
-const ITEM =
-  /<(PackageVersion|PackageReference|GlobalPackageReference)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1\s*>)/g;
+const ITEM_NAMES = ["PackageVersion", "PackageReference", "GlobalPackageReference"];
+/** The start tag of a package item; the third group is the `/` of a self-closing one. */
+const ITEM_START = new RegExp(`<(${ITEM_NAMES.join("|")})\\b([^>]*?)(\\/)?>`, "g");
+const ITEM_END = new Map(ITEM_NAMES.map((name) => [name, new RegExp(`</${name}\\s*>`)]));
+
+type Item = { index: number; attributes: string; body: string | undefined };
+
+/**
+ * The package items of an MSBuild text, each with the text between its tags when it has an end tag. An item
+ * ends before the next one starts, so each stretch of the text is read once however many items lack an end tag.
+ */
+function readItems(source: string): Item[] {
+  const starts = [...source.matchAll(ITEM_START)];
+  return starts.map((start, position) => {
+    const item: Item = { index: start.index, attributes: start[2] as string, body: undefined };
+    if (start[3] !== undefined) return item;
+    const from = start.index + start[0].length;
+    const rest = source.slice(from, starts[position + 1]?.index ?? source.length);
+    const end = ITEM_END.get(start[1] as string)?.exec(rest) ?? null;
+    return end === null ? item : { ...item, body: rest.slice(0, end.index) };
+  });
+}
 const PROPERTY_REFERENCE = /\$\(([\w.-]+)\)/g;
 
 function readChild(body: string | undefined, name: string): string | undefined {
@@ -59,15 +80,16 @@ export function readNuget(text: string, path: string, evaluated?: EvaluatedPrope
   const source = blankComments(text);
   const properties = evaluated ?? readOwnProperties(source);
   const declarations: Declaration[] = [];
-  for (const match of source.matchAll(ITEM)) {
-    const attributes = readAttributes(match[2] as string);
+  const getLine = createLineLocator(source);
+  for (const item of readItems(source)) {
+    const attributes = readAttributes(item.attributes);
     const name = attributes.get("include") ?? attributes.get("update");
     if (name === undefined || name === "" || name.includes("$(")) continue;
     const version =
       attributes.get("versionoverride") ??
-      readChild(match[3], "VersionOverride") ??
+      readChild(item.body, "VersionOverride") ??
       attributes.get("version") ??
-      readChild(match[3], "Version");
+      readChild(item.body, "Version");
     if (version === undefined || version === "") continue;
     const expanded = expandProperties(version, properties);
     const declaration: Declaration = {
@@ -75,7 +97,7 @@ export function readNuget(text: string, path: string, evaluated?: EvaluatedPrope
       name,
       version: expanded,
       path,
-      line: getLineAt(source, match.index),
+      line: getLine(item.index),
     };
     if (expanded.includes("$(")) declaration.unresolved = describeUnresolved(expanded, path, properties);
     declarations.push(declaration);

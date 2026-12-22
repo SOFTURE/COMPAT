@@ -1,6 +1,7 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import { ok, type Result } from "../../result.js";
-import { createLineLocator, stripComments } from "../config/comments.js";
+import { stripComments } from "../config/comments.js";
+import { createLineLocator } from "../text.js";
 import type { Site } from "./compare-contracts.js";
 
 /** Generic broker APIs whose type arguments name messages: MassTransit's consumers, contexts and clients. */

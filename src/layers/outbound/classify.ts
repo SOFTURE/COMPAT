@@ -1,6 +1,7 @@
 import { matchesGlob } from "../../git/glob.js";
 import type { Evidence, Finding } from "../../model/finding.js";
 import { normalizeKey } from "../config/keys.js";
+import { compareText } from "../text.js";
 import {
   OUTBOUND_FINDING_CLASSES,
   OUTBOUND_LAYER,
@@ -112,11 +113,6 @@ export function classifyOutbound(base: TargetSet, revision: TargetSet): Finding[
     ...toFindings("outbound-added", revision, base, describeAdded),
     ...toFindings("outbound-removed", base, revision, describeRemoved),
   ];
-}
-
-function compareText(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
 }
 
 /** Marks the `outbound-added` findings an entry accepts (its target may be a glob) and notes each entry's use. */

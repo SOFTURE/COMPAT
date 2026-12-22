@@ -253,6 +253,43 @@ function readBlockMethod(s: Scan, pathIndex: number): HttpMethod | undefined {
 
 type Declaration = { name: string; nameIndex: number; paramsOpen: number; paramsClose: number; end: number };
 
+/** Tokens after which `{` opens an object type, not a function body: `(): { a: string } {`. */
+const TYPE_CONTINUES = new Set([":", "|", "&", "<", ",", "=>"]);
+/** Tokens that end an expression, so a `:` before them was no return type: `c ? f(x) : y;`. */
+const EXPRESSION_END = new Set([";", ",", ")", "]", "}", "="]);
+
+/**
+ * The index that ends the body of the function whose parameter list closes at `close`: the closing brace of
+ * `(...) {`, `(...): T {` and `(...) => {`, or the end of the expression of `(...) => value`. -1 when the
+ * parentheses are no function's, such as a call followed by the `:` of a conditional.
+ */
+function findBodyEnd(s: Scan, close: number): number {
+  let cursor = close + 1;
+  if (isPunctuation(s.tokens[cursor], ":")) {
+    // A return type runs to the `=>` or the `{` of the body.
+    let angles = 0;
+    for (cursor++; cursor < s.tokens.length; cursor++) {
+      const token = s.tokens[cursor] as Token;
+      if (token.kind !== "punctuation") continue;
+      if (token.text === "<") angles++;
+      else if (token.text === ">" || token.text === ">>") angles = Math.max(0, angles - token.text.length);
+      else if (angles > 0) continue;
+      else if (token.text === "=>") break;
+      else if (token.text === "{" && !TYPE_CONTINUES.has(s.tokens[cursor - 1]?.text ?? "")) break;
+      else if (EXPRESSION_END.has(token.text)) return -1;
+      else if (OPENERS[token.text] !== undefined) {
+        const end = s.match[cursor] ?? -1;
+        if (end < 0) return -1;
+        cursor = end;
+      }
+    }
+  }
+  if (isPunctuation(s.tokens[cursor], "{")) return s.match[cursor] ?? -1;
+  if (!isPunctuation(s.tokens[cursor], "=>")) return -1;
+  if (isPunctuation(s.tokens[cursor + 1], "{")) return s.match[cursor + 1] ?? -1;
+  return findExpressionEnd(s, cursor + 1);
+}
+
 /**
  * The nearest function or method declared before `index` that contains it: `name(...) {`,
  * `name(...): T {`, `function name(...)`, `name = (...) =>`, `name: async (...) =>`.
@@ -262,17 +299,14 @@ function findDeclaration(s: Scan, index: number): Declaration | undefined {
     if (!isPunctuation(s.tokens[open], "(")) continue;
     const close = s.match[open] ?? -1;
     if (close < 0 || close >= index) continue;
-    const after = s.tokens[close + 1];
-    const isBody = isPunctuation(after, "{");
-    if (!isBody && !isPunctuation(after, "=>") && !isPunctuation(after, ":")) continue;
-    if (isBody && (s.match[close + 1] ?? -1) < index) continue;
+    const end = findBodyEnd(s, close);
+    if (end < index) continue;
     let nameIndex = open - 1;
     if (isPunctuation(s.tokens[nameIndex], ">")) nameIndex = skipGenericBackwards(s.tokens, nameIndex) - 1;
     if (s.tokens[nameIndex]?.text === "async") nameIndex--;
     if (isPunctuation(s.tokens[nameIndex], "=") || isPunctuation(s.tokens[nameIndex], ":")) nameIndex--;
     const name = s.tokens[nameIndex];
     if (name?.kind !== "identifier" || NOT_A_DECLARATION.has(name.text)) continue;
-    const end = isBody ? (s.match[close + 1] as number) : s.tokens.length;
     return { name: name.text, nameIndex, paramsOpen: open, paramsClose: close, end };
   }
   return undefined;

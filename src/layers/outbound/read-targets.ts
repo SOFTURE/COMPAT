@@ -1,25 +1,26 @@
 import { err, ok, type Result } from "../../result.js";
-import { createLineLocator } from "../error-codes/read-codes.js";
+import { createLineLocator } from "../text.js";
 
 /** One outbound target a pattern captured, with the 1-based line of the capture and its `key` capture, if any. */
 export type TargetOccurrence = { target: string; line: number; key?: string };
 
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+/** `user:password@` in front of the host, after an optional scheme. */
+const CREDENTIALS = /^((?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?)[^/?#]*@/;
 
 /**
- * The comparable form of a target: no scheme, query or fragment, a lower-case host, single slashes, no trailing slash
- * and no `.` or `..` segments (resolved as RFC 3986 does). `maps.googleapis.com/maps/api/geocode/json` for
- * `https://Maps.googleapis.com/maps/api/place/../geocode/json?key=`. A `..` that climbs above the host is an error.
+ * The comparable form of a target: no scheme, credentials, query or fragment, a lower-case host, single slashes, no
+ * trailing slash and no `.` or `..` segments (resolved as RFC 3986 does). `maps.googleapis.com/maps/api/geocode/json`
+ * for `https://Maps.googleapis.com/maps/api/place/../geocode/json?key=`. A `..` that climbs above the host is an
+ * error. Credentials (`https://user:password@host`) are dropped first, so they reach neither a finding nor an error.
  */
 export function normalizeTarget(target: string): Result<string> {
-  const bare = target
-    .trim()
-    .replace(SCHEME, "")
-    .replace(/[?#].*$/s, "");
+  const written = target.trim().replace(CREDENTIALS, "$1");
+  const bare = written.replace(SCHEME, "").replace(/[?#].*$/s, "");
   const segments = bare.split("/").filter((segment) => segment !== "");
   const [host, ...path] = segments;
   if (host === undefined) return ok("");
-  if (host === "." || host === "..") return err(`target "${target.trim()}" has no host`);
+  if (host === "." || host === "..") return err(`target "${written}" has no host`);
   const resolved: string[] = [];
   for (const segment of path) {
     if (segment === ".") continue;
@@ -27,8 +28,7 @@ export function normalizeTarget(target: string): Result<string> {
       resolved.push(segment);
       continue;
     }
-    if (resolved.length === 0)
-      return err(`target "${target.trim()}" climbs above its host ${host.toLowerCase()}`);
+    if (resolved.length === 0) return err(`target "${written}" climbs above its host ${host.toLowerCase()}`);
     resolved.pop();
   }
   return ok([host.toLowerCase(), ...resolved].join("/"));
