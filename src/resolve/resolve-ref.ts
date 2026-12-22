@@ -22,9 +22,7 @@ const GIT_TIMEOUT_MS = 60_000;
 const deploymentsSchema = z.array(z.object({ id: z.number(), sha: z.string(), ref: z.string() }));
 const statusesSchema = z.array(z.object({ state: z.string() }));
 const workflowRunsSchema = z.object({
-  workflow_runs: z.array(
-    z.object({ head_sha: z.string(), head_branch: z.string().nullable(), event: z.string() }),
-  ),
+  workflow_runs: z.array(z.object({ head_sha: z.string(), head_branch: z.string().nullable() })),
 });
 
 async function resolveDeployment(

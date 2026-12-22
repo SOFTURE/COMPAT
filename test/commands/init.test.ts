@@ -195,6 +195,33 @@ describe("softure-compat init", () => {
     );
   });
 
+  it("quotes a project or solution path that is more than one shell word, and only such a path", async () => {
+    const projects = ["src/Admin/Admin.csproj", "src/Public Api/Api.csproj", "src/Pay$Later's/Pay.csproj"];
+    const repo = repoWith({
+      "My App.sln": "Admin.csproj Api.csproj Pay.csproj\n",
+      ...Object.fromEntries(projects.map((path) => [path, WEB(SWAGGER)])),
+    });
+    const { written } = await init(repo);
+    const openapi = written?.layers.openapi as {
+      setup: { run: string };
+      apis: { source: { run: string } }[];
+    };
+    expect(openapi.setup.run).toBe('dotnet build "My App.sln" -c Debug');
+    const words = openapi.apis.map(({ source }) => source.run.replace(/^.* --project /, ""));
+    expect(words).toEqual([
+      "src/Admin/Admin.csproj",
+      `'src/Pay$Later'\\''s/Pay.csproj'`,
+      '"src/Public Api/Api.csproj"',
+    ]);
+    // The shell reads each word back as the path it stands for.
+    const read = words.map((word) => execFileSync("sh", ["-c", `printf %s ${word}`], { encoding: "utf8" }));
+    expect(read).toEqual([
+      "src/Admin/Admin.csproj",
+      "src/Pay$Later's/Pay.csproj",
+      "src/Public Api/Api.csproj",
+    ]);
+  });
+
   it("leaves out class libraries and executables without a spec registration, naming each", async () => {
     const repo = repoWith({
       "SHARED/Common/Common.csproj": `<Project Sdk="Microsoft.NET.Sdk">${FAST_SWAGGER}</Project>\n`,

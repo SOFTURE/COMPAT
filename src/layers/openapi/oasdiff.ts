@@ -13,7 +13,6 @@ export const oasdiffChangeSchema = z.looseObject({
   text: z.string(),
   level: z.number().int().min(1).max(3),
   operation: z.string().optional(),
-  operationId: z.string().optional(),
   path: z.string().optional(),
   section: z.string().optional(),
   baseSource: sourceSchema.optional(),
