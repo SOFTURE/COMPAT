@@ -279,13 +279,15 @@ describe("openapi layer", () => {
         .filter((line) => line !== "")
         .sort();
 
-    // Each side records that it started, then waits up to 2 s for the other side to start too.
+    // Each side says that it started and waits for the other: one after the other they would wait forever.
     const BARRIER_SETUP = [
       'touch "$WORK_DIR/started-$COMPAT_SIDE"',
       'other=base; [ "$COMPAT_SIDE" = base ] && other=revision',
-      "i=0",
-      'while [ $i -lt 20 ]; do if [ -f "$WORK_DIR/started-$other" ]; then echo "$COMPAT_SIDE" >> "$WORK_DIR/overlap"; break; fi; sleep 0.1; i=$((i+1)); done',
+      'until [ -f "$WORK_DIR/started-$other" ]; do sleep 0.05; done',
+      'echo "$COMPAT_SIDE" >> "$WORK_DIR/overlap"',
     ].join("; ");
+    const ORDERED_SETUP =
+      'echo "start $COMPAT_SIDE" >> "$WORK_DIR/order"; sleep 0.2; echo "end $COMPAT_SIDE" >> "$WORK_DIR/order"';
 
     it("runs the setup command once per side, before the spec commands, whatever the number of APIs", async () => {
       const result = await run(
@@ -345,12 +347,13 @@ describe("openapi layer", () => {
 
     it("prepares base and revision one after the other with concurrency 1", async () => {
       const result = await run(
-        { setup: { run: BARRIER_SETUP }, concurrency: 1, apis: [fileApi("b2c", "api/b2c.yaml")] },
+        { setup: { run: ORDERED_SETUP }, concurrency: 1, apis: [fileApi("b2c", "api/b2c.yaml")] },
         { ...changes([]), WORK_DIR: workDir },
       );
       expect(result.status).toBe("ran");
-      // Base finished waiting before the revision started, so only the revision saw the other side.
-      expect(await readLines(join(workDir, "overlap"))).toEqual(["revision"]);
+      expect(await readFile(join(workDir, "order"), "utf8")).toBe(
+        "start base\nend base\nstart revision\nend revision\n",
+      );
     });
   });
 });

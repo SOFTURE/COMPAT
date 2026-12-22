@@ -126,6 +126,18 @@ describe("openRefTree", () => {
     });
   });
 
+  it("leaves submodules out of the files, whose content is in another repository", async () => {
+    const withSubmodule = createRepo([{ files: { "a file.txt": "1", "vendor/b.txt": "2" } }]);
+    const commit = withSubmodule.git("rev-parse", "HEAD").trim();
+    withSubmodule.git("update-index", "--add", "--cacheinfo", `160000,${commit},vendor/lib`);
+    withSubmodule.git("commit", "-q", "-m", "add a submodule");
+    const tree = await openRefTree({ repoDir: withSubmodule.dir, ref: "HEAD", side: "base", tempRoot });
+    if (!tree.ok) throw new Error(tree.error);
+    expect(await tree.value.listFiles("**/*")).toEqual({ ok: true, value: ["a file.txt", "vendor/b.txt"] });
+    expect(await tree.value.readFile("vendor/lib")).toEqual({ ok: true, value: null });
+    withSubmodule.cleanup();
+  });
+
   it("materializes the commit including export-ignore paths, once", async () => {
     const tree = await open("v2", "revision");
     const first = await tree.materialize();
