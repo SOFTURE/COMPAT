@@ -672,6 +672,157 @@ export function Screen({ petId, ${props} }: Props) {
     });
   });
 
+  describe("a body that may change on its way to the call", () => {
+    const FORM = "type Form = { days: string[]; name: string };";
+    const wrapper = (line: string) =>
+      source(`${FORM}
+export async function save(body: AddMedication) {
+  ${line}
+  return client.postMedication(body);
+}
+export const submit = (form: Form) => save({ name: form.name, daysOfWeek: form.days });`);
+    const local = (line: string) =>
+      source(`${FORM}
+export const submit = async (form: Form) => {
+  const body = { name: form.name, daysOfWeek: form.days };
+  ${line}
+  await client.postMedication(body);
+};`);
+
+    it.each([
+      ["delete body.daysOfWeek;"],
+      ["if (!body.daysOfWeek.length) delete (body as Partial<AddMedication>).daysOfWeek;"],
+      ["(body as any).daysOfWeek = undefined;"],
+      ["body.daysOfWeek ||= undefined;"],
+      ["body[key] = undefined;"],
+      ["({ daysOfWeek: body.daysOfWeek } = patch);"],
+      ["Object.assign(body, patch);"],
+      ["Reflect.deleteProperty(body, 'daysOfWeek');"],
+      ["removeEmpty(body);"],
+      ["const copy = body;"],
+      ["queue.push({ body });"],
+      ["log(`${(body.daysOfWeek = undefined)}`);"],
+    ])("stops on %s", (line) => {
+      for (const text of [wrapper(line), local(line)]) {
+        expect(find(text)).toMatchObject({ error: { reason: expect.stringMatching(/^body (may|also)/) } });
+      }
+    });
+
+    it.each([
+      ["body = clean(body);"],
+      ["const send = () => { const body = {}; return client.postMedication(body); };"],
+    ])("stops when the parameter means another object after %s", (line) => {
+      expect(find(wrapper(line)).ok).toBe(false);
+    });
+
+    it("says where the body may change", () => {
+      expect(find(wrapper("\n  delete body.daysOfWeek;"))).toEqual(stop("body may be changed", 4));
+    });
+
+    it.each([
+      [""],
+      ["if (!body) return;"],
+      ["if (!body.name) throw new Error('no name');"],
+      ["console.log('saving', body, JSON.stringify(body));"],
+      ["const name = body.name.trim();"],
+      ["const copy = { ...body, name: 'a' };"],
+      ["track(`saving ${body.name}`);"],
+      ["await client.postMedication(body);"],
+    ])("still proves a body next to %s", (line) => {
+      expect(find(wrapper(line)).ok).toBe(true);
+      expect(find(local(line)).ok).toBe(true);
+    });
+
+    it("reads a const in its own block only", () => {
+      const other = "const other = () => { const body = { a: 1 }; delete body.a; send(body); };";
+      expect(find(source(`${local("").text}\n${other}`)).ok).toBe(true);
+      const elsewhere = "const f = () => { const body = { daysOfWeek: [] }; return body; };";
+      expect(find(source(`${elsewhere}\nconst g = () => client.postMedication(body);`)).ok).toBe(false);
+    });
+
+    it("does not take an expression that starts with a literal for the literal", () => {
+      expect(find(source("const body = { a: { daysOfWeek: [] } }.a;\nclient.postMedication(body);")).ok).toBe(
+        false,
+      );
+    });
+
+    it("follows an object inside the body down to the property", () => {
+      const nested = (line: string) =>
+        findSentLiterals({
+          ...QUERY,
+          memberPath: ["schedule", "times"],
+          sources: [
+            source(`const save = (times: string[]) => {
+  const body = { schedule: { times } };
+  ${line}
+  return client.postMedication(body);
+};`),
+          ],
+        }).ok;
+      expect(nested("log(body.schedule.times);")).toBe(true);
+      expect(nested("const { schedule } = body;")).toBe(false);
+      expect(nested("clear(body.schedule);")).toBe(false);
+      expect(nested("clear({ ...body });")).toBe(false);
+    });
+  });
+
+  describe("a value that may change before the call", () => {
+    const save = (line: string) =>
+      source(`const save = (days: string[]) => {
+  ${line}
+  return client.postMedication({ daysOfWeek: days });
+};`);
+
+    it.each([
+      ["days = undefined;"],
+      ["days ??= fallback;"],
+      ["days &&= other;"],
+      ["({ days } = next);"],
+      ["({ form: { days } } = next);"],
+      ["[days] = next;"],
+      ["for (days of weeks) {}"],
+      ["log(`${(days = undefined)}`);"],
+      ["const isShort = a < b\n  days = undefined"],
+      ["if (/days/.test(text)) return;"],
+    ])("stops on %s", (line) => {
+      expect(find(save(line)).ok).toBe(false);
+    });
+
+    it.each([
+      ["if (days === other || days !== last || days.length >= 3) return;"],
+      ["labels[days] = 1;"],
+      ["log(`${days.length} days`, 'Your days (optional)');"],
+      ["const picker = <DayPicker isOpen {...rest} label='a' days={days} />;"],
+    ])("still proves a value next to %s", (line) => {
+      expect(find(save(line)).ok).toBe(true);
+    });
+
+    it.each([
+      ["private", "days?: string[]", false],
+      ["private readonly", "days: string[]", true],
+      ["@Inject() private", "days?: string[]", false],
+    ])("reads a constructor parameter with %s", (modifiers, parameter, isProven) => {
+      const text = `class Service {
+  constructor(${modifiers} ${parameter}) { client.postMedication({ daysOfWeek: days }); }
+  format(days: string[]) { return days.join(); }
+}`;
+      expect(find(source(text)).ok).toBe(isProven);
+    });
+
+    it("stops when the name is also a function", () => {
+      const text = "function days() {}\nconst format = (days: string[]) => days.join();";
+      expect(find(source(`${text}\nclient.postMedication({ daysOfWeek: days });`)).ok).toBe(false);
+    });
+
+    it("reads a conversion as a part of the operand it stands in", () => {
+      const send = (value: string) =>
+        find(source(`const save = (days: string) => client.postMedication({ daysOfWeek: ${value} });`)).ok;
+      expect(send("days as string | Day")).toBe(true);
+      expect(send("days as string || undefined")).toBe(false);
+      expect(send("days as string && other")).toBe(false);
+    });
+  });
+
   it("stops when the client function is also called by its name as a string", () => {
     const proven = source("client.postMedication({ daysOfWeek: [] });");
     const named = source('client["postMedication"]({});', "app/named.ts");

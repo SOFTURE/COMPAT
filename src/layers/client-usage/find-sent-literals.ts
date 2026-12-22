@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "../../result.js";
 import type { Token } from "../persisted-enums/tokenize.js";
 import { readExternalNames } from "./external-packages.js";
+import { findPossibleChange, isWritten } from "./name-uses.js";
 import {
   findNamedMembers,
   isPunctuation,
@@ -9,6 +10,7 @@ import {
   readLiteralTypes,
   readTypeShape,
   readTypes,
+  readUnreadWords,
   type Scan,
   scanSource,
   type TypeMember,
@@ -46,10 +48,16 @@ type File = {
   s: Scan;
   /** Words that also occur where the scan read no code, so a use of them may be missing from it. */
   hidden: Set<string>;
+  /** Words the scan holds in no form: of a regular expression, or of a string that may be JSX text. */
+  unread: Set<string>;
+  /** The scans of the holes of its template literals. */
+  holes: Scan[];
   /** Strings that may name a called member (`api["createPet"]`), with their token index. */
   named: Map<string, number>;
   /** The first line where the scan may have lost code; nothing in such a file is proven. */
   doubtLine: number | undefined;
+  /** By variable name, whether any use in the file may give it another value; filled on demand. */
+  changed: Map<string, boolean>;
 };
 /** Tokens `[start, end)` of one file. */
 type Range = { file: File; start: number; end: number };
@@ -66,7 +74,7 @@ type Context = {
   visiting: Set<string>;
 };
 type FunctionNode = { open: number; close: number; bodyEnd: number; name?: string };
-type Binding = { position: number; key?: string };
+type Binding = { position: number; index: number; key?: string };
 
 /** How many times a body may be passed on through a parameter before the resolver gives up. */
 const MAX_FORWARDING = 1;
@@ -74,6 +82,7 @@ const CONTROL = new Set(["if", "for", "while", "switch", "catch", "with", "retur
 const MUTATE = new Set(["mutate", "mutateAsync"]);
 const CHAIN_LINKS = new Set([".", "?."]);
 const DECLARE = new Set(["const", "let", "var"]);
+const VALUE_KEYWORDS = new Set(["function", "class", "enum", "namespace", "module"]);
 const CONVERSIONS = new Set(["as", "satisfies"]);
 /** Tokens after which `{` opens a type, not a function body: `(): { a: string } {`. */
 const TYPE_CONTINUES = new Set([":", "|", "&", "<", ",", "=>"]);
@@ -99,7 +108,17 @@ function scanSources(sources: readonly SourceFile[]): File[] {
     files = sources.map((source) => {
       const { s, doubtLine } = scanSource(source.text);
       const hidden = readHiddenWords(source.text);
-      return { path: source.path, s, hidden, named: findNamedMembers(s), doubtLine };
+      const { words: unread, holes } = readUnreadWords(source.text);
+      return {
+        path: source.path,
+        s,
+        hidden,
+        unread,
+        holes,
+        named: findNamedMembers(s),
+        doubtLine,
+        changed: new Map(),
+      };
     });
     scans.set(sources, files);
   }
@@ -198,7 +217,11 @@ export function findSentLiterals(query: SentQuery): Result<SentSite[], SentStop>
   for (const call of calls.value) {
     const argument = readArguments(call)[query.bodyIndex];
     if (argument === undefined) return stopAt(call, call.start, "cannot follow the body argument");
-    const literals = resolveLiterals(context, argument, 0, "the body argument");
+    const literals = resolveLiterals(context, argument, {
+      depth: 0,
+      what: "the body argument",
+      path: query.memberPath,
+    });
     if (!literals.ok) return literals;
     for (const literal of literals.value) {
       const values = readPath(context, literal, query.memberPath);
@@ -392,7 +415,10 @@ function readArguments(range: Range): Range[] {
   return items;
 }
 
-/** The range without wrapping parentheses and trailing `as T` / `satisfies T`. */
+/**
+ * The range without wrapping parentheses and trailing `as T` / `satisfies T`. In `a as T || b` the conversion belongs
+ * to the left operand only, so the expression stays whole.
+ */
 function trim(range: Range): Range {
   let { start, end } = range;
   const { match, tokens } = range.file.s;
@@ -404,7 +430,8 @@ function trim(range: Range): Range {
         continue;
       }
       if (index > start && token.kind === "identifier" && CONVERSIONS.has(token.text)) {
-        end = index;
+        const type = { file: range.file, start: index, end };
+        if (findTopLevel(type, (at) => isOperator(tokens, at)) < 0) end = index;
         break;
       }
     }
@@ -417,27 +444,30 @@ function trim(range: Range): Range {
   }
 }
 
-/** The object literals an expression evaluates to; `what` names it in the stop when it cannot be followed. */
-function resolveLiterals(
-  context: Context,
-  expression: Range,
-  depth: number,
-  what: string,
-): Result<Range[], SentStop> {
+type Followed = {
+  /** How often the object was passed on through a parameter so far. */
+  depth: number;
+  /** Names the expression in the stop when it cannot be followed. */
+  what: string;
+  /** The members from the object down to the property. */
+  path: readonly string[];
+};
+
+/** The object literals an expression evaluates to, when nothing may change what they set at `path`. */
+function resolveLiterals(context: Context, expression: Range, followed: Followed): Result<Range[], SentStop> {
   const range = trim(expression);
   const { tokens, match } = range.file.s;
   if (isPunctuation(tokens[range.start], "{") && match[range.start] === range.end - 1) return ok([range]);
   if (range.end - range.start !== 1 || !isIdentifier(tokens[range.start])) {
-    return stopAt(range, range.start, `cannot follow ${what}`);
+    return stopAt(range, range.start, `cannot follow ${followed.what}`);
   }
-  return resolveIdentifier(context, range, depth, what);
+  return resolveIdentifier(context, range, followed);
 }
 
 function resolveIdentifier(
   context: Context,
   at: Range,
-  depth: number,
-  what: string,
+  { depth, what, path }: Followed,
 ): Result<Range[], SentStop> {
   const name = tokenAt(at, at.start).text;
   for (const node of findEnclosingFunctions(at.file, at.start)) {
@@ -447,12 +477,16 @@ function resolveIdentifier(
     const reason = `cannot follow ${name} past ${node.name ?? "an anonymous function"} (${site.path}:${site.line})`;
     const stop = err({ reason, site });
     if (depth >= MAX_FORWARDING) return stop;
+    const scope = { start: node.open, end: node.bodyEnd };
+    const change = findChange(at, { ...scope, declared: binding.index, path });
+    if (change !== undefined) return change;
     const callers = findCallers(context, at.file, node, binding.position);
     if (callers === undefined || (callers.ok && callers.value.length === 0)) return stop;
     if (!callers.ok) return callers;
     const literals: Range[] = [];
+    const passed = binding.key === undefined ? path : [binding.key, ...path];
     for (const caller of callers.value) {
-      const resolved = resolveLiterals(context, caller, depth + 1, what);
+      const resolved = resolveLiterals(context, caller, { depth: depth + 1, what, path: passed });
       if (!resolved.ok) return resolved;
       for (const literal of resolved.value) {
         if (binding.key === undefined) {
@@ -461,61 +495,60 @@ function resolveIdentifier(
         }
         const value = findProperty(literal, binding.key);
         if (value === undefined) return stopAt(literal, literal.start, `cannot follow ${binding.key}`);
-        const inner = resolveLiterals(context, value, depth + 1, binding.key);
+        const inner = resolveLiterals(context, value, { depth: depth + 1, what: binding.key, path });
         if (!inner.ok) return inner;
         literals.push(...inner.value);
       }
     }
     return ok(literals);
   }
-  const literals = resolveConst(at.file, name);
-  return literals === undefined ? stopAt(at, at.start, `cannot follow ${what}`) : ok(literals);
+  return resolveConst(at, path) ?? stopAt(at, at.start, `cannot follow ${what}`);
 }
 
-/** The literals of every `const name = { ... }` in the file; `undefined` when `name` is also a `let` or `var`. */
-function resolveConst(file: File, name: string): Range[] | undefined {
-  const { tokens, match } = file.s;
-  const literals: Range[] = [];
-  // Another binding of the name, or a write to the object, makes the literal only one of its values.
-  if (tokens.some((token, index) => isIdentifier(token, name) && isRebound(file, index))) return undefined;
-  for (let index = 0; index < tokens.length - 2; index++) {
-    if (!DECLARE.has(tokens[index]?.text ?? "") || !isIdentifier(tokens[index + 1], name)) continue;
-    if (tokens[index]?.text !== "const") return undefined;
-    const equals = findInitializer(file, index + 2);
-    const open = equals + 1;
-    if (equals < 0 || !isPunctuation(tokens[open], "{") || (match[open] ?? -1) < 0) return undefined;
-    literals.push({ file, start: open, end: (match[open] as number) + 1 });
-  }
-  return literals.length > 0 ? literals : undefined;
+/** A stop where the object named at `at` may be changed between its literal and the call; `undefined` when nowhere. */
+function findChange(
+  at: Range,
+  scope: { start: number; end: number; declared: number; path: readonly string[] },
+): { ok: false; error: SentStop } | undefined {
+  const name = tokenAt(at, at.start).text;
+  const { s, holes, unread, path } = at.file;
+  const index = findPossibleChange(s, { ...scope, name, use: at.start });
+  if (index !== undefined) return stopAt(at, index, `${name} may be changed`);
+  const isHidden = unread.has(name) || holes.some((hole) => isWritten(hole, name));
+  return isHidden
+    ? err({ reason: `${name} also occurs in ${path} where the reader reads no code` })
+    : undefined;
 }
 
 /**
- * Whether the identifier at `index` is bound without a `const name =`, or names an object that is changed:
- * `delete body.days`, `body.days = undefined`, `body[key] = value`, `Object.assign(body, patch)`.
+ * The literal of the one `const name = { ... }` whose block holds the use at `at`; `undefined` when there is no such
+ * declaration or several, a stop when the object may be changed in that block.
  */
-function isRebound(file: File, index: number): boolean {
-  const { tokens, match } = file.s;
-  if (CHAIN_LINKS.has(tokens[index - 1]?.text ?? "") && tokens[index - 1]?.kind === "punctuation")
-    return false;
-  if (isUntypedBinding(file, index)) return true;
-  const isAssigned =
-    isPunctuation(tokens[index - 1], "(") &&
-    isIdentifier(tokens[index - 2], "assign") &&
-    isIdentifier(tokens[index - 4], "Object");
-  if (isAssigned) return true;
-  let cursor = index + 1;
-  for (;;) {
-    if (isPunctuation(tokens[cursor], ".") && isIdentifier(tokens[cursor + 1])) cursor += 2;
-    else if (isPunctuation(tokens[cursor], "[") && (match[cursor] ?? -1) > cursor) {
-      cursor = (match[cursor] as number) + 1;
-    } else break;
-  }
-  if (cursor === index + 1) return false;
-  const isWritten =
-    isPunctuation(tokens[cursor], "=") &&
-    !isPunctuation(tokens[cursor + 1], "=") &&
-    !isPunctuation(tokens[cursor + 1], ">");
-  return isWritten || isIdentifier(tokens[index - 1], "delete");
+function resolveConst(at: Range, path: readonly string[]): Result<Range[], SentStop> | undefined {
+  const { file, start: use } = at;
+  const { tokens, match, block } = file.s;
+  const name = tokenAt(at, use).text;
+  const declared = tokens.flatMap((token, index) => {
+    const open = block[index] ?? -1;
+    const isAround = open < 0 || (open < use && (match[open] ?? -1) > use);
+    return isIdentifier(token, name) && DECLARE.has(tokens[index - 1]?.text ?? "") && isAround ? [index] : [];
+  });
+  const [index, second] = declared;
+  if (index === undefined || second !== undefined || tokens[index - 1]?.text !== "const") return undefined;
+  const open = findInitializer(file, index + 1) + 1;
+  const close = match[open] ?? -1;
+  if (open === 0 || !isPunctuation(tokens[open], "{") || close < 0) return undefined;
+  // `{ ... }.body` or `{ ... } + x` is not the literal it starts with.
+  const after = tokens[close + 1];
+  if (after?.kind === "punctuation" && ![";", ",", "}"].includes(after.text)) return undefined;
+  const scope = block[index] ?? -1;
+  const change = findChange(at, {
+    start: Math.max(scope, 0),
+    end: scope < 0 ? tokens.length : (match[scope] as number),
+    declared: index,
+    path,
+  });
+  return change ?? ok([{ file, start: open, end: close + 1 }]);
 }
 
 /** The `=` of a declaration whose name ends before `start`, past an optional type annotation; -1 when none. */
@@ -614,7 +647,7 @@ function findBinding(file: File, node: FunctionNode, name: string): Binding | un
   const parameters = readArguments({ file, start: node.open, end: node.close + 1 });
   for (const [position, parameter] of parameters.entries()) {
     const first = tokens[parameter.start];
-    if (isIdentifier(first, name)) return { position };
+    if (isIdentifier(first, name)) return { position, index: parameter.start };
     if (!isPunctuation(first, "{")) continue;
     const pattern = { file, start: parameter.start, end: (match[parameter.start] ?? parameter.start) + 1 };
     for (const item of readArguments(pattern)) {
@@ -624,7 +657,7 @@ function findBinding(file: File, node: FunctionNode, name: string): Binding | un
         item.end - item.start === 3 &&
         isPunctuation(tokens[item.start + 1], ":") &&
         isIdentifier(tokens[item.start + 2], name);
-      if (isShorthand || isRenamed) return { position, key: (key as Token).text };
+      if (isShorthand || isRenamed) return { position, index: item.end - 1, key: (key as Token).text };
     }
   }
   return undefined;
@@ -817,7 +850,7 @@ function readPath(context: Context, literal: Range, path: string[]): Result<Rang
   const value = findProperty(literal, key);
   if (value === undefined) return stopAt(literal, literal.start, `cannot prove ${key} is set`);
   if (rest.length === 0) return ok([value]);
-  const inner = resolveLiterals(context, value, MAX_FORWARDING, key);
+  const inner = resolveLiterals(context, value, { depth: MAX_FORWARDING, what: key, path: rest });
   if (!inner.ok) return inner;
   const values: Range[] = [];
   for (const nested of inner.value) {
@@ -826,6 +859,14 @@ function readPath(context: Context, literal: Range, path: string[]): Result<Rang
     values.push(...found.value);
   }
   return ok(values);
+}
+
+/** Whether `?`, `||` or `&&` starts at `index`: an operator that no type after `as` holds at its top level. */
+function isOperator(tokens: Token[], index: number): boolean {
+  const isDouble = ["|", "&"].some(
+    (sign) => isPunctuation(tokens[index], sign) && isPunctuation(tokens[index + 1], sign),
+  );
+  return isDouble || isPunctuation(tokens[index], "?");
 }
 
 /** The first index outside brackets in the range that passes `test`; -1 when none. */
@@ -962,6 +1003,34 @@ function isUntypedBinding(file: File, index: number): boolean {
   return false;
 }
 
+/** Whether a write, or a use where the reader reads no code, may leave the variable with any value. */
+function mayBeChanged(file: File, name: string): boolean {
+  const known = file.changed.get(name);
+  if (known !== undefined) return known;
+  const isChanged = file.unread.has(name) || [file.s, ...file.holes].some((s) => isWritten(s, name));
+  file.changed.set(name, isChanged);
+  return isChanged;
+}
+
+/** Whether the identifier at `index` names a function, a class, an enum or a namespace, which is no typed value. */
+function isDeclaredValue(file: File, index: number): boolean {
+  const before = file.s.tokens[index - 1];
+  const keyword = isPunctuation(before, "*") ? file.s.tokens[index - 2] : before;
+  return keyword?.kind === "identifier" && VALUE_KEYWORDS.has(keyword.text);
+}
+
+/**
+ * The token that names a parameter: the last one before its type, its default or its end, so a modifier
+ * (`private readonly days?: string`), a decorator or the dots of a rest parameter stand in front of it.
+ */
+function findParameterName(parameter: Range): number {
+  const { tokens } = parameter.file.s;
+  const end = findTopLevel(parameter, (at) =>
+    ["?", ":", "="].some((text) => isPunctuation(tokens[at], text)),
+  );
+  return (end < 0 ? parameter.end : end) - 1;
+}
+
 /**
  * Every declaration of `name` in the file: typed parameters and `const` / `let` / `var`. A binding the reader
  * reads no type from counts as one that may be `undefined`, so another declaration of the same name elsewhere
@@ -969,9 +1038,11 @@ function isUntypedBinding(file: File, index: number): boolean {
  */
 function readDeclarations(context: Context, file: File, name: string): Declaration[] {
   const { tokens, match } = file.s;
+  if (mayBeChanged(file, name)) return [{ isNonNullish: false }];
   const declarations: Declaration[] = [];
   tokens.forEach((token, index) => {
-    if (isIdentifier(token, name) && isUntypedBinding(file, index))
+    if (!isIdentifier(token, name)) return;
+    if (isUntypedBinding(file, index) || isDeclaredValue(file, index))
       declarations.push({ isNonNullish: false });
   });
   const external = context.externalNames.get(file.path) ?? new Set();
@@ -1006,8 +1077,9 @@ function readDeclarations(context: Context, file: File, name: string): Declarati
     const close = match[index] ?? -1;
     if (close < 0 || readFunction(file, index, close) === undefined) continue;
     for (const parameter of readArguments({ file, start: index, end: close + 1 })) {
-      if (!isIdentifier(tokens[parameter.start], name)) continue;
-      let cursor = parameter.start + 1;
+      const nameIndex = findParameterName(parameter);
+      if (!isIdentifier(tokens[nameIndex], name)) continue;
+      let cursor = nameIndex + 1;
       const isOptional = isPunctuation(tokens[cursor], "?");
       if (isOptional) cursor++;
       if (!isPunctuation(tokens[cursor], ":")) {

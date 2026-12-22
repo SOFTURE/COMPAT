@@ -1114,6 +1114,42 @@ export function readHiddenWords(text: string): Set<string> {
   return new Set([...unread].flatMap(([word, occurrences]) => (occurrences > 0 ? [word] : [])));
 }
 
+/** Characters of a string that may be JSX text between two quotes, with code in it. */
+const TAG_IN_STRING = /[<>{}]/;
+
+/**
+ * Words that occur in the source more often than the tokenizer read them, template literals with their holes included:
+ * words of a regular expression or of a string that may hold JSX. `holes` are the scans of every template hole.
+ */
+export function readUnreadWords(text: string): { words: Set<string>; holes: Scan[] } {
+  const unread = new Map<string, number>();
+  const count = (word: string, by: number) => unread.set(word, (unread.get(word) ?? 0) + by);
+  const holes: Scan[] = [];
+  let code = "";
+  let offset = 0;
+  const visit = (tokens: Token[]) => {
+    for (const token of tokens) {
+      if (token.kind === "identifier") count(token.text, -1);
+      else if (token.kind === "string" && (token.holes !== undefined || !TAG_IN_STRING.test(token.text))) {
+        for (const [word] of token.text.matchAll(WORD)) count(word, -1);
+      }
+      for (const hole of token.holes ?? []) {
+        const s = scan(hole);
+        holes.push(s);
+        visit(s.tokens);
+      }
+    }
+  };
+  const tokens = tokenize(text, "typescript", (start, end) => {
+    code += `${text.slice(offset, start)} `;
+    offset = end;
+  });
+  code += text.slice(offset);
+  for (const [word] of code.matchAll(WORD)) count(word, 1);
+  visit(tokens);
+  return { words: new Set([...unread].flatMap(([word, times]) => (times > 0 ? [word] : []))), holes };
+}
+
 /**
  * The strings by which a source may reach a member, with their token index: `api["createPet"]`, and every string that
  * is a name where a member is called by a computed key (`api[operation](body)`).

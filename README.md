@@ -526,9 +526,14 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   type has neither: a primitive, an array, or an object type, enum or union of literals that the sources or the
   generated client declare once. `any`, `unknown`, a type parameter, an alias such as `Maybe<T>` and a type name
   declared in two places prove nothing, and neither does a type imported from an installed package (`User` of
-  `firebase/auth` next to the client's own `User`) or a name the same file also destructures, catches or imports; a type `z.infer`/`z.output`/`z.input<typeof s>` of a local `s = z.object({ ... })` counts, also
+  `firebase/auth` next to the client's own `User`) or a name the same file
+  also destructures, catches, imports or writes to (`days = x`, `delete form.days`); a type `z.infer`/`z.output`/`z.input<typeof s>` of a local `s = z.object({ ... })` counts, also
   through `s = base.superRefine(...)` (or `refine`, `strict`, `strip`, `passthrough`, `describe`) of such a schema, its
   members read from the schema: no `.optional()`/`.nullable()`/`.nullish()`, and for `z.input` no `.default()`).
+  The `const` or the parameter that carries the body must reach the call as it is: in its scope the reader allows only
+  the call itself, reads of its members, a shallow copy (`{ ...body }`), a test (`if (!body)`), `console.*` and
+  `JSON.stringify`. A member written or deleted, another name for it, or a call that gets it (`removeEmpty(body)`)
+  keeps the class.
   Then the finding is `safe`, reason `always sent non-null by the call sites of ...`, with the
   literals as evidence. A spread, an argument or value the reader cannot follow, or the client function passed
   around uncalled keeps the class, and the message says where the reader stopped, e.g. `(client-usage: cannot
@@ -536,7 +541,8 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   called by <hook> of the generated client` (and the sources use that hook or wrapper), `<function> is used
   without a call at <file:line>`, `<function> also occurs in <file> where the reader reads no code` (a template hole, or
   JSX the scanner lost its way in), `cannot follow the body argument at <file:line>`, `cannot follow <param> past
-  <function> (<file:line>)` `cannot prove <expr> non-null at <file:line>` or `cannot read all of the code at <file:line>`
+  <function> (<file:line>)`, `<name> may be changed at <file:line>`, `cannot prove <expr> non-null at <file:line>` or
+  `cannot read all of the code at <file:line>`
   (the reader knows no JSX, so a file where JSX text may hide code, as after the apostrophe of `Don't` or a lone bracket,
   proves nothing). That line is added as evidence, and
   the JSON report carries `reclassifyAttempt: { reason, stoppedAt }`. The generated client is never read as client
