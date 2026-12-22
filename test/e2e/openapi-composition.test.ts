@@ -230,10 +230,10 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on composed types
 
     it("is a break when its type changes on the way", async () => {
       const retyped = types({ ...above, shared: { "id!": text, "amount!": text } });
-      expect(await getBreaks(MAPPING, "request", below, retyped)).toContain("new-required-request-property");
-      expect(await getBreaks(MAPPING, "response", below, retyped)).toContain(
-        "response-required-property-removed",
-      );
+      expect(await getBreaks(MAPPING, "request", below, retyped)).toEqual(["request-property-type-changed"]);
+      expect(await getBreaks(MAPPING, "response", below, retyped)).toEqual([
+        "response-property-type-changed",
+      ]);
     });
   });
 

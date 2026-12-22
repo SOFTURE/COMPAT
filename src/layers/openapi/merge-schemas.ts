@@ -1,0 +1,147 @@
+import { isDeepStrictEqual } from "node:util";
+import { isRecord, type Schema } from "./schema-document.js";
+
+/** What several schemas say together about one value that has to match all of them. */
+export type MergedSchema = {
+  /** Everything that is not listed below, as the schemas write it. */
+  keywords: Schema;
+  isNullable: boolean;
+  properties: Map<string, unknown[]>;
+  required: Set<string>;
+  items: unknown[];
+  /** The schemas of the values of a map. */
+  values: unknown[];
+};
+
+/** Words that only document a schema: the first schema that has one wins. */
+const DOCUMENTATION =
+  /^(?:title|description|examples?|default|externalDocs|xml|deprecated|\$comment|\$id|\$schema|\$anchor|x-.*)$/;
+const LOWEST = new Set(["maximum", "exclusiveMaximum", "maxLength", "maxItems", "maxProperties"]);
+const HIGHEST = new Set(["minimum", "exclusiveMinimum", "minLength", "minItems", "minProperties"]);
+const FLAGS = new Set(["readOnly", "writeOnly", "uniqueItems"]);
+
+export const isDocumentation = (keyword: string) => DOCUMENTATION.test(keyword);
+
+const toList = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
+
+/** Whether a schema says anything about the value, beyond documentation and that it may be `null`. */
+export function isConstraining(schema: Schema): boolean {
+  return Object.keys(schema).some((keyword) => keyword !== "nullable" && !isDocumentation(keyword));
+}
+
+export function allowsNull(schema: Schema): boolean {
+  if (schema.nullable === true || toList(schema.type).includes("null")) return true;
+  return schema.type === undefined && Array.isArray(schema.enum) && schema.enum.includes(null);
+}
+
+/** Merges schemas without `$ref`, `allOf`, `oneOf` and `anyOf`; `undefined` when two of them cannot be combined. */
+export function mergeSchemas(schemas: Schema[]): MergedSchema | undefined {
+  const merged: MergedSchema = {
+    keywords: {},
+    isNullable: false,
+    properties: new Map(),
+    required: new Set(),
+    items: [],
+    values: [],
+  };
+  const [outer] = schemas;
+  const constraining = schemas.filter(isConstraining);
+  // A generator writes a nullable reference as `nullable: true` beside the `allOf`; between the others all must allow it.
+  merged.isNullable =
+    (outer !== undefined && allowsNull(outer)) || (constraining.length > 0 && constraining.every(allowsNull));
+  for (const schema of schemas) {
+    for (const [keyword, value] of Object.entries(normalizeBounds(schema))) {
+      if (!addKeyword(merged, keyword, value)) return undefined;
+    }
+  }
+  const { keywords } = merged;
+  if (keywords.type === undefined) {
+    const type = inferType(merged);
+    if (type !== undefined) keywords.type = type;
+  }
+  return merged;
+}
+
+/** `exclusiveMinimum: true` beside `minimum: 1` (OpenAPI 3.0) as `exclusiveMinimum: 1` (3.1). */
+function normalizeBounds(schema: Schema): Schema {
+  let result = schema;
+  for (const [flag, bound] of [
+    ["exclusiveMinimum", "minimum"],
+    ["exclusiveMaximum", "maximum"],
+  ] as const) {
+    if (typeof schema[flag] !== "boolean") continue;
+    const { [flag]: isExclusive, [bound]: limit, ...rest } = result;
+    result = limit === undefined ? rest : { ...rest, [isExclusive === true ? flag : bound]: limit };
+  }
+  return result;
+}
+
+function addKeyword(merged: MergedSchema, keyword: string, value: unknown): boolean {
+  const { keywords, properties, required, items, values } = merged;
+  switch (keyword) {
+    case "nullable":
+      return true;
+    case "properties":
+      if (!isRecord(value)) return false;
+      for (const [name, schema] of Object.entries(value)) {
+        properties.set(name, [...(properties.get(name) ?? []), schema]);
+      }
+      return true;
+    case "required":
+      for (const name of toList(value)) required.add(String(name));
+      return true;
+    case "items":
+      items.push(value);
+      return true;
+    case "additionalProperties":
+      // oasdiff does not compare whether an object is closed, and closed parts of one type exclude each other.
+      if (typeof value !== "boolean") values.push(value);
+      return true;
+    case "type":
+      return addType(keywords, value);
+    case "enum":
+      return addEnum(keywords, value);
+  }
+  const known = keywords[keyword];
+  if (known === undefined || isDocumentation(keyword)) keywords[keyword] = known ?? value;
+  else if (FLAGS.has(keyword)) keywords[keyword] = known === true || value === true;
+  else if (LOWEST.has(keyword)) keywords[keyword] = Math.min(Number(known), Number(value));
+  else if (HIGHEST.has(keyword)) keywords[keyword] = Math.max(Number(known), Number(value));
+  else return isDeepStrictEqual(known, value);
+  return true;
+}
+
+function addType(keywords: Schema, value: unknown): boolean {
+  const types = toList(value).filter((type) => type !== "null");
+  if (types.length === 0) return true;
+  const known = keywords.type === undefined ? types : toList(keywords.type);
+  const isAllowed = (type: unknown, by: unknown[]) =>
+    by.includes(type) || (type === "integer" && by.includes("number"));
+  const shared = [
+    ...new Set([
+      ...types.filter((type) => isAllowed(type, known)),
+      ...known.filter((type) => isAllowed(type, types)),
+    ]),
+  ];
+  if (shared.length === 0) return false;
+  keywords.type = shared.length === 1 ? shared[0] : shared;
+  return true;
+}
+
+function addEnum(keywords: Schema, value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  // `null` in the list says again that the value is nullable.
+  const values = value.filter((item) => item !== null);
+  const known = keywords.enum;
+  const shared = Array.isArray(known) ? known.filter((item) => values.includes(item)) : values;
+  if (shared.length === 0) return value.includes(null) && known === undefined;
+  keywords.enum = shared;
+  return true;
+}
+
+function inferType({ keywords, properties, required, items, values }: MergedSchema): string | undefined {
+  if (properties.size > 0 || required.size > 0 || values.length > 0) return "object";
+  if (items.length > 0) return "array";
+  const listed = Array.isArray(keywords.enum) ? keywords.enum : [];
+  return listed.length > 0 && listed.every((item) => typeof item === "string") ? "string" : undefined;
+}

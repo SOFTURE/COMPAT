@@ -2,17 +2,21 @@ import { main } from "../../src/main.js";
 import { createRepo, writeRepoFile } from "./git-repo.js";
 import { createIo } from "./stub-layer.js";
 
-type OpenapiRun = { findings: { id: string; class: string; message: string }[]; notes: string[] };
+type OpenapiFinding = { id: string; class: string; message: string; evidence: { line?: number }[] };
 
-/** Runs the `openapi` layer of the CLI on one API whose spec differs between two commits. */
+type OpenapiRun = { findings: OpenapiFinding[]; notes: string[] };
+
+const toText = (spec: object | string) => (typeof spec === "string" ? spec : JSON.stringify(spec));
+
+/** Runs the `openapi` layer of the CLI on one API whose spec differs between two commits; a string is a YAML spec. */
 export async function compareOpenapiSpecs(
-  base: object,
-  revision: object,
+  base: object | string,
+  revision: object | string,
   oasdiffPath: string,
 ): Promise<OpenapiRun> {
   const repo = createRepo([
-    { files: { "api.json": JSON.stringify(base) }, tag: "2.2.4" },
-    { files: { "api.json": JSON.stringify(revision) }, tag: "2.3.4" },
+    { files: { "api.json": toText(base) }, tag: "2.2.4" },
+    { files: { "api.json": toText(revision) }, tag: "2.3.4" },
   ]);
   try {
     const api = { name: "api", source: { kind: "file", path: "api.json" } };

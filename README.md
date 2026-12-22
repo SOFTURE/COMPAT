@@ -295,28 +295,33 @@ check` needs no flags once they are set; a base or revision set in neither place
 Compares the OpenAPI spec of each API at both refs with `oasdiff changelog`. oasdiff levels map to classes: error →
 `breaking`, warning → `needs-action`, info → `safe`; the removal of a deprecated operation or parameter and a new
 security requirement are info for oasdiff but `needs-action` here, because a client that still calls it fails (with
-`client-usage` the finding turns `safe` when no live client does). When the refs declare different OpenAPI versions
-(3.0 and 3.1), both are brought to the newer one first (`--auto-upgrade`), so `nullable: true` and `type: [string,
-"null"]` compare as equal; a nullable `$ref` that the two versions wrap differently (`oneOf`) is still reported and
-may need an `accept` entry. A breaking change inside an `allOf` (an inherited DTO, a wrapped reference), which oasdiff
-lowers to a warning, stays `breaking` when it is still there for the operation with every `allOf` merged; a property
-that only moved between a class and its base class is not, also when the endpoint names the base class.
+`client-usage` the finding turns `safe` when no live client does).
+
+oasdiff compares the specs twice: as they are written, and with their types resolved, which is what the findings of an
+operation show. Resolved means that every reference and `allOf` is merged, a nullable reference is the type behind it
+(whether the spec writes `nullable: true` beside an `allOf` or a `oneOf`, or a `null` branch), and the two types of one
+place are compared whatever they are called. So a break inside an inherited DTO or a wrapped reference is `breaking`, a
+property that only moved between a class and its base class or a type that only got another name is not, and specs that
+declare different OpenAPI versions (3.0 and 3.1) compare as equal when they say the same. A break of the written specs is
+left out only when every schema of that request or response could be resolved; two unions in one `allOf`, parts that
+contradict each other and references to other files stay as they are written, and their breaks stay `breaking`.
 
 Types that a base type names in `discriminator.mapping` (inheritance as .NET generators write it) are compared as if
 the base type listed them in a `oneOf`, also where an endpoint uses a class in the middle of the hierarchy. What counts
-for a client is the discriminator key, not the schema name: a type that got another name under the same key is no
-break, its other changes are reported, and the same type under another key is `breaking`. A type that is new under such
-a base type in a response is `needs-action`; in a `oneOf` that the spec writes itself it keeps the level oasdiff gives
-it (`breaking`). A type in a `oneOf` without a key is taken for a renamed one only when its content is the same; one
-that also changed counts as removed and added (`breaking`), because nothing in the spec connects the two.
+for a client is the discriminator key, not the schema name: a type that got another name under the same key, or a class of
+its own where two unions shared one, is no break, its other changes are reported, and the same type under another key is
+`breaking`. A type that is new under such a base type in a response is `needs-action`; in a `oneOf` that the spec writes
+itself it keeps the level oasdiff gives it (`breaking`), and so does a type that takes the place of the whole union. A type
+in a `oneOf` without a key is taken for a renamed one only when its content is the same; one that also changed counts as
+removed and added (`breaking`), because nothing in the spec connects the two.
 
 A client can also use a base type itself, unless it is abstract, and then a required property that moved to or from its
 derived classes is a break. The tool takes the base type for a value of its own when the mapping names it, when the
 discriminator property is not required, or when the spec comes from NSwag and has no `x-abstract: true`.
 
-All this works for JSON specs; for a YAML spec a renamed type in a `oneOf` stays `breaking`, and a note says that types
-named only in a mapping were not compared. A note also names a base type whose derived types only one of the specs
-lists, since they cannot be compared either.
+A note names a base type whose derived types only one of the specs lists, since they cannot be compared. Another note
+says when oasdiff could not compare the resolved types; the findings are then those of the written specs. Findings carry
+the line of a YAML spec; for a JSON spec oasdiff gives none.
 
 Parameters declared for a whole path count for each of its operations (`--flatten-params`).
 

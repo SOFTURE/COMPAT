@@ -419,8 +419,14 @@ ${required.includes("at") ? "        at: { type: string }\n" : ""}    Dog:
       const getOneOf = async (base: Schema, revision: Schema) =>
         (await compare(base, revision)).filter((finding) => finding.includes("one-of"));
       const one = payments({ Card: CARD });
-      expect(await getOneOf(payments(both), one)).toEqual(["request-body-one-of-removed breaking"]);
-      expect(await getOneOf(one, payments(both))).toEqual(["response-property-one-of-added needs-action"]);
+      expect(await getOneOf(payments(both), one)).toEqual([
+        "request-body-one-of-removed breaking",
+        "response-property-one-of-removed safe",
+      ]);
+      expect(await getOneOf(one, payments(both))).toEqual([
+        "response-property-one-of-added needs-action",
+        "request-body-one-of-added safe",
+      ]);
     });
 
     it("reports a change of the base type once per operation side, and nothing when nothing changed", async () => {

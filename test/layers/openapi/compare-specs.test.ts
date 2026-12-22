@@ -37,9 +37,9 @@ beforeEach(async () => {
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
-const compare = () =>
+const compare = (path = oasdiff ?? "oasdiff") =>
   compareSpecs({
-    oasdiff: { path: oasdiff ?? "oasdiff", version: "", source: "path" },
+    oasdiff: { path, version: "", source: "path" },
     baseFile: at("base.json"),
     revisionFile: at("revision.json"),
     env: process.env,
@@ -57,5 +57,19 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("compareSpecs with real oasdiff"
     ]);
     expect(await readFile(at("kept.txt"), "utf8")).toBe("kept");
     expect(await readdir(dir)).toEqual(before);
+  });
+
+  it("keeps the breaks of the written specs when the second comparison fails", async () => {
+    const wrapper = `#!/bin/sh\ncase "$*" in *.softure-compat-*) echo "no such key" >&2; exit 102;; esac\nexec "${oasdiff}" "$@"\n`;
+    await writeFile(at("oasdiff.sh"), wrapper, { mode: 0o755 });
+    const compared = await compare(at("oasdiff.sh"));
+    if (!compared.ok) throw new Error(compared.error);
+    const { changes, isBreak, notes } = compared.value;
+    expect(changes.map((change) => [change.id, change.level, isBreak(change)])).toEqual([
+      ["response-property-type-changed", 2, true],
+    ]);
+    expect(notes).toEqual([
+      "types were compared by their schema names only (oasdiff changelog exited 102: no such key)",
+    ]);
   });
 });

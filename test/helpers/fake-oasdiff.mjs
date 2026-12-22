@@ -22,4 +22,8 @@ if (mode === "garbage") {
   process.stdout.write("not json");
   process.exit(0);
 }
+if (args[0] === "upgrade") {
+  process.stdout.write('{"openapi":"3.2.0","paths":{}}');
+  process.exit(0);
+}
 process.stdout.write(process.env.FAKE_OASDIFF_OUTPUT ?? "[]");
