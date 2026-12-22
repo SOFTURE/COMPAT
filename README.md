@@ -979,9 +979,12 @@ name over all files of a ref (NuGet names case-insensitively). With a lockfile, 
 version the lockfile resolves, so `npm update` that moves `^4.1.0` from 4.1.0 to 4.9.0 in the lockfile only is
 reported, and a `watch` package installed only as a dependency of another one is reported when its version changes
 (the message says `resolved from lockfile` or `transitive, resolved from lockfile`; evidence points at the
-lockfile entry). Other transitive packages are not read. When a lockfile resolves a package at a ref, its declared
-versions at that ref are not compared. Without a lockfile, or with `lockfiles: false` on a source, a range compares
-by its lower bound (`^1.2.3`, `[1.2,2.0)`). When projects declare several versions of one package, a version that went down anywhere is a
+lockfile entry). Other transitive packages are not read. A lockfile speaks for its own project only: when it resolves
+a package at a ref, the versions declared by the manifest it locks (the `package.json` it installs, the MSBuild files
+in the folder of the `packages.lock.json`) are not compared at that ref. A project without a lockfile, and a
+`Directory.Packages.props` in another folder, still compare by what they declare, so an upgrade there is reported
+even when another project locks the same package. Without a lockfile, or with `lockfiles: false` on a source, a
+range compares by its lower bound (`^1.2.3`, `[1.2,2.0)`). When projects declare several versions of one package, a version that went down anywhere is a
 downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class. The
 layer fails when no dependency file matches at either ref, a `package.json` is not valid JSON, or a lockfile cannot
 be read or has a version this list does not support (set `lockfiles: false` on the source to skip lockfiles).
