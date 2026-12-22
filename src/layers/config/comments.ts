@@ -5,9 +5,12 @@ export type CommentStyle = (typeof COMMENT_STYLES)[number];
 /**
  * Replaces comments with spaces, keeping every newline, so offsets and line numbers of the
  * result match the input. `hash`: `#` at the start of a line or after whitespace. `slash`: `//`
- * to the end of the line and `/* ... *\/`. Markers inside `"` or `'` strings are kept. A backslash
- * escapes inside `"` strings, and inside `'` only for `slash` (YAML single quotes have no escapes).
- * The string state resets at each line end, so an unbalanced apostrophe affects one line only.
+ * to the end of the line and `/* ... *\/`. Markers inside `"` or `'` strings are kept, and for
+ * `slash` also inside a template literal (`` `https://${HOST}/api` ``) and in a URL written without
+ * quotes (`amqp://host/queue`). A backslash escapes inside `"` strings, and inside `'` only for
+ * `slash` (YAML single quotes have no escapes). The state of a `"` or `'` string resets at each line
+ * end, so an unbalanced apostrophe affects one line only; a template literal spans lines. Text is
+ * only ever kept in doubt, never blanked: a kept comment can add a match, a blanked string would hide one.
  */
 export function stripComments(text: string, style: CommentStyle): string {
   if (style === "none") return text;
@@ -17,7 +20,7 @@ export function stripComments(text: string, style: CommentStyle): string {
   for (let index = 0; index < chars.length; index += 1) {
     const char = chars[index] as string;
     if (char === "\n") {
-      quote = null;
+      if (quote !== "`") quote = null;
       continue;
     }
     if (isInBlockComment) {
@@ -38,14 +41,14 @@ export function stripComments(text: string, style: CommentStyle): string {
       else if (char === quote) quote = null;
       continue;
     }
-    if (char === '"' || char === "'") {
+    if (char === '"' || char === "'" || (char === "`" && style === "slash")) {
       quote = char;
       continue;
     }
     const isLineComment =
       style === "hash"
         ? char === "#" && (index === 0 || /\s/.test(chars[index - 1] as string))
-        : char === "/" && chars[index + 1] === "/";
+        : char === "/" && chars[index + 1] === "/" && chars[index - 1] !== ":";
     if (isLineComment) {
       index = blankToLineEnd(chars, index) - 1;
       continue;
