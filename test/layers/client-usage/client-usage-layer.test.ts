@@ -81,6 +81,19 @@ beforeAll(() => {
       },
       tag: "app-9",
     },
+    {
+      files: {
+        "app/client.ts": `export * from "./owners.js";\n${CLIENT}`,
+        "app/owners.ts": 'export const listOwners = () => fetch("/api/owners", { method: "GET" });\n',
+        "app/models/index.ts": "export interface Pet { path: string }\n",
+        "app/typed.ts": `export * from "./models"\nexport type { Pet } from "./models";\n${CLIENT}`,
+        "app/deep.ts": `export * from "./barrel";\n${CLIENT}`,
+        "app/barrel/index.ts": 'export { listOwners } from "../owners";\n',
+        "app/gone.ts": `export * from "./generated";\n${CLIENT}`,
+        "app/user.ts": `import { listOwners } from "./owners";\n${CLIENT}`,
+      },
+      tag: "app-10",
+    },
   ]);
 });
 afterAll(() => repo.cleanup());
@@ -93,6 +106,35 @@ const openapi: LayerResult = {
   ],
   notes: [],
 };
+
+it("fails a client that passes on the requests of a file nobody reads", async () => {
+  const read = (path: string, clients: string[] = []) =>
+    clientUsageLayer.run({
+      config: clientUsageConfigSchema.parse({
+        clients: [path, ...clients].map((file, index) => ({
+          name: `client-${index}`,
+          api: "b2c",
+          refs: ["app-10"],
+          generatedClient: { kind: "typescript", path: file },
+        })),
+      }),
+      base: {} as RefTree,
+      revision: {} as RefTree,
+      repoDir: repo.dir,
+      tempDir: tmpdir(),
+      env: process.env,
+      log: () => {},
+      results: [openapi],
+    });
+  const failed = await read("app/client.ts");
+  expect(failed.status === "failed" && failed.error).toBe(
+    'client "client-0": app-10: app/client.ts passes on the requests of app/owners.ts, which is not read; its operations would count as not called',
+  );
+  for (const path of ["app/deep.ts", "app/gone.ts"]) expect((await read(path)).status).toBe("failed");
+  expect((await read("app/client.ts", ["app/owners.ts"])).status).toBe("ran");
+  expect((await read("app/typed.ts")).status).toBe("ran");
+  expect((await read("app/user.ts")).status).toBe("ran");
+});
 
 function run(
   client: Record<string, unknown>,

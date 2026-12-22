@@ -54,6 +54,18 @@ describe("classifyKeys", () => {
     ]);
   });
 
+  it("does not call a key new that only a new file reads", () => {
+    const tag = { key: "TAG", line: 3, default: null };
+    const findings = classify(
+      index(tag),
+      index(tag, { ...tag, path: "docker-compose.worker.yml" }),
+      new Set([getFileId("compose", "docker-compose.yml")]),
+    );
+    expect(summary(findings)).toEqual(["TAG config-key-added-required needs-action"]);
+    expect(findings[0]?.message).toContain("next to where the base reads the key");
+    expect(findings[0]?.message).not.toContain("new key");
+  });
+
   it("reports a new key that has a default everywhere as safe", () => {
     const findings = classify(index(), index({ key: "Timeout", line: 3, default: "30" }));
     expect(summary(findings)).toEqual(["Timeout config-key-added-optional safe"]);

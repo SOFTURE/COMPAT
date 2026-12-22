@@ -623,8 +623,8 @@ colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole 
 A hole that no parameter of a function fills (`` `/api/${VERSION}/pets` ``) also stands for a literal segment.
 A client that never writes a path with its parameter may write a value there: `/api/settings/theme` then counts for
 `/api/settings/{key}`, and `/api/v1/pets` for `/api/v{version}/pets`.
-It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent or
-yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
+It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent,
+yields no operation or passes on the requests of another file (`export * from "./pets"`), a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
 `axios.get("api/pets")`, or `api.get("pets")` of a client made with axios, ky or got) the reader could not turn into an operation, or `sources` that match no file fail the layer
 and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
 characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read, or may be
@@ -1262,7 +1262,8 @@ with `service` reads that compose `environment` at each ref (`Shop__BaseUrl` set
 That gives `outbound-added Shop:BaseUrl` with the message `outbound call through config key Shop:BaseUrl
 (SHOP_BASE_URL at deploy via Shop__BaseUrl of compose service api; file default api-shop-dev.example.com) is new in the
 revision`, and the file line and the compose entry as evidence. A new file default under a key the deploy sets gives
-no finding, since production does not call it. The finding's topic is the variable the compose value interpolates
+no finding, since production does not call it. A value the compose file writes out (`Shop__BaseUrl:
+https://api.example.com`) is what production calls, so another one in the revision is `outbound-added` too. The finding's topic is the variable the compose value interpolates
 (`SHOP_BASE_URL`), or the key in upper snake case, so the Markdown report shows it in one entry with the `config`
 finding of the same key. Only the compose service is read; a key set elsewhere in the deploy (an Ansible role, a
 vault) is not seen, and its target stays the file's host.

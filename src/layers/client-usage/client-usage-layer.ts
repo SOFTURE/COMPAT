@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { openRefTree, type RefTree } from "../../git/ref-tree.js";
 import type { Finding, LayerResult } from "../../model/finding.js";
 import { formatResolvers, resolveRefList } from "../../resolve/ref-list.js";
@@ -14,7 +15,12 @@ import {
 import { type BranchTarget, findEnumBranches } from "./find-enum-branches.js";
 import type { SourceFile } from "./find-sent-literals.js";
 import { readClientPackages } from "./module-names.js";
-import { readIdentifiers, readMemberUses, readTypescriptClient } from "./read-typescript-client.js";
+import {
+  readIdentifiers,
+  readMemberUses,
+  readPassedOnModules,
+  readTypescriptClient,
+} from "./read-typescript-client.js";
 import { type ClientRefUsage, formatRefs, isCalled, refineFindings } from "./refine.js";
 import { findExposedFindings, getBranchKey, refineExposedFindings, toBranchTarget } from "./refine-enums.js";
 import { isRollbackCandidate, refineRollbackFindings } from "./refine-rollback.js";
@@ -65,7 +71,10 @@ export const clientUsageLayer = defineLayer({
     }
     const rollbackUsages: ClientRefUsage[] = [];
     for (const client of getRollbackClients(context.config.clients, openapiFindings ?? [])) {
-      const read = await readClientRef(context.revision, client, []);
+      const read = await readClientRef(context.revision, client, {
+        targets: [],
+        clientPaths: listClientPaths(context.config.clients),
+      });
       if (!read.ok) {
         errors.push(`client "${client.name}" at revision ${context.revision.ref}: ${read.error}`);
         continue;
@@ -174,7 +183,10 @@ async function readClient(
           : `${resolver} resolved to ${ref} (${commit ?? ref}), which is not in the local clone`;
       return err(`${cause}; fetch the client refs (actions/checkout with fetch-depth: 0)`);
     }
-    const usage = await readClientRef(tree.value, client, targets);
+    const usage = await readClientRef(tree.value, client, {
+      targets,
+      clientPaths: listClientPaths(context.config.clients),
+    });
     if (!usage.ok) return err(`${ref}: ${usage.error}`);
     usages.push(usage.value.usage);
     notes.push(...usage.value.notes);
@@ -191,10 +203,60 @@ async function readClient(
   return ok({ usages, notes });
 }
 
+type RefReadOptions = {
+  targets: BranchTarget[];
+  /** The generated clients of the configuration, each of which is read on its own. */
+  clientPaths: ReadonlySet<string>;
+};
+
+const listClientPaths = (clients: readonly ClientConfig[]) =>
+  new Set(clients.map((client) => client.generatedClient.path));
+
+const MODULE_ENDINGS = [
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".d.ts",
+  ".js",
+  ".mjs",
+  "/index.ts",
+  "/index.d.ts",
+  "/index.js",
+];
+
+/**
+ * The first module whose exports the client at `path` passes on, directly or through others, and that holds requests
+ * of its own or is not there; `undefined` when all of them only declare types and values.
+ */
+async function findPassedOnRequests(
+  tree: RefTree,
+  { path, text, clientPaths }: { path: string; text: string; clientPaths: ReadonlySet<string> },
+  seen: Set<string> = new Set([path]),
+): Promise<Result<string | undefined>> {
+  for (const specifier of readPassedOnModules(text)) {
+    const module = posix.join(posix.dirname(path), specifier).replace(/(?:\.d)?\.[cm]?[jt]sx?$/, "");
+    let found: { path: string; text: string } | undefined;
+    for (const ending of MODULE_ENDINGS) {
+      const read = await tree.readFile(`${module}${ending}`);
+      if (!read.ok) return read;
+      if (read.value === null) continue;
+      found = { path: `${module}${ending}`, text: read.value };
+      break;
+    }
+    if (found === undefined) return ok(module);
+    if (seen.has(found.path) || clientPaths.has(found.path)) continue;
+    seen.add(found.path);
+    if (readTypescriptClient(found.text).operations.length > 0) return ok(found.path);
+    const inner = await findPassedOnRequests(tree, { ...found, clientPaths }, seen);
+    if (!inner.ok || inner.value !== undefined) return inner;
+  }
+  return ok(undefined);
+}
+
 async function readClientRef(
   tree: RefTree,
   client: ClientConfig,
-  targets: BranchTarget[],
+  { targets, clientPaths }: RefReadOptions,
 ): Promise<Result<{ usage: ClientRefUsage; notes: string[] }>> {
   const path = client.generatedClient.path;
   const text = await tree.readFile(path);
@@ -209,6 +271,13 @@ async function readClientRef(
     // An unread request would count as "not called" and turn its findings safe: fail closed instead.
     return err(
       `${model.unreadUrls.length} request URL(s) in ${path} could not be read, first "${firstUnread.text}" at line ${firstUnread.line}; their operations would count as not called`,
+    );
+  }
+  const passedOn = await findPassedOnRequests(tree, { path, text: text.value, clientPaths });
+  if (!passedOn.ok) return passedOn;
+  if (passedOn.value !== undefined) {
+    return err(
+      `${path} passes on the requests of ${passedOn.value}, which is not read; its operations would count as not called`,
     );
   }
   const notes = model.operations

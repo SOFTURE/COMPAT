@@ -13,6 +13,8 @@ export type DeployOverride = {
   service: string;
   /** `SHOP_BASE_URL` for `Shop__BaseUrl=${SHOP_BASE_URL}`; empty for a literal or pass-through value. */
   variables: string[];
+  /** The normalized target of a value that is written out, which is what production calls. */
+  target?: string;
   evidence: Evidence;
 };
 
@@ -23,6 +25,13 @@ export function getInterpolatedVariables(value: string | null): string[] {
     .map((match) => match[1])
     .filter((name): name is string => name !== undefined);
   return [...new Set(names)];
+}
+
+/** The target of a compose value that interpolates nothing; `undefined` for any other value. */
+function getWrittenTarget(value: string | null): string | undefined {
+  if (value === null || getInterpolatedVariables(value).length > 0) return undefined;
+  const target = normalizeTarget(value);
+  return target.ok && target.value !== "" ? target.value : undefined;
 }
 
 /**
@@ -47,10 +56,12 @@ export async function readDeployOverrides(
     for (const variable of variables) {
       const id = getDeployKeyId(variable.key);
       if (overrides.has(id)) continue;
+      const target = getWrittenTarget(variable.value);
       overrides.set(id, {
         key: variable.key,
         service,
         variables: getInterpolatedVariables(variable.value),
+        ...(target === undefined ? {} : { target }),
         evidence: { side: tree.side, ref: tree.ref, commit: tree.commit, path, line: variable.line },
       });
     }

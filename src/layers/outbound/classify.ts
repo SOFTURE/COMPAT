@@ -38,10 +38,12 @@ function getSubject(id: string, declaration: TargetDeclaration): string {
   return declaration.kind === "deployed-key" ? declaration.key : id;
 }
 
-/** `SHOP_BASE_URL at deploy via Shop__BaseUrl of compose service api`; `set at deploy` for a literal value. */
+/** `SHOP_BASE_URL at deploy via Shop__BaseUrl of compose service api`; `set to crm.example.com at deploy` for a literal. */
 function describeDeploy(deploy: DeployOverride): string {
   const variables =
-    deploy.variables.length > 0 ? `${deploy.variables.join(", ")} at deploy` : "set at deploy";
+    deploy.variables.length > 0
+      ? `${deploy.variables.join(", ")} at deploy`
+      : `set${deploy.target === undefined ? "" : ` to ${deploy.target}`} at deploy`;
   return `${variables} via ${deploy.key} of compose service ${deploy.service}`;
 }
 

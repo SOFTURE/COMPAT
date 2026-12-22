@@ -1317,6 +1317,18 @@ export function readTypescriptClient(text: string): ClientModel {
   };
 }
 
+/** The relative modules whose exports a source passes on: `./pets` of `export * from "./pets"`. */
+export function readPassedOnModules(text: string): string[] {
+  const { tokens } = scan(text);
+  return tokens.flatMap((token, index) => {
+    if (token.kind !== "string" || !/^\.\.?\//.test(token.text) || tokens[index - 1]?.text !== "from")
+      return [];
+    let start = index - 2;
+    while (start >= 0 && !["export", "import", ";"].includes(tokens[start]?.text ?? "")) start--;
+    return tokens[start]?.text === "export" ? [token.text] : [];
+  });
+}
+
 const WORD = /(?<![\w$\u00c0-\uffff])[A-Za-z_$\u00c0-\uffff][\w$\u00c0-\uffff]*/g;
 /** Characters that JSX or code between two stray quotes always holds, and a plain text or key does not. */
 const CODE_IN_STRING = /[<>{}()]/;
