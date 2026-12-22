@@ -1,4 +1,4 @@
-import { getMapping, isRecord, SCHEMA_REF, type SchemaDocument } from "./schema-document.js";
+import { getMapping, isRecord, SCHEMA_REF, type SchemaDocument, type Schemas } from "./schema-document.js";
 
 /** Base name to revision name. */
 export type Renames = ReadonlyMap<string, string>;
@@ -44,8 +44,8 @@ function groupBy(names: string[], getLabels: (name: string) => string[]): Map<st
 
 /**
  * The components that only changed their name, which no client can see. A pair is a component gone from the base and
- * one new in the revision that a discriminator names with the same key, or that have the same content once the pairs
- * found so far are taken into account.
+ * one new in the revision that a discriminator names with the same key, that are base types of the same keys, or
+ * that have the same content once the pairs found so far are taken into account.
  */
 export function findRenames(base: SchemaDocument, revision: SchemaDocument): Renames {
   const from = base.components.schemas;
@@ -64,12 +64,14 @@ export function findRenames(base: SchemaDocument, revision: SchemaDocument): Ren
   };
   const getKeys = (keyed: Map<string, Set<string>>) => (name: string) =>
     [...keyed].flatMap(([key, names]) => (names.has(name) ? [key] : []));
+  const getOwnKeys = (schemas: Schemas) => (name: string) => [...getMapping(schemas[name], schemas).keys()];
   addPairs(
     pairByLabel(
       groupBy(gone, getKeys(getKeyedNames(base))),
       groupBy(added, getKeys(getKeyedNames(revision))),
     ),
   );
+  addPairs(pairByLabel(groupBy(gone, getOwnKeys(from)), groupBy(added, getOwnKeys(to))));
   // A pair can make the types that use it equal too, so this repeats until nothing new is found.
   for (let known = -1; known < renames.size; ) {
     known = renames.size;

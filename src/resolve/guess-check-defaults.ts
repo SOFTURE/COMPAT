@@ -10,12 +10,14 @@ type CheckGuess = { base: string; revision: string; reason: string };
 type GuessCheckDefaultsOptions = { repoDir: string; env: NodeJS.ProcessEnv; fetch?: FetchFn };
 
 const DEPLOYMENTS_PAGE_SIZE = 100;
+/** GitHub Pages deploys to this environment; a static site is never the server to compare. */
+const PAGES_ENVIRONMENT = "github-pages";
 
 const deploymentsSchema = z.array(z.object({ id: z.number(), environment: z.string() }));
 
 /**
- * Environments whose newest deployment in the page is currently successful, most recent first, at most two.
- * Deployments come newest first, so one status call per environment is enough.
+ * Environments whose newest deployment in the page is currently successful, most recent first, at most two, without
+ * GitHub Pages. Deployments come newest first, so one status call per environment is enough.
  */
 async function findDeployedEnvironments(context: GitHubContext): Promise<Result<string[]>> {
   const deployments = await getRepoJson(
@@ -24,7 +26,7 @@ async function findDeployedEnvironments(context: GitHubContext): Promise<Result<
     deploymentsSchema,
   );
   if (!deployments.ok) return deployments;
-  const seen = new Set<string>();
+  const seen = new Set<string>([PAGES_ENVIRONMENT]);
   const deployed: string[] = [];
   for (const deployment of deployments.value) {
     if (seen.has(deployment.environment)) continue;

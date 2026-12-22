@@ -291,6 +291,25 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on composed types
     ]);
   });
 
+  it("compares the derived types of a base type that got another name and another property", async () => {
+    const renamed = { base: "PaymentDto", shared: { "id!": text, note: text } };
+    const retyped = card({ own: { "amount!": whole, "last4!": whole } });
+    const revision = types({ ...renamed, subtypes: [retyped, transfer()] });
+    expect(await getBreaks(MAPPING, "request", types(), types(renamed))).toEqual([]);
+    expect(await getBreaks(MAPPING, "request", types(), revision)).toContain("request-property-type-changed");
+  });
+
+  it("names a base type whose derived types only one spec lists", async () => {
+    const plain = { ...toSpec(MAPPING, types(), "request"), components: { schemas: inheriting(types()) } };
+    const mapped = toSpec(MAPPING, types(), "request");
+    const getNotes = async (base: Schema, revision: Schema) =>
+      (await compareOpenapiSpecs(base, revision, oasdiff ?? "oasdiff")).notes.slice(1);
+    const note = 'API "api": types derived from Payment were not compared: only one spec names them';
+    expect(await getNotes(plain, mapped)).toEqual([note]);
+    expect(await getNotes(mapped, plain)).toEqual([note]);
+    expect(await getNotes(mapped, mapped)).toEqual([]);
+  });
+
   it("takes a type that is new in a recursive hierarchy for an ordinary extension", async () => {
     const tree = (subtypes: Subtype[]) =>
       types({

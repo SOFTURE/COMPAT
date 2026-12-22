@@ -34,6 +34,13 @@ export type AlignedSchemas = {
   classifyAdded(text: string): AddedMember | undefined;
 };
 
+type Alignment = {
+  /** `undefined` when the specs hold nothing oasdiff needs help with. */
+  aligned: AlignedSchemas | undefined;
+  /** Base types that have no counterpart in the other spec, so their derived types are not compared. */
+  unmatched: string[];
+};
+
 /** Names in the aligned documents: every use of a base type, a member of one, a branch of a written `oneOf`. */
 const USE_SUFFIX = "__subtypes";
 const MEMBER_INFIX = "__subtype__";
@@ -55,12 +62,8 @@ function getMemberName(parent: string, { key, name, isListed }: Member): string 
  * Rewrites both specs so that oasdiff, which matches the branches of a `oneOf` by schema name and does not follow a
  * discriminator, compares what a client sees: a type that only changed its name gets one name, the uses of a base
  * type become a `oneOf` of the types it stands for, and a branch that a discriminator announces is known by its key.
- * Returns `undefined` when the specs hold nothing of the kind.
  */
-export function alignSchemas(
-  baseDocument: SchemaDocument,
-  revision: SchemaDocument,
-): AlignedSchemas | undefined {
+export function alignSchemas(baseDocument: SchemaDocument, revision: SchemaDocument): Alignment {
   const renames = findRenames(baseDocument, revision);
   const base = applyRenames(baseDocument, renames);
   const [baseTypes, revisionTypes] = [findHierarchies(base), findHierarchies(revision)];
@@ -68,10 +71,13 @@ export function alignSchemas(
   const from = createRewriter(base, baseTypes, shared);
   const to = createRewriter(revision, revisionTypes, shared);
   const documents = { base: from.rewrite(), revision: to.rewrite() };
-  if (renames.size === 0 && from.names.size === 0 && to.names.size === 0) return undefined;
+  const unmatched = listUnmatched([base, baseTypes], [revision, revisionTypes]);
+  if (renames.size === 0 && from.names.size === 0 && to.names.size === 0) {
+    return { aligned: undefined, unmatched };
+  }
   const names = new Map([...from.names, ...to.names]);
   const added = classifyAddedMembers(from.names, to.names);
-  return {
+  const aligned: AlignedSchemas = {
     ...documents,
     restoreNames: (text) => text.replace(ALIGNED_NAME, (name) => names.get(name) ?? name),
     classifyAdded(text) {
@@ -81,6 +87,22 @@ export function alignSchemas(
       return kinds.length > 0 && kinds.every((kind) => kind === "new-type") ? "new-type" : undefined;
     },
   };
+  return { aligned, unmatched };
+}
+
+type Side = [document: SchemaDocument, hierarchies: Hierarchies];
+
+/**
+ * Base types of one spec that are no base type in the other, although the other has the schema, or has another base
+ * type in its place. One that came or went without a replacement leaves nothing to compare.
+ */
+function listUnmatched(base: Side, revision: Side): string[] {
+  const listOwn = ([, own]: Side, [, other]: Side) => [...own.keys()].filter((name) => !other.has(name));
+  const [gone, added] = [listOwn(base, revision), listOwn(revision, base)];
+  if (gone.length > 0 && added.length > 0) return [...gone, ...added];
+  return [...gone, ...added].filter((name) =>
+    [base, revision].every(([document]) => Object.hasOwn(document.components.schemas, name)),
+  );
 }
 
 /** Members that only the revision has. A branch of a written `oneOf` that is a new type is left to oasdiff. */

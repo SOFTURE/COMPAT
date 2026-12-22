@@ -50,7 +50,11 @@ export async function compareSpecs(changelog: Changelog): Promise<Result<SpecCom
     base === undefined && YAML_MAPPING.test(specs.base) && YAML_MAPPING.test(specs.revision)
       ? ["types named only in a discriminator mapping were not compared (YAML spec)"]
       : [];
-  const aligned = base && revision ? alignSchemas(base, revision) : undefined;
+  const { aligned, unmatched } =
+    base && revision ? alignSchemas(base, revision) : { aligned: undefined, unmatched: [] };
+  if (unmatched.length > 0) {
+    notes.push(`types derived from ${unmatched.join(", ")} were not compared: only one spec names them`);
+  }
   let found: OasdiffChange[] = [];
   if (aligned !== undefined) {
     specs = { base: JSON.stringify(aligned.base), revision: JSON.stringify(aligned.revision) };

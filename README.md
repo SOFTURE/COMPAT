@@ -61,10 +61,11 @@ in. Review the file, adjust it, and remove `"enabled": false` from the layers yo
 existing file unless you pass `--force`.
 
 `init` also writes the refs `check` compares by default (see [Configuration](#configuration)). It reads the
-repository's GitHub deployments (with the token and repository the [resolvers](#finding-the-production-ref) use):
-the two environments with the most recent successful deployments become `base` and `revision`, the one named like
-`prod` being the base, otherwise the one deployed less recently. A single deployed environment is compared with
-`HEAD`. With no successful deployment, or when GitHub cannot be read, it writes `latest-tag` and `HEAD` and says why.
+repository's GitHub deployments (with the token and repository the [resolvers](#finding-the-production-ref) use): the
+two environments with the most recent successful deployments (`github-pages` left out) become `base` and `revision`,
+the one named like `prod` being the base, otherwise the one deployed less recently. A single deployed environment is
+compared with `HEAD`. With no successful deployment, or when GitHub cannot be read, it writes `latest-tag` and `HEAD`
+and says why.
 
 What `init` detects:
 
@@ -314,7 +315,8 @@ derived classes is a break. The tool takes the base type for a value of its own 
 discriminator property is not required, or when the spec comes from NSwag and has no `x-abstract: true`.
 
 All this works for JSON specs; for a YAML spec a renamed type in a `oneOf` stays `breaking`, and a note says that types
-named only in a mapping were not compared.
+named only in a mapping were not compared. A note also names a base type whose derived types only one of the specs
+lists, since they cannot be compared either.
 
 Parameters declared for a whole path count for each of its operations (`--flatten-params`).
 
