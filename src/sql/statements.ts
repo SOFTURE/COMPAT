@@ -254,6 +254,85 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
 }
 
 /**
+ * Words that start a T-SQL statement at the start of a line. Semicolons are optional in T-SQL, so
+ * a line starting with one of them ends the statement before it. `SET` counts only for session
+ * options and variables, so the `SET` clause of an `UPDATE` on its own line does not split it;
+ * `ALTER` and `DROP` count only with an object kind, so an `ALTER TABLE` action on its own line does not.
+ */
+const TSQL_LINE_STATEMENT =
+  /(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|IF|ELSE|WHILE|BEGIN|END|PRINT|DECLARE|EXEC|EXECUTE|RAISERROR|THROW|RETURN|COMMIT|ROLLBACK|GO|CREATE|(?:ALTER|DROP)\s+(?:TABLE|VIEW|PROC|PROCEDURE|FUNCTION|TRIGGER|TYPE|SCHEMA|SEQUENCE|SYNONYM)|SET\s+(?:@|IDENTITY_INSERT\b|NOCOUNT\b|XACT_ABORT\b|ANSI_\w+|QUOTED_IDENTIFIER\b|ARITHABORT\b|LANGUAGE\b|DATEFORMAT\b|DEADLOCK_PRIORITY\b|LOCK_TIMEOUT\b|TRANSACTION\b))\b/iy;
+const CASE_WORD = /(?:CASE|END)\b/iy;
+
+/** Whether the code just before `index`, ignoring whitespace, is the word `THEN` (a `MERGE` clause). */
+function isAfterThen(text: string, index: number): boolean {
+  let end = index;
+  while (end > 0 && /\s/.test(text[end - 1] as string)) end -= 1;
+  return /(?:^|\W)THEN$/i.test(text.slice(Math.max(0, end - 5), end));
+}
+
+/**
+ * Offset of the next T-SQL statement inside `sql` after `from` (a line starting with a statement word,
+ * outside parentheses, quotes and `CASE ... END`, not right after a `MERGE` clause's `THEN`), or -1.
+ * `sql` has no comments (`splitStatements` masks them).
+ */
+export function findNextTsqlStatement(sql: string, from = 0): number {
+  const closers: Record<string, string> = { "'": "'", '"': '"', "[": "]" };
+  let depth = 0;
+  let caseDepth = 0;
+  let isLineStart = false;
+  let index = from;
+  while (index < sql.length) {
+    const char = sql[index] as string;
+    const close = closers[char];
+    if (close !== undefined) {
+      index = scanQuoted({ text: sql, start: index, close });
+      isLineStart = false;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (char === "\n") isLineStart = true;
+      index += 1;
+      continue;
+    }
+    if (isLineStart && depth === 0 && caseDepth === 0) {
+      TSQL_LINE_STATEMENT.lastIndex = index;
+      if (TSQL_LINE_STATEMENT.test(sql) && !isAfterThen(sql, index)) return index;
+    }
+    isLineStart = false;
+    if (char === "(") depth += 1;
+    else if (char === ")") depth -= 1;
+    else if (!/[\w$#@]/.test(sql[index - 1] ?? " ")) {
+      CASE_WORD.lastIndex = index;
+      const word = CASE_WORD.exec(sql)?.[0].toUpperCase();
+      if (word === "CASE") caseDepth += 1;
+      else if (word === "END" && caseDepth > 0) caseDepth -= 1;
+    }
+    index += 1;
+  }
+  return -1;
+}
+
+/**
+ * Splits a T-SQL statement of `splitStatements` further at lines that start another statement, for
+ * scripts without semicolons. A batch that defines a procedure, function, trigger or view stays whole.
+ */
+export function splitTsqlLines(statement: SqlStatement): SqlStatement[] {
+  if (WHOLE_BATCH_STATEMENT.test(statement.sql)) return [statement];
+  const parts: SqlStatement[] = [];
+  let start = 0;
+  let line = statement.line;
+  while (start < statement.sql.length) {
+    const next = findNextTsqlStatement(statement.sql, start);
+    const end = next === -1 ? statement.sql.length : next;
+    const raw = statement.sql.slice(start, end);
+    parts.push({ sql: raw.trimEnd(), line, offset: statement.offset + start });
+    line += raw.split("\n").length - 1;
+    start = end;
+  }
+  return parts;
+}
+
+/**
  * Splits `text` at `separator` where it is outside parentheses, strings, quoted identifiers,
  * comments and dollar quotes. Used for column lists, `VALUES` tuples and `ALTER TABLE` actions.
  */

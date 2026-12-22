@@ -1,7 +1,7 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import type { Finding } from "../../model/finding.js";
 import type { SqlName } from "../../sql/identifiers.js";
-import { type SqlDialect, type SqlStatement, splitStatements } from "../../sql/statements.js";
+import { type SqlDialect, type SqlStatement, splitStatements, splitTsqlLines } from "../../sql/statements.js";
 import {
   describeExplicitIds,
   type ExplicitIds,
@@ -86,6 +86,10 @@ type Walk = { order: number; definedAt: Map<string, number> };
 function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): LocatedMatch[] {
   const identityInsertTables = new Set<string>();
   const located: LocatedMatch[] = [];
+  const visitParts = (statement: SqlStatement, line: number, depth: number): void => {
+    const parts = dialect === "sqlserver" ? splitTsqlLines(statement) : [statement];
+    for (const part of parts) visit(part, line + part.line - statement.line, depth);
+  };
   const visit = (statement: SqlStatement, line: number, depth: number): void => {
     walk.order += 1;
     const defined = getDefinedObject(statement.sql, dialect);
@@ -100,12 +104,12 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
         const nestedLine =
           match.offset === null ? null : line + countNewlines(statement.sql.slice(0, match.offset));
         for (const inner of splitStatements(match.sql, dialect)) {
-          visit(inner, nestedLine === null ? line : nestedLine + inner.line - 1, depth + 1);
+          visitParts(inner, nestedLine === null ? line : nestedLine + inner.line - 1, depth + 1);
         }
       }
     }
   };
-  for (const statement of migration.statements) visit(statement, statement.line, 0);
+  for (const statement of migration.statements) visitParts(statement, statement.line, 0);
   return located;
 }
 

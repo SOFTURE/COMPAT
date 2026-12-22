@@ -7,6 +7,7 @@ import {
 } from "../../sql/identifiers.js";
 import {
   findClosingParen,
+  findNextTsqlStatement,
   maskLiterals,
   type SqlDialect,
   splitStatements,
@@ -108,13 +109,6 @@ const ELSE = /^ELSE\b\s*/i;
 const ELSIF = /^ELS(?:E\s+)?IF\b/i;
 const IF_NOT_EXISTS = /^IF\s+NOT\s+EXISTS\s*\(/i;
 const LOOP_OPENER = /^(?:WHILE|FOR|FOREACH|LOOP)\b/i;
-/**
- * Words that start a T-SQL statement at the start of a line. Semicolons are optional in T-SQL, so
- * a line starting with one of them ends the statement before it. `SET` counts only for session
- * options and variables, so the `SET` clause of an `UPDATE` on its own line does not split it.
- */
-const TSQL_LINE_STATEMENT =
-  /^(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|IF|ELSE|WHILE|BEGIN|END|PRINT|DECLARE|EXEC|EXECUTE|RAISERROR|THROW|RETURN|COMMIT|ROLLBACK|GO|SET\s+(?:@|IDENTITY_INSERT\b|NOCOUNT\b|XACT_ABORT\b|ANSI_\w+|QUOTED_IDENTIFIER\b|ARITHABORT\b|LANGUAGE\b|DATEFORMAT\b|DEADLOCK_PRIORITY\b|LOCK_TIMEOUT\b|TRANSACTION\b))\b/i;
 const WRITE_WORD = /\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE)\b/i;
 const NOT_A_WRITE = /^(?:GRANT|REVOKE|CREATE|ALTER|DROP|COMMENT|EXPLAIN)\b/i;
 /** T-SQL `EXEC (...)`: dynamic SQL given as an expression in parentheses. */
@@ -694,54 +688,6 @@ function readDynamicSql(reader: Reader, piece: Piece, dynamic: DynamicSql, guard
   const line = piece.line + countNewlines(piece.sql.slice(0, literal.offset));
   const blocks = guard === null ? [] : [{ guard }];
   readSequence({ ...reader, depth: reader.depth + 1, blocks }, literal.text, line);
-}
-
-/**
- * Offset of the next T-SQL statement inside `sql` (a line starting with a statement word, outside
- * parentheses, quotes and `CASE ... END`, not right after a `MERGE` clause's `THEN`), or -1.
- */
-function findNextTsqlStatement(sql: string): number {
-  let depth = 0;
-  let caseDepth = 0;
-  let isLineStart = false;
-  let index = 0;
-  while (index < sql.length) {
-    const char = sql[index] as string;
-    const quotedEnd = skipQuoted(sql, index, "sqlserver");
-    if (quotedEnd !== -1) {
-      index = quotedEnd;
-      isLineStart = false;
-      continue;
-    }
-    if (char === "\n") {
-      isLineStart = true;
-      index += 1;
-      continue;
-    }
-    if (/\s/.test(char)) {
-      index += 1;
-      continue;
-    }
-    const rest = sql.slice(index);
-    if (
-      isLineStart &&
-      depth === 0 &&
-      caseDepth === 0 &&
-      TSQL_LINE_STATEMENT.test(rest) &&
-      !/\bTHEN\s*$/i.test(sql.slice(0, index))
-    ) {
-      return index;
-    }
-    isLineStart = false;
-    if (char === "(") depth += 1;
-    else if (char === ")") depth -= 1;
-    else if (!/[\w$#@]/.test(sql[index - 1] ?? " ")) {
-      if (/^CASE\b/i.test(rest)) caseDepth += 1;
-      else if (caseDepth > 0 && /^END\b/i.test(rest)) caseDepth -= 1;
-    }
-    index += 1;
-  }
-  return -1;
 }
 
 function readIf(reader: Reader, piece: Piece): void {
