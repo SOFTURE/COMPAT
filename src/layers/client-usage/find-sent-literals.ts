@@ -3,6 +3,7 @@ import type { Token } from "../persisted-enums/tokenize.js";
 import {
   isPunctuation,
   readDeclaredTypeNames,
+  readHiddenWords,
   readLiteralTypes,
   readTypeShape,
   readTypes,
@@ -35,7 +36,8 @@ type SentQuery = {
   clientLiteralTypes: ReadonlySet<string>;
 };
 
-type File = { path: string; s: Scan };
+/** `hidden`: words that also occur where the scan read no code, so a use of them may be missing from it. */
+type File = { path: string; s: Scan; hidden: Set<string> };
 /** Tokens `[start, end)` of one file. */
 type Range = { file: File; start: number; end: number };
 type Types = Map<string, Map<string, TypeMember>>;
@@ -76,7 +78,11 @@ const scans = new WeakMap<readonly SourceFile[], File[]>();
 function scanSources(sources: readonly SourceFile[]): File[] {
   let files = scans.get(sources);
   if (files === undefined) {
-    files = sources.map((source) => ({ path: source.path, s: scan(source.text) }));
+    files = sources.map((source) => ({
+      path: source.path,
+      s: scan(source.text),
+      hidden: readHiddenWords(source.text),
+    }));
     scans.set(sources, files);
   }
   return files;
@@ -237,6 +243,9 @@ function findCalls(context: Context, name: string, declared?: Range): Result<Ran
       // `import { name as other }` lets the file call it as `other`, which is never looked for.
       if (isImported(file, index) && !isIdentifier(tokens[index + 1], "as")) continue;
       return stopAt({ file }, index, `${name} is used without a call`);
+    }
+    if (file.hidden.has(name)) {
+      return err({ reason: `${name} also occurs in ${file.path} where the reader reads no code` });
     }
   }
   return ok(calls);
@@ -554,6 +563,7 @@ function findMutateCalls(context: Context, hook: string): Range[] | undefined {
   const calls: Range[] = [];
   for (const file of context.files) {
     const { tokens, match } = file.s;
+    if (file.hidden.has(hook)) return undefined;
     for (let index = 0; index < tokens.length; index++) {
       if (!isIdentifier(tokens[index], hook) || !isPunctuation(tokens[index + 1], "(")) continue;
       if (!isPunctuation(tokens[index - 1], "=")) {
@@ -598,6 +608,7 @@ function readMutateNames(file: File, open: number): number[] {
 /** Adds the `(` of every `variable.mutate(` in the file; false when `variable.mutate` is used uncalled. */
 function findMemberCalls(file: File, variable: string, calls: Range[]): boolean {
   const { tokens, match } = file.s;
+  if (file.hidden.has(variable)) return false;
   for (let index = 0; index < tokens.length - 3; index++) {
     if (!isIdentifier(tokens[index], variable) || !isPunctuation(tokens[index + 1], ".")) continue;
     if (!MUTATE.has(tokens[index + 2]?.text ?? "")) continue;

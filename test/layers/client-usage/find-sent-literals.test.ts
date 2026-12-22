@@ -478,4 +478,19 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
       expect(findSentLiterals({ ...query, clientLiteralTypes: new Set(["Day"]) }).ok).toBe(true);
     });
   });
+
+  it("stops when a call may hide where the reader reads no code", () => {
+    const proven = source("client.postMedication({ daysOfWeek: [] });");
+    const inJsx = source(
+      "<A>Didn't work? <B onPress={() => client.postMedication({})} /></A>",
+      "app/retry.tsx",
+    );
+    const inHole = source("const text = `${client.postMedication({})}`;", "app/hole.ts");
+    expect(find(proven, source('const key = ["postMedication"];', "app/keys.ts")).ok).toBe(true);
+    for (const other of [inJsx, inHole]) {
+      expect(find(proven, other)).toEqual(
+        err({ reason: `postMedication also occurs in ${other.path} where the reader reads no code` }),
+      );
+    }
+  });
 });

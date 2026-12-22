@@ -11,6 +11,11 @@ export type Token = {
    * not a constant value. A C# text holds the holes; a TypeScript text holds each hole as `${}`.
    */
   isInterpolated?: boolean;
+  /**
+   * A quoted string that ended at a line break or the end of the text, not at its quote. In TSX that is most
+   * likely an apostrophe of JSX text (`Didn't get it? <Text ...>`), so the string holds code nobody read.
+   */
+  isUnterminated?: boolean;
   /** The source of each `${...}` hole of a TypeScript template literal, in order. */
   holes?: string[];
 };
@@ -63,6 +68,8 @@ export function tokenize(
   let index = 0;
   let line = 1;
   let isLineStart = true;
+  /** Whether the last quoted literal ended without its closing quote. */
+  let isUnterminated = false;
 
   const advance = (count: number) => {
     for (let step = 0; step < count && index < text.length; step++) {
@@ -91,6 +98,7 @@ export function tokenize(
       content += text[index];
       advance(1);
     }
+    isUnterminated = text[index] !== quote;
     advance(1);
     return content;
   };
@@ -144,7 +152,13 @@ export function tokenize(
         ...(template.holes.length > 0 ? { isInterpolated: true, holes: template.holes } : {}),
       });
     } else if (char === '"' || char === "'") {
-      tokens.push({ kind: "string", text: readQuoted(char, true), line: startLine });
+      const content = readQuoted(char, true);
+      tokens.push({
+        kind: "string",
+        text: content,
+        line: startLine,
+        ...(isUnterminated ? { isUnterminated } : {}),
+      });
     } else if (language === "typescript" && char === "/" && isRegexStart(tokens.at(-1))) {
       skipRegex();
     } else if (language === "csharp" && char === "@" && next !== undefined && IDENTIFIER_START.test(next)) {

@@ -1,5 +1,6 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { escapeRegExp } from "../text.js";
+import { isCommentStart, isPlainString } from "./read-typescript-client.js";
 
 /** An enum that reaches clients as a plain string, and the property names (lower case) that carry it. */
 export type BranchTarget = {
@@ -71,7 +72,9 @@ function isCast(token: Token | undefined): boolean {
  */
 export function findEnumBranches(text: string, target: BranchTarget): number[] {
   const comments: [number, number][] = [];
-  const tokens = tokenize(text, "typescript", (start, end) => comments.push([start, end]));
+  const tokens = tokenize(text, "typescript", (start, end) => {
+    if (isCommentStart(text, start)) comments.push([start, end]);
+  });
   const properties = new Set(target.properties.map((property) => property.toLowerCase()));
   const isProperty = (token: Token | undefined) =>
     token?.kind === "identifier" && properties.has(token.text.toLowerCase());
@@ -235,9 +238,9 @@ function findUnparsedLines(text: string, { tokens, comments, target }: RawScan):
   for (const token of tokens) {
     if (token.kind === "identifier" && watched.has(token.text.toLowerCase())) count(token.line, 1);
     // A one-line string literal is never the property, whatever its text holds (`'content-type'`).
-    const isPlainString =
-      token.kind === "string" && token.isInterpolated !== true && !token.text.includes("\n");
-    if (isPlainString) count(token.line, token.text.match(words)?.length ?? 0);
+    if (isPlainString(token) && !token.text.includes("\n")) {
+      count(token.line, token.text.match(words)?.length ?? 0);
+    }
   }
   const lines: number[] = [];
   code.split("\n").forEach((line, position) => {

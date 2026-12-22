@@ -94,6 +94,12 @@ describe("findEnumBranches", () => {
     expect(lines('const label = `${n.type === "Reminder" ? "a" : "b"}`;')).toEqual([1]);
   });
 
+  it("counts a branch after an apostrophe of JSX text", () => {
+    expect(lines(`<Text>Can't open: {n.type === "Reminder" ? "a" : "b"}</Text>`)).toEqual([1]);
+    expect(lines(`<Text>Can't open, don't: {n.type === "Reminder" ? "a" : "b"}</Text>`)).toEqual([1]);
+    expect(lines(`if (header === "content-type") {}`)).toEqual([]);
+  });
+
   it("counts a branch the tokenizer lost after an unclosed literal", () => {
     // Invalid TypeScript: the unclosed template literal swallows the rest of the file for the scanner.
     expect(
