@@ -14,6 +14,14 @@ import {
   type UnknownDrop,
 } from "./added-columns.js";
 import { type DefaultChange, matchDefaultChanges } from "./column-defaults.js";
+import {
+  findCalledRoutines,
+  findDroppedRoutines,
+  type Routine,
+  type Routines,
+  type RoutineUse,
+  trackRoutine,
+} from "./helper-routines.js";
 import { type ExistenceChecks, trackExistenceCheck } from "./insert-guards.js";
 import { ObjectList } from "./object-list.js";
 import {
@@ -98,10 +106,12 @@ type ClassifyOptions = {
   revision: Pick<RefTree, "side" | "ref" | "commit">;
   /** Give every statement the class of its rule, as if nothing it changes were made by these migrations. */
   treatsAllAsOld?: boolean;
+  /** Do not look into the routines that the migrations define and use: they are being read already. */
+  skipsRoutines?: boolean;
 };
 
 type LocatedMatch = {
-  match: RuleMatch | SequenceReset | DefaultChange | UnknownDrop;
+  match: RuleMatch | SequenceReset | DefaultChange | UnknownDrop | RoutineUse;
   line: number;
   order: number;
   /** The innermost statement that matched. */
@@ -121,6 +131,7 @@ type Walk = {
   oldNames: Set<string>;
   baseObjects: ObjectList;
   existing: ObjectList;
+  routines: Routines;
   treatsAllAsOld: boolean;
 };
 
@@ -137,6 +148,7 @@ const createWalk = ({
   oldNames: new Set(),
   baseObjects,
   existing: new ObjectList(),
+  routines: new Map(),
   treatsAllAsOld,
 });
 
@@ -189,6 +201,7 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
       const { object } = defined;
       walk.definedAt.set(object.key, walk.order);
       walk.existing.add(object);
+      trackRoutine(walk.routines, { object, display: defined.display, sql: statement.sql, dialect });
       // Behind a condition or an exception handler the statement may meet an existing object.
       const alwaysRuns = nesting.alwaysRuns && !(dialect === "sqlserver" && isGuarded(defined.name, depth));
       const isKnown = !isOldObject(walk, object) && !hasUnknownPart(defined.name);
@@ -202,6 +215,9 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     }
     if (dialect === "sqlserver") trackVariables(variables, statement.sql);
     trackExistenceCheck(existenceChecks, statement.sql, dialect);
+    for (const routine of findCalledRoutines(walk.routines, statement.sql, dialect)) {
+      locate({ kind: "routine-use", routine, isCall: true });
+    }
     for (const match of matchStatement(statement.sql, dialect, {
       identityInsertTables,
       existenceChecks,
@@ -219,6 +235,11 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
         if (match.kind === "rule" && match.changedObject && walk.newObjects.has(match.changedObject))
           continue;
         if (match.kind === "rule" && match.droppedObject !== undefined) {
+          for (const routine of match.isRename
+            ? []
+            : findDroppedRoutines(walk.routines, match.droppedObject)) {
+            locate({ kind: "routine-use", routine, isCall: false });
+          }
           const isNew = walk.newObjects.delete(match.droppedObject);
           walk.existing.delete(match.droppedObject);
           // A new object stays new under its next name, unless an older object had that name.
@@ -438,6 +459,7 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
   const classified: StatementFinding[] = [];
   const merged = new Map<string, MergedInsert>();
   const addedColumns: AddedColumns = new Map();
+  const routineUses = new Map<Routine, LocatedRoutineUse>();
 
   for (const { migration, matches } of matched) {
     const resets: LocatedSequenceReset[] = [];
@@ -447,6 +469,14 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
         continue;
       }
       const evidence = buildEvidence(options, migration, line);
+      if (match.kind === "routine-use") {
+        const { routine, isCall } = match;
+        // A routine that a later statement defines again is a redefinition, not a helper.
+        const isGone = isCall || (walk.definedAt.get(routine.object.key) ?? 0) < order;
+        if (isGone && !routineUses.has(routine))
+          routineUses.set(routine, { migration, evidence, sql, isCall });
+        continue;
+      }
       if (match.kind === "unknown-drop") {
         trackUnknownDrop(addedColumns, match, evidence);
         continue;
@@ -509,6 +539,7 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
     }
   }
   reportRequiredColumns(addedColumns);
+  if (!options.skipsRoutines) classified.push(...reportRoutines(options, routineUses));
   for (const insert of merged.values()) {
     if (insert.isNewTable) continue;
     const moved = findSequenceMove(insert);
@@ -524,6 +555,51 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
     if (moved !== undefined && evidence) insert.item.finding.evidence.push({ ...evidence, line: moved.line });
   }
   return classified;
+}
+
+type LocatedRoutineUse = { migration: Migration; evidence: Evidence; sql: string; isCall: boolean };
+
+/**
+ * One finding for every used routine whose body holds a statement that is not safe: the statement stands in a
+ * definition, so no rule reads it.
+ */
+function reportRoutines(
+  options: ClassifyOptions,
+  uses: ReadonlyMap<Routine, LocatedRoutineUse>,
+): StatementFinding[] {
+  if (uses.size === 0) return [];
+  const bodies = new Map<Migration, Routine>();
+  for (const routine of uses.keys()) {
+    const statements = splitStatements(routine.script, options.dialect);
+    bodies.set({ id: routine.object.key, path: "", statements }, routine);
+  }
+  // Read after the migrations, so a body that changes only what they made is safe.
+  const migrations = [...options.migrations, ...bodies.keys()];
+  const reported = new Set<Routine>();
+  const findings: StatementFinding[] = [];
+  for (const { item, migration } of classifyStatements({ ...options, migrations, skipsRoutines: true })) {
+    const routine = bodies.get(migration);
+    const use = routine && uses.get(routine);
+    if (!use || reported.has(routine) || item.finding.class === "safe") continue;
+    reported.add(routine);
+    const { display: object } = routine;
+    const kind = routine.object.key.replace(/:.*$/s, "");
+    const finding: Finding = {
+      layer: SQL_MIGRATIONS_LAYER,
+      scope: options.sourceName,
+      id: "unreadable-sql",
+      subject: `${use.migration.id}: ${object}`,
+      class: RULE_CLASSES["unreadable-sql"],
+      message: `${use.isCall ? "runs" : "drops"} ${kind} ${object}, which these migrations define; its body is not classified: check by hand what it does (the first statement to check is ${item.finding.id} on ${item.object})`,
+      evidence: [use.evidence],
+    };
+    findings.push({
+      item: { finding, migration: use.migration.id, object },
+      sql: use.sql,
+      migration: use.migration,
+    });
+  }
+  return findings;
 }
 
 /** Keys of the breaking findings: what each statement is reported for, and where it stands. */

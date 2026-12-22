@@ -5,6 +5,7 @@ import {
   isSessionName,
   NAME_PATTERN,
   parseName,
+  resolveAlias,
   type SqlName,
   unescapeSqlString,
   unquoteIdentifier,
@@ -227,7 +228,7 @@ const HANDLER_CONDITION =
   /^\s*(?:[a-z_]\w*|SQLSTATE\s+'\w+')(?:\s+OR\s+(?:[a-z_]\w*|SQLSTATE\s+'\w+'))*\s*$/i;
 /** Statements of dynamic SQL that no rule reports, however the unknown parts read. */
 const HARMLESS_DYNAMIC_SQL =
-  /^(?:SELECT|INSERT|CREATE|GRANT|REVOKE|DENY|COMMENT|ANALYZE|VACUUM|REINDEX|REFRESH|(?:ALTER|DROP)\s+(?:INDEX|STATISTICS|TRIGGER|POLICY|ROLE|DATABASE|DEFAULT\s+PRIVILEGES)|ALTER\s+TABLE\s.*\s(?:DROP\s+CONSTRAINT|VALIDATE\s+CONSTRAINT|OWNER\s+TO|ENABLE|DISABLE|SET\s*\())\b/is;
+  /^(?:SELECT|INSERT|CREATE|SET|USE|GRANT|REVOKE|DENY|COMMENT|ANALYZE|VACUUM|REINDEX|REFRESH|(?:ALTER|DROP)\s+(?:INDEX|STATISTICS|TRIGGER|POLICY|ROLE|DATABASE|DEFAULT\s+PRIVILEGES)|ALTER\s+TABLE\s.*\s(?:DROP\s+CONSTRAINT|VALIDATE\s+CONSTRAINT|OWNER\s+TO|ENABLE|DISABLE|SET\s*\())\b/is;
 /**
  * Statements that some rule reads. One that starts like this and still matches no rule has a name in a
  * form the reader does not know (`:schema.users`, `sp_rename @old`), so it must not pass silently.
@@ -812,25 +813,27 @@ function getObjectRef({ kind, name, rest, dialect }: ObjectRefOptions): ObjectRe
 /**
  * The view, function, type or other object that a `CREATE` statement defines, or that takes a new name;
  * `null` for any other statement. `isNew`: the statement only succeeds when no such object exists.
- * `isRenamed`: the object existed under another name. `name` is its unquoted name without the schema.
+ * `isRenamed`: the object existed under another name. `name` is its unquoted name without the schema, `display` the whole
+ * name as written, unquoted.
  */
 export function getDefinedObject(
   sql: string,
   dialect: SqlDialect,
-): { object: ObjectRef; name: string; isNew: boolean; isRenamed: boolean } | null {
+): { object: ObjectRef; name: string; display: string; isNew: boolean; isRenamed: boolean } | null {
   const created = DEFINED_OBJECT.exec(sql);
   if (created) {
     const name = parseName(created[2] as string, dialect);
     const kind = getObjectKind(created[1] as string);
     const object = getObjectRef({ kind, name, rest: sql.slice(created[0].length), dialect });
     const isNew = !/^CREATE\s+(?:OR\s|(?:MATERIALIZED\s+)?\w+\s+IF\s+NOT\s)/i.test(sql);
-    return { object, name: name.parts.at(-1) ?? "", isNew, isRenamed: false };
+    return { object, name: name.parts.at(-1) ?? "", display: name.display, isNew, isRenamed: false };
   }
   const renamed = dialect === "postgres" ? OBJECT_RENAME.exec(sql) : null;
   if (!renamed) return null;
   const { kind, target, rest } = readObjectRename(renamed, dialect);
   const object = getObjectRef({ kind, name: target, rest, dialect });
-  return { object, name: target.parts.at(-1) ?? "", isNew: false, isRenamed: true };
+  const { parts, display } = target;
+  return { object, name: parts.at(-1) ?? "", display, isNew: false, isRenamed: true };
 }
 
 /**
@@ -938,22 +941,6 @@ function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; o
   return wrapper ? { sql: sql.slice(wrapper[0].length), offset: wrapper[0].length } : null;
 }
 
-/** A table of a T-SQL `FROM` clause (group 1) with its alias (group 2). */
-const ALIASED_TABLE = new RegExp(
-  `(?:\\b(?:FROM|JOIN)\\s+|,\\s*)(${NAME})(?=\\s+(?:AS\\s+)?(${IDENT}))`,
-  "gi",
-);
-
-/** The table behind the target of a T-SQL `UPDATE o ... FROM dbo.Orders o` or `DELETE o FROM dbo.Orders o`. */
-function resolveAlias(target: SqlName, sql: string, dialect: SqlDialect): SqlName {
-  if (dialect !== "sqlserver" || target.parts.length !== 1) return target;
-  const alias = target.display.toLowerCase();
-  const source = [...sql.matchAll(ALIASED_TABLE)].find(
-    (match) => unquoteIdentifier(match[2] as string).toLowerCase() === alias,
-  );
-  return source ? parseName(source[1] as string, dialect) : target;
-}
-
 /** The table that `SELECT ... INTO <table>` creates (group 1); in PL/pgSQL `INTO` fills a variable instead. */
 function matchSelectInto(sql: string, dialect: SqlDialect, context: MatchContext): RegExpExecArray | null {
   if (!/^SELECT\b/i.test(sql) || (dialect === "postgres" && context.isNested)) return null;
@@ -971,7 +958,7 @@ export const UNREADABLE_SQL: RuleMatch = rule(
 
 /**
  * The text of dynamic SQL, matched again. A text built at run time is matched as far as its literals
- * show it; when they do not show a statement the rules know, the finding says that nobody read it.
+ * show it; when they show a statement that the rules do not know, the finding says that nobody read it.
  */
 function matchDynamicSql(dynamic: DynamicSql, dialect: SqlDialect, context: MatchContext): StatementMatch[] {
   if (dynamic.kind === "literal") return [{ kind: "nested", sql: dynamic.literal.text, offset: null }];
@@ -979,10 +966,10 @@ function matchDynamicSql(dynamic: DynamicSql, dialect: SqlDialect, context: Matc
   const statements = sketch === null ? [] : splitStatements(sketch, dialect);
   const isKnown = (sql: string) =>
     HARMLESS_DYNAMIC_SQL.test(sql) || matchStatement(sql, dialect, { ...context, isNested: true }).length > 0;
-  if (sketch !== null && statements.length > 0 && statements.every(({ sql }) => isKnown(sql))) {
-    return [{ kind: "nested", sql: sketch, offset: null }];
-  }
-  return [UNREADABLE_SQL];
+  const known = statements.filter(({ sql }) => isKnown(sql));
+  if (sketch === null || known.length === 0) return [UNREADABLE_SQL];
+  const nested: StatementMatch = { kind: "nested", sql: sketch, offset: null };
+  return known.length === statements.length ? [nested] : [nested, UNREADABLE_SQL];
 }
 
 /**
@@ -1013,6 +1000,8 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
       const body = getDoBody(doBlock[2] as string);
       return body ? [{ kind: "nested", sql: body.text, offset: bodyStart + body.offset }] : [];
     }
+    // The body may also be a plain string (`DO 'BEGIN ... END'`).
+    if (/^DO\b/i.test(sql)) return [UNREADABLE_SQL];
   }
 
   const schema = CREATE_SCHEMA.exec(sql);

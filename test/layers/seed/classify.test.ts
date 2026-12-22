@@ -238,6 +238,21 @@ describe("classifySeedFile: rows", () => {
     );
   });
 
+  it.each([
+    ["update-data", "UPDATE #r SET N = 'x'"],
+    ["delete-data", "DELETE FROM #r"],
+    ["truncate", "TRUNCATE TABLE #r"],
+    ["insert-unguarded", "INSERT INTO #r (Id) SELECT Id FROM dbo.R"],
+  ])("does not speak of old builds in the %s finding of a T-SQL temp table", (id, sql) => {
+    const items = classify("PRINT 'x';", `${sql};`, "sqlserver");
+    expect(items.map(({ finding }) => [finding.id, finding.message])).toEqual([
+      [
+        id,
+        "writes #r, a table only the seed's own session sees: check what the seed does with its rows in the tables it fills from it",
+      ],
+    ]);
+  });
+
   it("reads the key after an array value", () => {
     const seed = (name: string) =>
       `INSERT INTO t (tags, id, n) VALUES (ARRAY['a', 'b'], 1, '${name}') ON CONFLICT (id) DO UPDATE SET n = excluded.n;`;

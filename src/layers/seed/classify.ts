@@ -522,13 +522,16 @@ function compareOther(options: ClassifySeedSourceOptions, base: Located[], revis
             },
           ]
         : classifyOther(statement);
+    const isSession = statement.kind !== "unknown-write" && isSessionName(statement.table, options.dialect);
     for (const { id, message } of results) {
       findings.push(
         buildFinding(options, {
           id,
           object: statement.kind === "unknown-write" ? "statement" : statement.table.display,
           path: statement.path,
-          message,
+          message: isSession
+            ? `writes ${statement.table.display}, a table only the seed's own session sees: check what the seed does with its rows in the tables it fills from it`
+            : message,
           evidence: buildEvidence(options.revisionTree, [statement]),
         }),
       );

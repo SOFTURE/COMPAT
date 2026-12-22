@@ -648,6 +648,60 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  describe("routines that the migrations define and use", () => {
+    const HELPER =
+      "CREATE FUNCTION app.migrate(a int) RETURNS void AS $$ BEGIN ALTER TABLE users DROP COLUMN x; END $$ LANGUAGE plpgsql;\n";
+    const check = (sql: string, dialect: SqlDialect = "postgres") =>
+      classify([migration("A", sql, dialect)], { dialect });
+    const REPORTED = "unreadable-sql needs-action A: app.migrate";
+
+    it.each([
+      ["run", "SELECT app.migrate(1);\nDROP FUNCTION app.migrate(int);"],
+      ["run in a DO block", "DO $x$ BEGIN\nPERFORM app.migrate(1); END $x$;"],
+      ["dropped", "DROP FUNCTION app.migrate;"],
+    ])("reports one with a statement to check that is %s", (_, use) => {
+      expect(summary(check(HELPER + use))).toEqual([REPORTED]);
+    });
+
+    it("points at the first use and names the first statement to check", () => {
+      const [item] = check(`${HELPER}SELECT app.migrate(1);\nSELECT app.migrate(2);`);
+      expect(item?.finding.message).toBe(
+        "runs function app.migrate, which these migrations define; its body is not classified: check by hand what it does (the first statement to check is drop-column on users.x)",
+      );
+      expect(item?.finding.evidence).toEqual([{ ...REVISION, path: "db/A.sql", line: 2 }]);
+    });
+
+    it("reports a T-SQL temporary procedure", () => {
+      const sql =
+        "CREATE PROCEDURE #Fix @a AS int AS\nBEGIN\n  SET NOCOUNT ON\n  UPDATE dbo.Users SET A = @a\nEND\nGO\nEXEC #Fix 1\nGO\nDROP PROCEDURE #Fix";
+      expect(summary(check(sql, "sqlserver"))).toEqual(["unreadable-sql needs-action A: #Fix"]);
+    });
+
+    it.each([
+      ["only defined", HELPER],
+      ["used by a trigger", `${HELPER}CREATE TRIGGER t BEFORE INSERT ON a EXECUTE FUNCTION app.migrate();`],
+      ["defined again after its drop", `${HELPER}DROP FUNCTION app.migrate(int);\n${HELPER}`],
+      [
+        "without a statement to check",
+        "CREATE FUNCTION app.migrate() RETURNS void AS $$ BEGIN EXECUTE format('CREATE TABLE %I (id int)', 'p'); END $$ LANGUAGE plpgsql;\nSELECT app.migrate();",
+      ],
+    ])("gives no finding for one that is %s", (_, sql) => {
+      expect(summary(check(sql))).toEqual([]);
+    });
+
+    it("gives no finding when the body changes only what the migrations created", () => {
+      const sql =
+        "CREATE TABLE n (id int);\nCREATE FUNCTION fill() RETURNS void AS $$ UPDATE n SET id = 1 $$ LANGUAGE sql;\nSELECT fill();";
+      expect(summary(check(sql))).toEqual(["create-table safe A: n"]);
+    });
+
+    it("tells overloads of a dropped function apart", () => {
+      expect(summary(check(`${HELPER}DROP FUNCTION app.migrate(text);`))).toEqual([
+        "drop-object breaking A: app.migrate",
+      ]);
+    });
+  });
+
   it("reports nested EXEC statements at the line of the EXEC", () => {
     const items = classify(
       [

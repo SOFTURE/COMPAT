@@ -64,3 +64,19 @@ export function isSessionName(name: SqlName | null, dialect: SqlDialect): boolea
   if (dialect === "postgres") return name?.parts.at(-2)?.toLowerCase() === "pg_temp";
   return /^[#@]/.test(name?.parts.at(-1) ?? "");
 }
+
+/** A table of a T-SQL `FROM` clause (group 1) with its alias (group 2). */
+const ALIASED_TABLE = new RegExp(
+  `(?:\\b(?:FROM|JOIN)\\s+|,\\s*)(${NAME_PATTERN})(?=\\s+(?:AS\\s+)?(${IDENTIFIER_PATTERN}))`,
+  "gi",
+);
+
+/** The table behind the target of a T-SQL `UPDATE o ... FROM dbo.Orders o` or `DELETE o FROM dbo.Orders o`. */
+export function resolveAlias(target: SqlName, sql: string, dialect: SqlDialect): SqlName {
+  if (dialect !== "sqlserver" || target.parts.length !== 1) return target;
+  const alias = target.display.toLowerCase();
+  const source = [...sql.matchAll(ALIASED_TABLE)].find(
+    (match) => unquoteIdentifier(match[2] as string).toLowerCase() === alias,
+  );
+  return source ? parseName(source[1] as string, dialect) : target;
+}

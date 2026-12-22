@@ -1,5 +1,5 @@
 /** A line that starts the up or down section of a dbmate (`-- migrate:down`) or goose (`-- +goose Down`) file. */
-const SECTION_MARKER = /^--\s*(?:migrate:|\+goose\s+)(up|down)(?:\s.*)?$/i;
+const SECTION_MARKER = /^--\s*(?:migrate:|\+goose\s+)(up|down)(?:\s.*)?\r?$/i;
 
 /**
  * The text of a migration with the lines of its down sections blanked: they undo the migration and do

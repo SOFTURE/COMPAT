@@ -312,6 +312,34 @@ describe("readSeedStatements: guards and blocks", () => {
     expect(rows.rows[49_999]).toEqual({ key: "49999", values: "49999, 'name 49999', NOW()", line: 50_001 });
   });
 
+  it("reads a MERGE with 200,000 rows", () => {
+    const tuples = Array.from({ length: 200_000 }, (_, index) => `(${index}, N'name ${index}')`);
+    const sql = `MERGE INTO t AS g USING (VALUES ${tuples.join(",\n")}) AS s (Id, Name) ON g.Id = s.Id WHEN NOT MATCHED THEN INSERT (Id, Name) VALUES (s.Id, s.Name);`;
+    const [rows] = readSeedStatements(sql, "sqlserver");
+    expect(rows?.kind === "rows" && rows.rows).toHaveLength(200_000);
+    // A source that is not a plain VALUES list is compared as text.
+    const [query] = readSeedStatements(
+      sql.replace("(VALUES", "(SELECT * FROM (VALUES").replace(") AS s", ") AS v (Id, Name)) AS s"),
+      "sqlserver",
+    );
+    expect(query?.kind).toBe("merge-query");
+  });
+
+  it("names the table behind the alias of a T-SQL UPDATE or DELETE", () => {
+    const sql = "UPDATE o SET a = 1 FROM dbo.Orders o;\nDELETE o FROM dbo.Orders AS o WHERE a = 1;";
+    const statements = readSeedStatements(sql, "sqlserver");
+    expect(statements).toMatchObject([
+      { kind: "update", table: { display: "dbo.Orders" } },
+      { kind: "delete", table: { display: "dbo.Orders" } },
+    ]);
+  });
+
+  it("reports a DO block whose body is a string as an unknown write", () => {
+    expect(readSeedStatements("DO 'BEGIN DELETE FROM t; END';", "postgres")).toMatchObject([
+      { kind: "unknown-write", line: 1 },
+    ]);
+  });
+
   it("reads 20,000 T-SQL inserts without semicolons", () => {
     const inserts = Array.from({ length: 20_000 }, (_, index) => `INSERT INTO t (Id) VALUES (${index})`);
     const statements = readSeedStatements(inserts.join("\n"), "sqlserver");
@@ -519,6 +547,7 @@ describe("readSeedStatements: dynamic SQL and bulk loads", () => {
         "  EXECUTE 'DELETE FROM t WHERE id = ' || 1;",
         "  EXECUTE E'DELETE FROM t';",
         "  EXECUTE format('CREATE INDEX IF NOT EXISTS ix ON %I (a)', 't');",
+        "  EXECUTE format($f$CREATE INDEX IF NOT EXISTS ix ON %I (a)$f$, 't');",
         "END $$;",
       ].join("\n"),
       "postgres",

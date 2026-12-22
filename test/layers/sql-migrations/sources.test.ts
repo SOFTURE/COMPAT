@@ -118,7 +118,7 @@ describe("readSourceChanges", () => {
       },
       {
         files: {
-          "db/2.sql": `-- migrate:up transaction:false\r\n${up}\r\n\r\n-- migrate:down\r\n${down}\r\n`,
+          "db/2.sql": `-- migrate:up transaction:false\r\n${up}\r\n\r\n-- migrate:down transaction:false\r\n${down}\r\n`,
           "db/3.sql": `-- +goose Down\n${down}\n-- +goose Up\n${up}\n`,
         },
         tag: "v2",

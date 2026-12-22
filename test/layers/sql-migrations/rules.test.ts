@@ -432,6 +432,36 @@ describe("matchStatement wrappers", () => {
     ]);
   });
 
+  it("reads the statements that dynamic SQL shows next to one that no rule knows", () => {
+    expect(match("EXEC('USE [' + @db + ']; ALTER TABLE T DROP COLUMN A')", "sqlserver")).toEqual([
+      "nested USE [dynamic_part]; ALTER TABLE T DROP COLUMN A",
+    ]);
+    const nested = { ...NO_CONTEXT, isNested: true };
+    expect(
+      match("EXECUTE format('SET search_path TO %I; NOTIFY %I; DROP TABLE t', s, s)", "postgres", nested),
+    ).toEqual([
+      "nested SET search_path TO dynamic_part; NOTIFY dynamic_part; DROP TABLE t",
+      "unreadable-sql needs-action dynamic SQL",
+    ]);
+    expect(match("EXECUTE 'NOTIFY ' || s", "postgres", nested)).toEqual([
+      "unreadable-sql needs-action dynamic SQL",
+    ]);
+  });
+
+  it("reads a dollar-quoted template of dynamic SQL", () => {
+    const nested = { ...NO_CONTEXT, isNested: true };
+    expect(
+      match('EXECUTE format($f$ALTER TABLE %I DROP COLUMN "it\'s"$f$, t) USING $1', "postgres", nested),
+    ).toEqual(['nested ALTER TABLE dynamic_part DROP COLUMN "it\'s"']);
+    expect(match("EXECUTE $$DROP TABLE $$ || t", "postgres", nested)).toEqual([
+      "nested DROP TABLE dynamic_part",
+    ]);
+  });
+
+  it("reports a DO block whose body is a string", () => {
+    expect(match("DO 'BEGIN DROP TABLE t; END'")).toEqual(["unreadable-sql needs-action dynamic SQL"]);
+  });
+
   it("unwraps a T-SQL IF with a BEGIN block", () => {
     expect(match("IF OBJECT_ID(N'[x]') IS NULL BEGIN CREATE TABLE [x] ([id] int)", "sqlserver")).toEqual([
       "nested CREATE TABLE [x] ([id] int)",

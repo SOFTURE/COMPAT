@@ -3,6 +3,7 @@ import {
   IDENTIFIER_PATTERN,
   NAME_PATTERN,
   parseName,
+  resolveAlias,
   type SqlName,
   unquoteIdentifier,
 } from "../../sql/identifiers.js";
@@ -128,13 +129,17 @@ type Piece = { sql: string; line: number };
  */
 export function normalizeSql(text: string, dialect: SqlDialect): string {
   let result = "";
+  /** The last character of `result`, kept apart because reading it from a growing string takes ever longer. */
+  let last = "";
   let pendingSpace = false;
   let index = 0;
   const closers: Record<string, string> = { "'": "'", '"': '"' };
   if (dialect === "sqlserver") closers["["] = "]";
-  const flushSpace = (next: string) => {
-    if (pendingSpace && result !== "" && !/[(,]$/.test(result) && !/^[),]/.test(next)) result += " ";
+  const append = (next: string) => {
+    if (pendingSpace && !["", "(", ","].includes(last) && !/^[),]/.test(next)) result += " ";
     pendingSpace = false;
+    result += next;
+    last = next.at(-1) ?? last;
   };
   while (index < text.length) {
     const char = text[index] as string;
@@ -152,15 +157,13 @@ export function normalizeSql(text: string, dialect: SqlDialect): string {
         end += 1;
       }
       const quoted = text.slice(index, end + 1);
-      flushSpace(quoted);
-      result += quoted;
+      append(quoted);
       index = end + 1;
       continue;
     }
     const quotedEnd = dialect === "postgres" && char === "$" ? scanDollarQuote(text, index) : null;
     if (quotedEnd !== null) {
-      flushSpace(char);
-      result += text.slice(index, quotedEnd);
+      append(text.slice(index, quotedEnd));
       index = quotedEnd;
       continue;
     }
@@ -169,9 +172,8 @@ export function normalizeSql(text: string, dialect: SqlDialect): string {
       index += 1;
       continue;
     }
-    flushSpace(char);
     // Keywords and unquoted names are case-insensitive in both dialects.
-    result += char.toUpperCase();
+    append(char.toUpperCase());
     index += 1;
   }
   return result;
@@ -411,7 +413,7 @@ function readMerge(piece: Piece, match: RegExpExecArray, dialect: SqlDialect): S
   const deletesMatched = clauses.some((clause) => clause.matched && clause.action === "DELETE");
   const deletesMissing = clauses.some((clause) => clause.bySource && clause.action === "DELETE");
   const inserts = clauses.some((clause) => !clause.matched && !clause.bySource && clause.action === "INSERT");
-  const query: SeedStatement = {
+  const createQuery = (): SeedStatement => ({
     kind: "merge-query",
     table,
     updates,
@@ -419,18 +421,18 @@ function readMerge(piece: Piece, match: RegExpExecArray, dialect: SqlDialect): S
     inserts,
     text: normalizeSql(sql, dialect),
     line,
-  };
+  });
   const sourceOpen = match[0].length;
-  if (sql[sourceOpen] !== "(" || deletesMatched || (!updates && !inserts)) return query;
+  if (sql[sourceOpen] !== "(" || deletesMatched || (!updates && !inserts)) return createQuery();
   const sourceClose = findClosingParen(sql, sourceOpen, dialect);
-  if (sourceClose === -1) return query;
+  if (sourceClose === -1) return createQuery();
   const inner = sql.slice(sourceOpen + 1, sourceClose);
   const values = /^\s*VALUES\b/i.exec(inner);
-  if (!values) return query;
+  if (!values) return createQuery();
   const tuples = readTuples(sql, sourceOpen + 1 + values[0].length, dialect);
-  if (!tuples || sql.slice(tuples.end, sourceClose).trim() !== "") return query;
+  if (!tuples || sql.slice(tuples.end, sourceClose).trim() !== "") return createQuery();
   const alias = pattern(`^\\s*(?:AS\\s+)?(${IDENT})`).exec(sql.slice(sourceClose + 1));
-  if (!alias) return query;
+  if (!alias) return createQuery();
   const sourceAlias = unquoteIdentifier(alias[1] as string);
   const { columns, end: columnsEnd } = readColumns(sql, sourceClose + 1 + alias[0].length, dialect);
   const whenIndex = sql.search(/\bWHEN\b/i);
@@ -473,7 +475,7 @@ function readWrite(piece: Piece, guard: string | null, dialect: SqlDialect): See
   for (const [regex, kind] of simple) {
     const found = regex.exec(sql);
     if (found) {
-      const table = parseName(found[1] as string, dialect);
+      const table = resolveAlias(parseName(found[1] as string, dialect), sql, dialect);
       return { kind, table, text: normalizeSql(sql, dialect), line };
     }
   }
@@ -550,6 +552,11 @@ function readPieceHead(reader: Reader, { piece, inlineGuard }: GuardedPiece): Gu
     const doBlock = DO_BLOCK.exec(sql);
     if (doBlock) {
       readDoBlock(reader, piece, doBlock);
+      return null;
+    }
+    if (/^DO\b/i.test(sql)) {
+      // The body may also be a plain string (`DO 'BEGIN ... END'`).
+      pushUnknownWrite(reader, piece);
       return null;
     }
   }
