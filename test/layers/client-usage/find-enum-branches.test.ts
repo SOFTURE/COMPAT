@@ -35,6 +35,41 @@ describe("findEnumBranches", () => {
     expect(lines("const label = labels[notification.type];")).toEqual([1]);
   });
 
+  it.each([
+    ["const icon = ICONS[n.type as NotificationKind];"],
+    ["const icon = ICONS[n.type as keyof typeof ICONS];"],
+    ["const icon = ICONS[n.type satisfies NotificationKind];"],
+    ["const icon = ICONS[n.type!];"],
+    ["return <Icon name={ICONS[n?.type as NotificationKind]} />;"],
+  ])("finds the index access with a cast %s", (source) => {
+    expect(lines(source)).toEqual([1]);
+  });
+
+  it.each([
+    ['if ((n.type as NotificationKind) === "Reminder") {}'],
+    ['if ((n.type) !== "Reminder") {}'],
+    ['if (n.type as string === "Reminder") {}'],
+    ['if ("Reminder" === (n.type as NotificationKind)) {}'],
+    ['if (n.type.toLowerCase() === "reminder") {}'],
+    ['if ("reminder" === n.type.toLowerCase()) {}'],
+    ['if (String(n.type) === "Reminder") {}'],
+    ['if ("Reminder" == String(n.type)) {}'],
+  ])("finds the comparison through a cast or a call %s", (source) => {
+    expect(lines(source)).toEqual([1]);
+  });
+
+  it("ignores casts, calls and index accesses of other values", () => {
+    expect(
+      lines(
+        "const icon = ICONS[key as NotificationKind];",
+        "const first = items[n.type.length];",
+        'if ((n.id as string) === "1") {}',
+        'if (n.type.length === 0 || String(n.id) === "1") {}',
+        'if (load() === "done" || n.typeName() === "x") {}',
+      ),
+    ).toEqual([]);
+  });
+
   it("ignores reads that do not branch", () => {
     expect(
       lines(
@@ -97,6 +132,10 @@ describe("findEnumBranches", () => {
       ["if (n.type === 'set' || n.type === other) {}"],
     ])("still counts the comparison %s", (source) => {
       expect(scan(source)).toEqual([1]);
+    });
+
+    it("ignores a comparison of a cast or converted property with a string that is not a member", () => {
+      expect(scan("if ((event.type as string) === 'set' || String(event.type) === 'set') {}")).toEqual([]);
     });
 
     it("counts a string comparison when the enum values are unknown", () => {

@@ -553,7 +553,9 @@ For an `enum-member-exposed-added` finding of an enum exposed through an API wit
 A branch is a `switch` over the property (the last segment of the field, compared case-insensitively) or the enum,
 an equality (`===`, `!==`, `==`, `!=`) with an operand ending in the property or naming the enum, `case Enum.X`,
 `Record<Enum, ...>` or `Record<Dto["property"], ...>`, `[key in Enum]`, or an index access `map[x.property]`. A
-line that looks like a branch and holds the property or enum name where the scanner read no code (inside a template
+TypeScript cast (`map[x.property as Kind]`, `x.property!`), parentheses, a call around the operand
+(`String(x.property) === ...`) and a call without arguments on it (`x.property.toLowerCase() === ...`) leave it the
+same operand. A line that looks like a branch and holds the property or enum name where the scanner read no code (inside a template
 literal, after a literal it lost) counts as a branch too, so a scanner miss never reads as "does not branch".
 
 Common property names (`type`, `status`) also appear on unrelated objects, so a comparison with a string literal

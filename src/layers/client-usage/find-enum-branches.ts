@@ -43,10 +43,27 @@ function findClose(tokens: Token[], open: number, opening: string, closing: stri
   return tokens.length - 1;
 }
 
+/** The index of the token opening the bracket closed at `close`, or -1 when unbalanced. */
+function findOpen(tokens: Token[], close: number, opening: string, closing: string): number {
+  let depth = 0;
+  for (let index = close; index >= 0; index--) {
+    if (isText(tokens[index], closing)) depth++;
+    else if (isText(tokens[index], opening) && --depth === 0) return index;
+  }
+  return -1;
+}
+
+/** `!`, `as` and `satisfies` after a value: TypeScript casts that leave the value as it is. */
+function isCast(token: Token | undefined): boolean {
+  return isText(token, "!") || (token?.kind === "identifier" && ["as", "satisfies"].includes(token.text));
+}
+
 /**
  * Lines of a TypeScript client source that branch on an exposed enum: a `switch` over the property
  * or the enum, an equality with an operand chain ending in the property or naming the enum,
- * `case Enum.X`, `Record<Enum, ...>`, `[key in Enum]` or an index access `[x.property]`. With the enum's
+ * `case Enum.X`, `Record<Enum, ...>`, `[key in Enum]` or an index access `[x.property]`. A cast
+ * (`x.property as Kind`, `x.property!`), parentheses, a call around the chain (`String(x.property)`) and a
+ * call without arguments on it (`x.property.toLowerCase()`) leave the operand what it is. With the enum's
  * `values` known, an equality whose other operand is a string literal naming no member, and a `switch` over
  * the property whose `case` labels are all such literals, are no branches; identifiers, template literals
  * with holes and anything else the scanner cannot read still count.
@@ -114,6 +131,38 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
     return chain;
   };
   const isBranchOperand = (chain: Token[]) => isProperty(chain.at(-1)) || chain.some(isEnum);
+  /** The chain a bracket pair wraps, alone or followed by a cast: `(x.type)`, `[x.type as Kind]`, `f(x.type!)`. */
+  const chainInside = (open: number, close: number): Token[] => {
+    const chain = chainAfter(open + 1);
+    const next = open + chain.length * 2;
+    return chain.length > 0 && (next === close || isCast(tokens[next])) ? chain : [];
+  };
+  /** The chain of the operand that ends at `end` (inclusive), through parentheses, a call and a cast. */
+  const operandBefore = (end: number): Token[] => {
+    const token = tokens[end];
+    if (isText(token, ")")) {
+      const open = findOpen(tokens, end, "(", ")");
+      if (open < 0) return [];
+      // `x.type.toLowerCase()`: the call is made on the chain before the method name.
+      const isMethodCall =
+        tokens[open - 1]?.kind === "identifier" && CHAIN_LINK.has(tokens[open - 2]?.text ?? "");
+      if (open + 1 === end) return isMethodCall ? chainBefore(open - 3) : [];
+      return chainInside(open, end);
+    }
+    const isCastType =
+      token?.kind === "identifier" && isCast(tokens[end - 1]) && !isText(tokens[end - 1], "!");
+    return chainBefore(isCastType ? end - 2 : end);
+  };
+  /** The chain of the operand that starts at `start`, through parentheses and a call. */
+  const operandAfter = (start: number): Token[] => {
+    if (isText(tokens[start], "(")) return chainInside(start, findClose(tokens, start, "(", ")"));
+    const chain = chainAfter(start);
+    const next = start + chain.length * 2 - 1;
+    if (chain.length === 0 || !isText(tokens[next], "(")) return chain;
+    const close = findClose(tokens, next, "(", ")");
+    // `x.type.toLowerCase()` is a call on the chain before the method name, `String(x.type)` one around it.
+    return close === next + 1 ? chain.slice(0, -1) : chainInside(next, close);
+  };
 
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index] as Token;
@@ -141,11 +190,8 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
       );
       if (isKeyedByEnum) lines.add(token.line);
     } else if (isText(token, "[")) {
-      const close = findClose(tokens, index, "[", "]");
-      const inside = chainAfter(index + 1);
-      if (inside.length > 0 && index + inside.length * 2 === close && isProperty(inside.at(-1))) {
-        lines.add(token.line);
-      }
+      const inside = chainInside(index, findClose(tokens, index, "[", "]"));
+      if (isProperty(inside.at(-1))) lines.add(token.line);
     } else if (
       token.kind === "punctuation" &&
       EQUALITY_START.has(token.text) &&
@@ -153,8 +199,8 @@ export function findEnumBranches(text: string, target: BranchTarget): number[] {
       !(token.text === "=" && ["=", "!", "<", ">"].includes(tokens[index - 1]?.text ?? ""))
     ) {
       const end = isText(tokens[index + 2], "=") ? index + 2 : index + 1;
-      const isLeftBranch = isBranchOperand(chainBefore(index - 1)) && !isForeignAfter(end + 1);
-      const isRightBranch = isBranchOperand(chainAfter(end + 1)) && !isForeignBefore(index - 1);
+      const isLeftBranch = isBranchOperand(operandBefore(index - 1)) && !isForeignAfter(end + 1);
+      const isRightBranch = isBranchOperand(operandAfter(end + 1)) && !isForeignBefore(index - 1);
       if (isLeftBranch || isRightBranch) {
         lines.add(token.line);
       }
