@@ -21,6 +21,18 @@ describe("scanRegex", () => {
     expect(scanRegex(text, { regex, comments: "none" }).map((d) => d.key)).toEqual(["A", "B", "C", "D"]);
   });
 
+  it("reads a key inside a template literal that holds a URL when slash comments are stripped", () => {
+    const regex = /process\.env\.(?<key>[A-Z0-9_]+)/g;
+    const text =
+      "const port = process.env.PORT; // process.env.OLD\n" +
+      "const shop = `https://${process.env.SHOP_HOST}/api?key=${process.env.SHOP_API_KEY}`;";
+    expect(scanRegex(text, { regex, comments: "slash" })).toEqual([
+      { key: "PORT", line: 1, default: null },
+      { key: "SHOP_HOST", line: 2, default: null },
+      { key: "SHOP_API_KEY", line: 2, default: null },
+    ]);
+  });
+
   it("matches Ansible assert lines with hash comments", () => {
     const regex = /^\s*-\s*app_env\.(?<key>\w+) is defined/gm;
     const text = "that:\n  - app_env.Shop__BaseUrl is defined\n  # - app_env.Legacy is defined\n";
