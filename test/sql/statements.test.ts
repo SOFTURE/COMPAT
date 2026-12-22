@@ -85,6 +85,15 @@ describe("splitStatements", () => {
     expect(statements[1]).toBe("UPDATE t SET b = 2");
   });
 
+  it.each([
+    ["CREATE FUNCTION f() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql"],
+    ["CREATE VIEW v AS SELECT 1"],
+    ["ALTER VIEW v RENAME TO w"],
+    ["CREATE TRIGGER g BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION f()"],
+  ])("splits a Postgres script after a leading %s", (first) => {
+    expect(sqls(`${first};\nDROP TABLE orders;`)).toEqual([first, "DROP TABLE orders"]);
+  });
+
   it("reports the line and offset of each statement's first character", () => {
     const text = "SELECT 1;\n/* a\n multi-line\n comment */\n\n  DROP TABLE x;";
     const statements = splitStatements(text, "postgres");

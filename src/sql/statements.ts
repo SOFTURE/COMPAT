@@ -24,6 +24,7 @@ type Range = { kind: RangeKind; start: number; end: number };
 const IDENTIFIER_CHAR = /[A-Za-z0-9_$]/;
 const DOLLAR_TAG = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
 const GO_LINE = /^[ \t]*go(?:[ \t]+\d+)?[ \t]*\r?$/gim;
+/** T-SQL only: these must be alone in their batch, and their body needs no terminator of its own. */
 const WHOLE_BATCH_STATEMENT =
   /^(?:CREATE(?:\s+OR\s+ALTER)?|ALTER)\s+(?:PROC|PROCEDURE|FUNCTION|TRIGGER|VIEW)\b/i;
 
@@ -233,7 +234,10 @@ export function splitStatements(text: string, dialect: SqlDialect): SqlStatement
   let next = 0;
   for (const [batchStart, batchEnd] of getBatches(masked, ranges, dialect)) {
     while (next < terminators.length && (terminators[next] as number) < batchStart) next += 1;
-    if (WHOLE_BATCH_STATEMENT.test(masked.slice(batchStart, batchEnd).trimStart())) {
+    if (
+      dialect === "sqlserver" &&
+      WHOLE_BATCH_STATEMENT.test(masked.slice(batchStart, batchEnd).trimStart())
+    ) {
       emit(batchStart, batchEnd);
       continue;
     }

@@ -55,6 +55,20 @@ describe("classifyMigrations", () => {
     expect(items[3]?.finding.evidence).toEqual([{ ...REVISION, path: "db/0002.sql", line: 4 }]);
   });
 
+  it("reports breaking statements after a leading Postgres function definition", () => {
+    const sql = [
+      "CREATE FUNCTION touch() RETURNS trigger AS $$",
+      "BEGIN NEW.at = now(); RETURN NEW; END;",
+      "$$ LANGUAGE plpgsql;",
+      "ALTER TABLE users DROP COLUMN name;",
+      "DROP TABLE orders;",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql)]))).toEqual([
+      "drop-column breaking 0002: users.name",
+      "drop-table breaking 0002: orders",
+    ]);
+  });
+
   it("describes safe follow-ups on a new table without the original rule's risk text", () => {
     const items = classify([
       migration(
