@@ -6,6 +6,7 @@ import {
   applyAccept,
   type ClassifiedFinding,
   classifyMigrations,
+  findUnprovenSafe,
   getBaseExplicitIds,
   type Migration,
   SQL_MIGRATIONS_LAYER,
@@ -13,6 +14,9 @@ import {
 import { type MigrationSource, type SqlMigrationsConfig, sqlMigrationsConfigSchema } from "./config.js";
 import { applyPreconditions, getPreconditionTables, readMaxIds } from "./preconditions.js";
 import { type ChangedMigration, readSourceChanges } from "./sources.js";
+
+/** Id of the finding for a source whose migrations the base does not have. */
+export const BASE_MIGRATIONS_MISSING = "base-migrations-missing";
 
 type SourceOutcome = { findings: Finding[]; notes: string[] };
 
@@ -54,14 +58,18 @@ async function checkSource(
 ): Promise<Result<SourceOutcome>> {
   const changes = await readSourceChanges({ source, base: context.base, revision: context.revision });
   if (!changes.ok) return changes;
-  const { newMigrations, changed, baseTables, baseMigrations } = changes.value;
-  const classified = classifyMigrations({
+  const { newMigrations, changed, baseTables, baseMigrations, movedFrom } = changes.value;
+  const classifyOptions = {
     sourceName: source.name,
     dialect: source.dialect,
     migrations: newMigrations,
     baseTables,
     revision: context.revision,
-  });
+  };
+  const classified = classifyMigrations(classifyOptions);
+  const isBaseMissing = baseMigrations.length === 0;
+  const unproven = isBaseMissing ? findUnprovenSafe(classified, classifyOptions) : [];
+  if (unproven[0]) classified.push(describeMissingBase(source, unproven[0], unproven.length));
   classified.push(...changed.map((item) => describeChange(context, source, item)));
   const preconditionNotes = await resolvePreconditions(context, source, classified);
   // Only inserts the preconditions command left open need the evidence of the base.
@@ -71,6 +79,14 @@ async function checkSource(
   const statementCount = newMigrations.reduce((sum, migration) => sum + migration.statements.length, 0);
   const notes = [
     `source "${source.name}": ${newMigrations.length} new migration(s), ${statementCount} statement(s) read`,
+    ...(movedFrom === undefined
+      ? []
+      : [
+          `source "${source.name}": the revision moved the folder; the base's migrations are in ${movedFrom}`,
+        ]),
+    ...(isBaseMissing
+      ? [`source "${source.name}": the base holds no migration of this source, so all of them count as new`]
+      : []),
     ...preconditionNotes,
     ...usage.map(({ entry, count, refusals }) => {
       const target = `${entry.id} in ${entry.migration}${entry.object ? ` on ${entry.object}` : ""}`;
@@ -141,6 +157,31 @@ async function resolvePreconditions(
   }
   applyPreconditions(classified, maxIds.value);
   return [`source "${source.name}": preconditions command listed ${maxIds.value.size} table(s)`];
+}
+
+/**
+ * One finding for a source without a migration at the base: the statements that are safe only because these
+ * migrations seem to make what they change. `first` is the first of them, `count` how many there are.
+ */
+function describeMissingBase(
+  source: MigrationSource,
+  { finding: { id, subject, evidence } }: ClassifiedFinding,
+  count: number,
+): ClassifiedFinding {
+  const path = source.path || ".";
+  return {
+    migration: path,
+    object: path,
+    finding: {
+      layer: SQL_MIGRATIONS_LAYER,
+      scope: source.name,
+      id: BASE_MIGRATIONS_MISSING,
+      subject: path,
+      class: "breaking",
+      message: `the base holds no migration of this source, so old and new migrations cannot be told apart: ${count} statement(s) are safe only if production does not have what they change yet, and break the base build otherwise; the first is ${id} in ${subject}. Check the migrations that production has not run, then accept this finding once`,
+      evidence,
+    },
+  };
 }
 
 function describeChange(

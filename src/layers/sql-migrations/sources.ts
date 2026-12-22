@@ -24,6 +24,8 @@ type SourceChanges = {
   baseTables: Set<string>;
   /** Every migration the base has, statements outside EF guards included: what production already ran. */
   baseMigrations: Migration[];
+  /** Folder sources only: the folder that held the source's migrations at the base, when the revision moved them. */
+  movedFrom?: string;
 };
 
 type ReadSourceOptions = { source: MigrationSource; base: RefTree; revision: RefTree };
@@ -63,54 +65,108 @@ async function readText(tree: RefTree, path: string): Promise<Result<string | nu
   return content;
 }
 
-async function readFolder(
-  source: FolderSource,
+/** The files under `prefix` that the source includes. */
+function listIncluded(source: FolderSource, prefix: string, tree: RefTree): Promise<Result<string[]>> {
+  return tree.listFiles(source.include.map((glob) => `${prefix}${glob}`));
+}
+
+/**
+ * The prefix of the folder that the revision moved to `prefix`, or `null`: a base folder whose files the revision
+ * no longer has there (else it is a copy), with a migration of the same id and content.
+ */
+async function findMovedPrefix(
+  prefix: string,
+  ids: string[],
   { base, revision }: ReadSourceOptions,
-): Promise<Result<SourceChanges>> {
+): Promise<Result<string | null>> {
+  const [atBase, atRevision] = await Promise.all([base.listFiles("**"), revision.listFiles("**")]);
+  if (!atBase.ok) return atBase;
+  if (!atRevision.ok) return atRevision;
+  const kept = new Set(atRevision.value);
+  const gone = atBase.value.filter((path) => !kept.has(path));
+  const idsByPrefix = new Map<string, string[]>();
+  for (const id of ids) {
+    for (const path of gone) {
+      if (path !== id && !path.endsWith(`/${id}`)) continue;
+      const candidate = path.slice(0, path.length - id.length);
+      idsByPrefix.set(candidate, [...(idsByPrefix.get(candidate) ?? []), id]);
+    }
+  }
+  const candidates = [...idsByPrefix].sort(([, a], [, b]) => b.length - a.length);
+  for (const [candidate, shared] of candidates) {
+    for (const id of shared) {
+      const [before, after] = await Promise.all([
+        readText(base, `${candidate}${id}`),
+        readText(revision, `${prefix}${id}`),
+      ]);
+      if (!before.ok) return before;
+      if (!after.ok) return after;
+      if (before.value === after.value) return ok(candidate);
+    }
+  }
+  return ok(null);
+}
+
+async function readFolder(source: FolderSource, options: ReadSourceOptions): Promise<Result<SourceChanges>> {
+  const { base, revision } = options;
   const prefix = source.path === "" ? "" : `${source.path}/`;
-  const globs = source.include.map((glob) => `${prefix}${glob}`);
-  const [baseFiles, revisionFiles] = await Promise.all([base.listFiles(globs), revision.listFiles(globs)]);
-  if (!baseFiles.ok) return baseFiles;
+  const [atPath, revisionFiles] = await Promise.all([
+    listIncluded(source, prefix, base),
+    listIncluded(source, prefix, revision),
+  ]);
+  if (!atPath.ok) return atPath;
   if (!revisionFiles.ok) return revisionFiles;
   if (revisionFiles.value.length === 0) {
+    const globs = source.include.map((glob) => `${prefix}${glob}`);
     return err(`no migration file matches ${globs.join(", ")} at revision ${revision.ref}`);
   }
-  const toId = (path: string) => path.slice(prefix.length);
-  const toMigration = (path: string, text: string): Migration => ({
-    id: toId(path),
+  const revisionIds = revisionFiles.value.map((path) => path.slice(prefix.length)).sort(compareRunOrder);
+  const moved = atPath.value.length > 0 ? ok(null) : await findMovedPrefix(prefix, revisionIds, options);
+  if (!moved.ok) return moved;
+  const basePrefix = moved.value ?? prefix;
+  const baseFiles = moved.value === null ? atPath : await listIncluded(source, basePrefix, base);
+  if (!baseFiles.ok) return baseFiles;
+  const baseIds = baseFiles.value.map((path) => path.slice(basePrefix.length)).sort(compareRunOrder);
+
+  const toMigration = (id: string, path: string, text: string): Migration => ({
+    id,
     path,
     statements: splitStatements(blankDownSections(text), source.dialect),
   });
-  const revisionSet = new Set(revisionFiles.value);
+  const revisionIdSet = new Set(revisionIds);
   const baseMigrations: Migration[] = [];
   const changed: ChangedMigration[] = [];
-  for (const path of [...baseFiles.value].sort(compareRunOrder)) {
-    const baseText = await readText(base, path);
+  for (const id of baseIds) {
+    const basePath = `${basePrefix}${id}`;
+    const path = `${prefix}${id}`;
+    const baseText = await readText(base, basePath);
     if (!baseText.ok) return baseText;
     const text = baseText.value ?? "";
-    baseMigrations.push(toMigration(path, text));
-    if (!revisionSet.has(path)) {
-      changed.push({ kind: "removed", migration: toId(path), path, side: "base" });
+    baseMigrations.push(toMigration(id, basePath, text));
+    if (!revisionIdSet.has(id)) {
+      changed.push({ kind: "removed", migration: id, path: basePath, side: "base" });
       continue;
     }
     const revisionText = await readText(revision, path);
     if (!revisionText.ok) return revisionText;
     if (revisionText.value !== text)
-      changed.push({ kind: "modified", migration: toId(path), path, side: "revision" });
+      changed.push({ kind: "modified", migration: id, path, side: "revision" });
   }
-  const baseSet = new Set(baseFiles.value);
+  const baseIdSet = new Set(baseIds);
   const newMigrations: Migration[] = [];
-  const newFiles = revisionFiles.value.filter((file) => !baseSet.has(file)).sort(compareRunOrder);
-  for (const path of newFiles) {
+  for (const id of revisionIds) {
+    if (baseIdSet.has(id)) continue;
+    const path = `${prefix}${id}`;
     const text = await readText(revision, path);
     if (!text.ok) return text;
-    newMigrations.push(toMigration(path, text.value ?? ""));
+    newMigrations.push(toMigration(id, path, text.value ?? ""));
   }
   return ok({
     newMigrations,
     changed,
     baseTables: getCreatedTables(baseMigrations, source.dialect),
     baseMigrations,
+    ...(moved.value === null ? {} : { movedFrom: basePrefix.replace(/\/$/, "") || "." }),
   });
 }
 

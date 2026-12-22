@@ -85,14 +85,29 @@ type ClassifyOptions = {
   /** Keys of the tables that the base's migrations of the same source leave behind. */
   baseTables: ReadonlySet<string>;
   revision: Pick<RefTree, "side" | "ref" | "commit">;
+  /** Give every statement the class of its rule, as if nothing it changes were made by these migrations. */
+  treatsAllAsOld?: boolean;
 };
 
 type LocatedMatch = { match: RuleMatch | SequenceReset | DefaultChange; line: number; order: number };
 
-/** Statement positions across all new migrations of a source, where each object is defined, and which ones are new. */
-type Walk = { order: number; definedAt: Map<string, number>; newObjects: Set<string> };
+/**
+ * Statement positions across all new migrations of a source, where each object is defined, and which ones are new;
+ * `treatsAllAsOld` leaves that set empty.
+ */
+type Walk = {
+  order: number;
+  definedAt: Map<string, number>;
+  newObjects: Set<string>;
+  treatsAllAsOld: boolean;
+};
 
-const createWalk = (): Walk => ({ order: 0, definedAt: new Map(), newObjects: new Set() });
+const createWalk = (treatsAllAsOld = false): Walk => ({
+  order: 0,
+  definedAt: new Map(),
+  newObjects: new Set(),
+  treatsAllAsOld,
+});
 
 /** Matches every statement of one migration in order, unwrapping nested SQL. */
 function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): LocatedMatch[] {
@@ -114,7 +129,7 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     if (defined !== null) {
       walk.definedAt.set(defined.key, walk.order);
       // In a `DO` block a condition or an exception handler may let the statement meet an existing object.
-      if (defined.isNew && depth === 0) walk.newObjects.add(defined.key);
+      if (defined.isNew && depth === 0 && !walk.treatsAllAsOld) walk.newObjects.add(defined.key);
     }
     if (dialect === "sqlserver" && TSQL_CHECK.test(statement.sql)) {
       for (const word of getWords(statement.sql)) checkedWords.add(word);
@@ -271,7 +286,7 @@ type LocatedSequenceReset = { reset: SequenceReset; line: number; order: number 
  * A column added NOT NULL with a default that a later statement drops is a required column.
  */
 export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[] {
-  const walk = createWalk();
+  const walk = createWalk(options.treatsAllAsOld);
   const matched = options.migrations.map((migration) => ({
     migration,
     matches: matchMigration(migration, options.dialect, walk),
@@ -298,7 +313,8 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
       const isNewTable = tableKey !== null && created.has(tableKey) && !ADDITIVE_RULES.has(match.rule);
       if (match.rule === "create-table" && tableKey !== null) {
         // Creating a table of the base only succeeds behind a guard (`IF NOT EXISTS`, `IF OBJECT_ID(...) IS NULL`).
-        if (!touched.has(tableKey) && !options.baseTables.has(tableKey)) created.add(tableKey);
+        const isNew = !touched.has(tableKey) && !options.baseTables.has(tableKey);
+        if (isNew && !options.treatsAllAsOld) created.add(tableKey);
       }
       if (match.rule === "rename-table" && match.renamedTo && tableKey !== null && created.has(tableKey)) {
         created.add(match.renamedTo.key);
@@ -308,7 +324,8 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
 
       const isRedefined =
         match.droppedObject !== undefined && (walk.definedAt.get(match.droppedObject) ?? 0) > order;
-      const newObject = isNewTable ? "table" : isAddedColumnChange(addedColumns, match) ? "column" : null;
+      const isNewColumn = !options.treatsAllAsOld && isAddedColumnChange(addedColumns, match);
+      const newObject = isNewTable ? "table" : isNewColumn ? "column" : null;
       const finding = buildFinding({ options, migration, match, evidence, newObject, isRedefined });
       // Columns of a table created by these migrations need no tracking: no old build uses the table.
       if (tableKey !== null && !created.has(tableKey)) {
@@ -345,6 +362,28 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
     if (moved !== undefined && evidence) insert.item.finding.evidence.push({ ...evidence, line: moved.line });
   }
   return classified;
+}
+
+/** Keys of the breaking findings: what each statement is reported for, and where it stands. */
+function getBreakingKeys(classified: ClassifiedFinding[]): string[] {
+  return classified.map(({ finding }) => {
+    const [place] = finding.evidence;
+    return finding.class === "breaking" ? `${finding.subject}\0${place?.path}:${place?.line}` : "";
+  });
+}
+
+/**
+ * The findings of `classified` that are breaking unless these migrations made what they change. Only the base's
+ * migrations can prove that, so without them each may be an old statement or a new one that breaks the base build.
+ */
+export function findUnprovenSafe(
+  classified: ClassifiedFinding[],
+  options: ClassifyOptions,
+): ClassifiedFinding[] {
+  const known = new Set(getBreakingKeys(classified));
+  const strict = classifyMigrations({ ...options, treatsAllAsOld: true });
+  const keys = getBreakingKeys(strict);
+  return strict.filter((_, index) => keys[index] !== "" && !known.has(keys[index] as string));
 }
 
 /** The first reset of the inserted table's identity sequence after its last insert that moves it past the ids. */

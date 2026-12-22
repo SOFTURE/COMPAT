@@ -677,6 +677,15 @@ that the base already had and the revision edits is `migration-modified` (`folde
 blocks of its script), one the revision deletes is `migration-removed` (both `needs-action`: production already ran the
 old version).
 
+When the revision moved a folder source, the base's migrations are read from the old folder: one that the revision no
+longer has and that holds a migration with the same path inside it and the same content. When the base holds no
+migration of a source at all (its EF script is committed first in this release, or the moved folder was not found),
+every migration counts as new and a note says so. If some statements are `safe` only because these migrations also
+create what they change, one `base-migrations-missing` (`breaking`) finding says how many and names the first: such a
+statement may drop a column that production has. Check the migrations that production has not run, then accept the
+finding once, with the source's `path` (`.` for the repository root) as `migration`:
+`{ "id": "base-migrations-missing", "migration": "src/Db/Scripts/migrations.sql", "reason": "2.4 checked by hand" }`.
+
 ```json
 {
   "sources": [
@@ -704,7 +713,7 @@ old version).
 | `dialect` | `postgres` or `sqlserver` |
 | `kind: "folder"` | every file under `path` matching `include` (default `["**/*.sql"]`) is one migration, identified by its path relative to `path`. In a file with sections, what follows a `-- migrate:down` (dbmate) or `-- +goose Down` (goose) line is not read; keep separate down files (`*.down.sql`) out with `include` |
 | `kind: "ef-script"` | `path` is an EF Core idempotent script (`dotnet ef migrations script --idempotent`); each `MigrationId` guard block is one migration. `historyTable` defaults to `__EFMigrationsHistory` |
-| `accept[]` | `{ id, migration, object?, basis?, reason }`; `migration` is the EF migration id or the file path relative to the folder; `object` is `table` or `table.column` as the report shows it; `basis: "migrations-only"` (only for `insert-explicit-id`, below) |
+| `accept[]` | `{ id, migration, object?, basis?, reason }`; `migration` is the EF migration id or the file path relative to the folder (for `base-migrations-missing`, the source's `path`); `object` is `table` or `table.column` as the report shows it; `basis: "migrations-only"` (only for `insert-explicit-id`, below) |
 | `preconditions` | optional `{ run, timeoutSeconds? }`: a command that answers `insert-explicit-id` with production `max(id)` (below) |
 | `writers[]` | optional `{ table, files, patterns }`: base files matching the `files` globs that contain any of `patterns` (plain text, case-sensitive) write `table` outside the migrations (below) |
 
@@ -715,7 +724,7 @@ Rules and classes:
 | `safe` | `create-schema`, `create-table`, `add-column`, `create-index` |
 | `needs-action` | `add-unique-index`, `add-constraint`, `drop-default`, `update-data`, `delete-data`, `merge-data`, `insert-explicit-id`, `object-redefined`, `unreadable-sql`, `migration-modified`, `migration-removed` |
 | `rollback-risk` | `drop-not-null`, `enum-value-added` |
-| `breaking` | `add-required-column`, `drop-table`, `drop-column`, `drop-object`, `rename-table`, `rename-column`, `move-table`, `change-column-type`, `alter-column`, `set-not-null`, `enum-value-renamed`, `truncate` |
+| `breaking` | `add-required-column`, `drop-table`, `drop-column`, `drop-object`, `rename-table`, `rename-column`, `move-table`, `change-column-type`, `alter-column`, `set-not-null`, `enum-value-renamed`, `truncate`, `base-migrations-missing` |
 
 Dynamic SQL (`EXEC(...)`, `EXEC sp_executesql ...`, `EXECUTE ...` inside a `DO` body) is read like any other statement
 when it is a literal, and as far as its literals show it otherwise (`EXECUTE format('ALTER TABLE %I DROP COLUMN x', t)`
