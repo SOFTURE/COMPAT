@@ -202,10 +202,7 @@ function getSharedMessageNames(base: ContractIndex, revision: ContractIndex): Se
 
 function withoutNames(index: ContractIndex, names: Set<string>): ContractIndex {
   if (names.size === 0) return index;
-  const isUnreadable = (fullName: string) => {
-    const simple = fullName.split(/[.+]/).at(-1)?.replace(/`\d+$/, "") ?? fullName;
-    return names.has(fullName) || names.has(simple);
-  };
+  const isUnreadable = (fullName: string) => names.has(fullName) || names.has(getSimpleName(fullName));
   return {
     ...index,
     types: new Map([...index.types].filter(([, located]) => !isUnreadable(located.type.fullName))),

@@ -151,6 +151,19 @@ describe("message contracts whose folder the revision moved", () => {
     ).rejects.toThrow("src/Messages/OrderPlaced.cs: ");
   });
 
+  it("adds no note for a new message of a source that stays", async () => {
+    const { notes } = await check(
+      "message-contracts",
+      contracts(NEW),
+      {
+        "src/Contracts/Paid.cs": cs("Paid(Guid Id)"),
+        "src/Old/OrderPlaced.cs": inNamespace(cs("OrderPlaced(int No)"), "Old"),
+      },
+      { "src/Old/OrderPlaced.cs": null, "src/Contracts/OrderPlaced.cs": PLACED },
+    );
+    expect(notes.filter((note) => note.includes("counted as new"))).toEqual([]);
+  });
+
   it("adds no note for a first release", async () => {
     const { notes } = await check("message-contracts", contracts(NEW), {}, { "src/Contracts/P.cs": PLACED });
     expect(notes.filter((note) => note.includes("counts as new"))).toEqual([]);
@@ -337,6 +350,14 @@ const SCENARIOS: Record<string, Scenario> = {
     findings: ["safe message-added Acme.Paid"],
     broken: { "src/Contracts/Paid.cs": PAID_CUT },
     named: `Acme.Paid ${NO_PAIR}, because it may be another one than A.Paid (src/A/Paid.cs), B.Paid (src/B/Paid.cs)`,
+  },
+  "a project merged into one that stays, without its old glob": {
+    base: { "src/Contracts/OrderPlaced.cs": PLACED, "src/Billing.Contracts/Paid.cs": PAID },
+    revision: at("src/Contracts", { "OrderPlaced.cs": PLACED, "Billing/Paid.cs": PAID }),
+    findings: ["safe message-added Acme.Paid"],
+    broken: { "src/Contracts/Billing/Paid.cs": PAID_CUT },
+    named:
+      "counted as new, but likely moved into its globs: Acme.Paid from src/Billing.Contracts/Paid.cs; to compare what moved, list the old globs",
   },
   "a message that is renamed with the move": {
     base: at("src/Messages", { "OrderPlaced.cs": PLACED, "Paid.cs": PAID }),

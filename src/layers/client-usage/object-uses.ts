@@ -161,6 +161,32 @@ function findPattern(s: Scan, index: number): number | undefined {
   return isPattern ? open : undefined;
 }
 
+/** Whether the name at `index` is a parameter of an arrow function: `(m) =>`, `m =>` or `({ petApi }) =>`. */
+function isArrowParameter(s: Scan, index: number): boolean {
+  const { tokens, match } = s;
+  if (isPunctuation(tokens[index + 1], "=>")) return true;
+  if (!isOneOf(tokens[index - 1], ["(", "{", ",", ":"]) || !isOneOf(tokens[index + 1], [")", "}", ","]))
+    return false;
+  let open = findOpener(s, index);
+  if (isPunctuation(tokens[open], "{") && isOneOf(tokens[open - 1], ["(", ","])) open = findOpener(s, open);
+  return isPunctuation(tokens[open], "(") && isPunctuation(tokens[(match[open] ?? -2) + 1], "=>");
+}
+
+/** The names that the callback of `.then((m) => ...)`, whose `(` is at `open`, gives the object at the end of `path`. */
+function readCallback(s: Scan, open: number, path: string[]): Use {
+  const { tokens, match } = s;
+  const start = isWord(tokens[open + 1], "async") ? open + 2 : open + 1;
+  const isList = isPunctuation(tokens[start], "(");
+  const parameter = isList ? start + 1 : start;
+  const end = isPunctuation(tokens[parameter], "{") ? (match[parameter] ?? -2) + 1 : parameter + 1;
+  const arrow = isList ? end + 1 : end;
+  const isArrow = isPunctuation(tokens[arrow], "=>") && (!isList || isPunctuation(tokens[end], ")"));
+  if (!isPunctuation(tokens[open], "(") || !isArrow) return "handed-on";
+  if (isWord(tokens[parameter])) return [{ name: (tokens[parameter] as Token).text, path, file: "" }];
+  const names = readPattern(s, parameter, path);
+  return names === "handed-on" ? names : names.map((item) => ({ ...item, file: "" }));
+}
+
 /** What the code does with the object behind the name at `index`; an empty list when it only reads members by name. */
 function readUse(s: Scan, index: number, { path, isClient }: { path: string[]; isClient: boolean }): Use {
   const { tokens, match } = s;
@@ -190,7 +216,7 @@ function readUse(s: Scan, index: number, { path, isClient }: { path: string[]; i
   // The name that a pattern gives: `const { petApi: pets } = ...`.
   if (isPunctuation(before, ":") && isOneOf(after, ["}", ",", "="]) && findPattern(s, index) !== undefined)
     return [];
-  if (isGiven(s, index + 1)) return [];
+  if (isGiven(s, index + 1) || isArrowParameter(s, index)) return [];
   if (isStart && isPunctuation(after, "(")) {
     const next = tokens[(match[index + 1] ?? -2) + 1];
     // The declaration of a method.
@@ -222,6 +248,7 @@ function readUse(s: Scan, index: number, { path, isClient }: { path: string[]; i
       const isNamed = isKey
         ? member?.kind === "string" && !member.isInterpolated && isPunctuation(tokens[cursor + 2], "]")
         : isWord(member);
+      if (isWord(member, "then") && !isKey) return readCallback(s, cursor + 2, left);
       if (!isNamed || PASSES_ON.has((member as Token).text)) return "handed-on";
       if (left[0] !== (member as Token).text) return [];
       left.shift();

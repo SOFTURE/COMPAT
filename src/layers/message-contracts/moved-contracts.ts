@@ -33,6 +33,9 @@ type Contract = {
   enums: LocatedEnum[];
 };
 
+/** Of files that no source lists. */
+const UNNAMED = { name: "", enumStorage: "string" } as const;
+
 const REMEDY = "list the old globs beside the new ones, so that both refs are read";
 
 const withoutArity = (name: string) => name.replace(/`\d+$/, "");
@@ -221,6 +224,23 @@ function pairBySimpleName(
   }
 }
 
+/** For a source that has files at the base too: its new contracts that seem to have moved in from outside its globs. */
+function noteMovedIn(news: NewContract[], gone: Contract[], pairing: Pairing): void {
+  const goneByName = groupBy(gone, ({ simpleName }) => [simpleName]);
+  const movedIn = new Map<string, string[]>();
+  for (const { source, contract } of news) {
+    const old = goneByName
+      .get(contract.simpleName)
+      ?.find((item) => item.fullName === contract.fullName || isLikelyMoved(item, contract));
+    if (old !== undefined) append(movedIn, source, `${contract.fullName} from ${old.path}`);
+  }
+  for (const [source, contracts] of movedIn)
+    pairing.note(
+      source,
+      `counted as new, but likely moved into its globs: ${listSome(contracts)}; to compare what moved, ${REMEDY}`,
+    );
+}
+
 /** The gone contracts that no file of the revision outside the sources declares; read from files of the same name. */
 async function dropKept(
   contracts: Contract[],
@@ -232,17 +252,47 @@ async function dropKept(
   const own = new Set(scanned.flatMap(({ revision }) => revision.files));
   const names = new Set(contracts.map(({ path }) => posix.basename(path)));
   const paths = listed.value.filter((path) => !own.has(path) && names.has(posix.basename(path)));
-  const scan = await scanFiles(paths, { name: "", enumStorage: "string" }, tree);
+  const scan = await scanFiles(paths, UNNAMED, tree);
   if (!scan.ok) return scan;
   const kept = new Set(listFullNames([scan.value]));
   return ok(contracts.filter(({ fullName }) => !kept.has(fullName)));
+}
+
+/** What the base of a moved source holds: the contracts that were taken for it. */
+function collectTaken(
+  { source: { name, enumStorage }, base }: ScannedSource,
+  { dropped, failures }: { dropped: Contract[]; failures: SourceScan["failures"] },
+  pairing: Pairing,
+): MovedContracts {
+  const own = [...pairing.taken].filter(([, owner]) => owner === name).map(([contract]) => contract);
+  const beside = dropped.filter(
+    ({ fullName, project }) =>
+      !pairing.names.has(fullName) && own.some((contract) => contract.project === project),
+  );
+  if (beside.length > 0)
+    pairing.note(
+      name,
+      `the revision no longer declares ${listSome(beside.map(withPath))}; if one was a message, drain its queues before the deploy, and ${REMEDY}`,
+    );
+  const pairs = pairing.pairs.get(name);
+  const heading = `source "${name}": the base holds no file of it, so its types are compared with those that are gone from the revision: `;
+  const types = own.flatMap((contract) => contract.types.map((located) => ({ ...located, source: name })));
+  const enums = own.flatMap((contract) =>
+    contract.enums.map((located) => ({ ...located, source: name, storage: enumStorage })),
+  );
+  const paths = new Set([...types, ...enums].map(({ path }) => path));
+  const unread = [...failures.filter(({ path }) => paths.has(path)), ...(pairing.failures.get(name) ?? [])];
+  return {
+    scan: { ...base, files: [...paths].sort(), types, enums, failures: unread },
+    notes: [...(pairs === undefined ? [] : [heading + listSome(pairs)]), ...(pairing.notes.get(name) ?? [])],
+  };
 }
 
 /**
  * By name, the sources whose folder the revision moved: their globs match nothing at the base. Each of their contracts
  * is compared with the type that is gone from the revision and has its full name or its URN; else with the only one of
  * its simple name, when enough of the wire is the same. A contract brings the gone types that it is written with. Any
- * other gone type may never have been a message, so a note names it.
+ * other gone type may never have been a message, so a note names it. A source with files at the base gets notes only.
  */
 export async function findMovedContracts(
   scanned: readonly ScannedSource[],
@@ -250,28 +300,28 @@ export async function findMovedContracts(
 ): Promise<Result<Map<string, MovedContracts>>> {
   const found = new Map<string, MovedContracts>();
   const moved = scanned.filter(({ base, revision }) => base.files.length === 0 && revision.files.length > 0);
-  const [first] = moved;
-  if (first === undefined) return ok(found);
-  const goneFiles = await listGoneFiles(sides);
-  if (!goneFiles.ok) return goneFiles;
-  const claimed = new Set(scanned.flatMap(({ base }) => base.files));
-  const paths = goneFiles.value.filter((path) => isCsharp(path) && !claimed.has(path));
-  const scan = await scanFiles(paths, first.source, sides.base, { withProjectUsings: true });
-  if (!scan.ok) return scan;
-  const listed = await listContracts(scan.value, sides.base);
-  if (!listed.ok) return listed;
   const atBase = new Set(listFullNames(scanned.map(({ base }) => base)));
-  const gone = listed.value.filter(({ fullName }) => !atBase.has(fullName));
   const news: NewContract[] = [];
-  for (const { source, revision } of moved) {
+  for (const { source, revision } of scanned) {
     const contracts = await listContracts(revision, sides.revision);
     if (!contracts.ok) return contracts;
     const added = contracts.value.filter(({ fullName }) => !atBase.has(fullName));
     news.push(...added.map((contract) => ({ source: source.name, contract })));
   }
+  if (news.length === 0) return ok(found);
+  const goneFiles = await listGoneFiles(sides);
+  if (!goneFiles.ok) return goneFiles;
+  const claimed = new Set(scanned.flatMap(({ base }) => base.files));
+  const paths = goneFiles.value.filter((path) => isCsharp(path) && !claimed.has(path));
+  const scan = await scanFiles(paths, UNNAMED, sides.base, { withProjectUsings: true });
+  if (!scan.ok) return scan;
+  const listed = await listContracts(scan.value, sides.base);
+  if (!listed.ok) return listed;
+  const gone = listed.value.filter(({ fullName }) => !atBase.has(fullName));
 
   const pairing = new Pairing();
-  const unpaired = pairByIdentity(news, gone, pairing);
+  const isMoved = ({ source }: NewContract) => moved.some((item) => item.source.name === source);
+  const unpaired = pairByIdentity(news.filter(isMoved), gone, pairing);
   const atRevision = new Set(listFullNames(scanned.map(({ revision }) => revision)));
   const newNames = new Set(unpaired.map(({ contract }) => contract.simpleName));
   const projects = new Set([...pairing.taken.keys()].map(({ project }) => project));
@@ -296,42 +346,26 @@ export async function findMovedContracts(
     }
   }
 
-  for (const { source, base } of moved) {
-    const { name, files, enumStorage } = source;
-    const own = [...pairing.taken].filter(([, owner]) => owner === name).map(([contract]) => contract);
-    const dropped = rest.value.filter(
-      ({ fullName, simpleName, project }) =>
-        !pairing.names.has(fullName) &&
-        !newNames.has(simpleName) &&
-        own.some((contract) => contract.project === project),
-    );
-    if (dropped.length > 0)
-      pairing.note(
-        name,
-        `the revision no longer declares ${listSome(dropped.map(withPath))}; if one was a message, drain its queues before the deploy, and ${REMEDY}`,
-      );
-    const pairs = pairing.pairs.get(name);
-    let notes = pairing.notes.get(name) ?? [];
-    if (pairs !== undefined)
-      notes = [
-        `source "${name}": the base holds no file of it, so its types are compared with those that are gone from the revision: ${listSome(pairs)}`,
-        ...notes,
-      ];
-    else if (notes.length === 0 && unpaired.some((item) => item.source === name)) {
+  noteMovedIn(
+    news.filter((item) => !isMoved(item)),
+    gone.filter((contract) => !pairing.taken.has(contract)),
+    pairing,
+  );
+  const failures = scan.value.failures;
+  for (const item of scanned) {
+    const { name, files } = item.source;
+    if (!moved.includes(item)) {
+      found.set(name, { scan: item.base, notes: pairing.notes.get(name) ?? [] });
+      continue;
+    }
+    const dropped = rest.value.filter(({ simpleName }) => !newNames.has(simpleName));
+    const contracts = collectTaken(item, { dropped, failures }, pairing);
+    if (contracts.notes.length === 0 && unpaired.some(({ source }) => source === name)) {
       const unmatched = await describeUnmatchedBase(sides, { label: `source "${name}"`, globs: files });
       if (!unmatched.ok) return unmatched;
-      notes = unmatched.value;
+      contracts.notes = unmatched.value;
     }
-    const types = own.flatMap((contract) => contract.types.map((located) => ({ ...located, source: name })));
-    const enums = own.flatMap((contract) =>
-      contract.enums.map((located) => ({ ...located, source: name, storage: enumStorage })),
-    );
-    const read = new Set([...types, ...enums].map(({ path }) => path));
-    const failures = [
-      ...scan.value.failures.filter(({ path }) => read.has(path)),
-      ...(pairing.failures.get(name) ?? []),
-    ];
-    found.set(name, { scan: { ...base, files: [...read].sort(), types, enums, failures }, notes });
+    found.set(name, contracts);
   }
   return ok(found);
 }
