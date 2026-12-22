@@ -259,20 +259,21 @@ describe("readTypescriptClient", () => {
     expect(model.operations.map(({ method, path }) => [method, path])).toEqual([["get", "/api/pets/{}"]]);
   });
 
-  it("reports URL strings no operation was read from", () => {
+  it("reports strings of a request that show no path", () => {
     const model = readTypescriptClient(`
+import { PETS } from "./paths";
 export function getPet(id: string) {
-  const url = "api/pets/" + id;
+  const url = PETS + "/" + id;
   return fetch(url);
 }
-export const listPets = () => axios.request({ url: \`\${base}api/pets\`, method: "GET" });
+export const listTags = () => axios.request({ url: BASE + "/" + TAGS, method: "GET" });
 export const ping = () => axios.request({ url: "/api/ping", method: "GET" });
 `);
     expect(model.unreadUrls).toEqual([
-      { text: "api/pets/", line: 3 },
-      { text: "${}api/pets", line: 6 },
+      { text: "/", line: 4 },
+      { text: "/", line: 7 },
     ]);
-    expect(model.operations.map(({ path }) => path)).toEqual(["/api/pets/{}", "/api/ping"]);
+    expect(model.operations.map(({ path }) => path)).toEqual(["/api/ping"]);
   });
 
   it.each([
@@ -334,25 +335,17 @@ export interface paths {
   });
 
   it.each([
-    ["a relative path", 'axios.get<Pet>("api/pets/" + id)', "api/pets/"],
-    ["a path glued to a base", "http.delete(`${base}api/pets`)", "${}api/pets"],
-    ["a relative path behind a base", 'fetchJson(base + "api/pets")', "api/pets"],
-    ["a path after the method", 'this.http.request("get", "api/pets")', "api/pets"],
-  ])("reports %s of a request it cannot read", (_, call, text) => {
+    ["a relative path", 'axios.get<Pet>("api/pets/" + id)', "/api/pets/{}"],
+    ["a path glued to a base", "http.get(`${base}api/pets`)", "/api/pets"],
+    ["a relative path behind a base", 'http.get(base + "api/pets")', "/api/pets"],
+    ["a path after the method", 'this.http.request("get", "api/pets")', "/api/pets"],
+    ["one segment", 'axios.get("pets")', "/pets"],
+  ])("reads %s of a request as a possible one", (_, call, path) => {
     const model = readTypescriptClient(`export const load = (id: string) => ${call};`);
-    expect(model.unreadUrls).toEqual([{ text, line: 1 }]);
-  });
-
-  it.each([
-    [
-      "a client the source creates",
-      'const api = axios.create({ baseURL: "/api" });',
-      'api.get<Pet[]>("pets")',
-    ],
-    ["the library", 'import ky from "ky";', 'ky.delete("pets", { prefixUrl })'],
-  ])("reports a path of one segment that %s requests", (_, setup, call) => {
-    const model = readTypescriptClient(`${setup}\nexport const load = () => ${call};`);
-    expect(model.unreadUrls).toEqual([{ text: "pets", line: 2 }]);
+    expect(model.unreadUrls).toEqual([]);
+    expect(model.operations).toEqual([
+      { method: "get", path, line: 1, functionName: "load", isPossible: true },
+    ]);
   });
 
   it.each([
@@ -399,10 +392,6 @@ export { send };`);
     });
 
     it.each([
-      ["a path of its own", 'const url = BASE.endsWith("/") ? BASE + "api/pets" : BASE + input;', "api/pets"],
-      ["a path it puts in", 'const url = input.replace("{pets}", "api/pets");', "api/pets"],
-      ["a slash it puts in", 'const url = (PETS + input).replace("-", "/");', "/"],
-      ["a slash that a pattern puts in", 'const url = (PETS + input).replace(/-/g, "/");', "/"],
       ["a constant part", 'const url = BASE + "/" + PETS;', "/"],
       ["a constant last part", 'const url = [BASE, PETS].join("/");', "/"],
     ])("still reports %s", (_, line, text) => {
@@ -410,29 +399,15 @@ export { send };`);
     });
 
     it.each([
-      'send("pets", { method: "GET" })',
       "send(PETS)",
-      'send("GET", "pets")',
-      'send("/api", "pets")',
       "run(send)",
-    ])("still reports the slash when a caller writes no path that was read: %s", (call) => {
+      "0;\nconst get = (url: string) => send(url);\nexport const load = () => get(PETS)",
+    ])("still reports the slash when a caller gives a path that the file does not show: %s", (call) => {
       const line = 'const url = BASE + "/" + input;';
       expect(readHelper(line, call).unreadUrls.map(({ text }) => text)).toEqual(["/"]);
-      expect(readHelper(line, `[send("/api/a"), ${call}]`).unreadUrls).toHaveLength(1);
-    });
-
-    it("still reports the slash that a pattern puts in front of a path without one", () => {
-      const line = 'const url = BASE + input.replace(/^\\/?/, "/");';
-      expect(readHelper(line, 'send("pets")').unreadUrls).toHaveLength(1);
-    });
-
-    it("follows a path through a function that passes on its parameter", () => {
-      const line = 'const url = BASE + "/" + input;';
-      const get = (path: string) => `0;
-const get = <T>(url: string) => send(url, { method: "GET" });
-export const load = () => get<Pet[]>("${path}")`;
-      expect(readHelper(line, get("/api/pets")).unreadUrls).toEqual([]);
-      expect(readHelper(line, get("pets")).unreadUrls).toHaveLength(1);
+      expect(readHelper(line, `send("/api/a");\nexport const other = () => ${call}`).unreadUrls).toHaveLength(
+        1,
+      );
     });
   });
 

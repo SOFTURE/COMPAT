@@ -55,13 +55,7 @@ function refineRollbackFinding(finding: Finding, usages: readonly ClientRefUsage
   const operation = parseOperation(finding.subject);
   if (rule === undefined || operation === undefined) return undefined;
   const calls: Call[] = usages
-    .map((usage) => ({
-      usage,
-      // A call that is only possible keeps a class and raises none.
-      operations: findCalls(usage, operation.method, operation.path).filter(
-        (item) => !usage.model.possibleCalls.includes(item),
-      ),
-    }))
+    .map((usage) => ({ usage, operations: findCalls(usage, operation.method, operation.path) }))
     .filter((call) => call.operations.length > 0);
   if (calls.length === 0) return undefined;
 

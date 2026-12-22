@@ -18,8 +18,6 @@ export type Token = {
   isUnterminated?: boolean;
   /** The source of each `${...}` hole of a TypeScript template literal, in order. */
   holes?: string[];
-  /** The pattern of a TypeScript regular expression that stands right behind the token; it is no token itself. */
-  regexAfter?: string;
 };
 
 /** A name in C#, as the source of a pattern: letters of any alphabet the tokenizer reads, so `CaféOpened` is one name. */
@@ -191,10 +189,7 @@ export function tokenize(
         ...(isUnterminated ? { isUnterminated } : {}),
       });
     } else if (language === "typescript" && char === "/" && isRegexStart(tokens.at(-1))) {
-      const start = index + 1;
       skipRegex();
-      const previous = tokens.at(-1);
-      if (previous !== undefined) previous.regexAfter = text.slice(start, index).replace(/\/[a-z]*$/, "");
     } else if (language === "csharp" && char === "@" && next !== undefined && IDENTIFIER_START.test(next)) {
       // `@event` is the identifier `event`.
       advance(1);

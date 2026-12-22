@@ -140,7 +140,7 @@ export function findCalls(usage: ClientRefUsage, method: string, path: string): 
       ? [{ method: "*" as const, path, line: 0, passedOnFrom }]
       : findOperations(operations, method, path).map(({ body: _, ...item }) => ({ ...item, passedOnFrom })),
   );
-  return [...called, ...findOperations(usage.model.possibleCalls, method, path), ...passedOn];
+  return [...called, ...passedOn];
 }
 
 function findOperations(
@@ -150,10 +150,13 @@ function findOperations(
 ): ClientOperation[] {
   const isOfMethod = (operation: ClientOperation) => operation.method === "*" || operation.method === method;
   const isOfPath = (operation: ClientOperation) => isSamePath(operation.pathPattern ?? operation.path, path);
-  const isWritten = operations.some((operation) => isOfMethod(operation) && isOfPath(operation));
+  // A path that is only possible says nothing about how the client writes the others.
+  const isWritten = operations.some(
+    (operation) => !operation.isPossible && isOfMethod(operation) && isOfPath(operation),
+  );
   return operations.filter(
     (operation) =>
-      isOfMethod(operation) && (isWritten ? isOfPath(operation) : fillsParameter(operation.path, path)),
+      isOfMethod(operation) && (isOfPath(operation) || (!isWritten && fillsParameter(operation.path, path))),
   );
 }
 

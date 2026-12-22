@@ -726,10 +726,11 @@ export const addDog = (dog: Dog) => axios.post("/api/dogs", dog);`;
     const removed = (subject: string) => finding({ id: "api-removed-without-deprecation", subject });
     const refine = (helper: string, call: string, subject = "GET /api/pets") => {
       const model = readTypescriptClient(`${helper}\nexport const load = () => ${call};`);
-      expect(model.operations).toEqual([]);
+      expect(model.operations.every(({ isPossible }) => isPossible)).toBe(true);
       expect(model.unreadUrls).toEqual([]);
-      return refineFindings([removed(subject)], [usage({ model, sourceIdentifiers: new Set() })]).revisions[0]
-        ?.finding.class;
+      const sourceIdentifiers = new Set(["load"]);
+      return refineFindings([removed(subject)], [usage({ model, sourceIdentifiers })]).revisions[0]?.finding
+        .class;
     };
     const send = "const send = (path: string) => { const url = BASE + path; return fetch(url); };";
     expect(refine(send, 'send("pets")')).toBe("breaking");

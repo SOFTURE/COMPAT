@@ -123,7 +123,6 @@ export const clientUsageLayer = defineLayer({
       ref: usage.ref,
       operations: [
         ...usage.model.operations.filter((operation) => isCalled(usage, operation)),
-        ...usage.model.possibleCalls,
         ...(usage.passedOn ?? []).flatMap(({ operations = [] }) => operations),
       ].map(({ method, path, pathPattern }) => ({ method, path, ...(pathPattern && { pathPattern }) })),
       ...(usage.passedOn?.some(({ operations }) => operations === undefined) ? { isIncomplete: true } : {}),
@@ -195,7 +194,10 @@ async function readClient(
     notes.push(...usage.value.notes);
   }
   const counts = usages
-    .map((usage) => usage.model.operations.filter((operation) => !operation.isPathOnly).length)
+    .map(
+      (usage) =>
+        usage.model.operations.filter((operation) => !operation.isPathOnly && !operation.isPossible).length,
+    )
     .join("/");
   // Notes that do not name a ref repeat for every ref; one is enough.
   notes.splice(0, notes.length, ...new Set(notes));
@@ -275,7 +277,7 @@ async function readClientRef(
   const passedOn = await readPassedOnFiles(tree, { path, text: text.value, clientPaths });
   if (!passedOn.ok) return passedOn;
   const notes = model.operations
-    .filter((operation) => operation.method === "*" && !operation.isPathOnly)
+    .filter((operation) => operation.method === "*" && !operation.isPathOnly && !operation.isPossible)
     .map(
       (operation) =>
         `client "${client.name}" at ${tree.ref}: no HTTP method found for ${operation.path} (${path}:${operation.line}); it counts as called with every method`,
