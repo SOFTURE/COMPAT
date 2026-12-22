@@ -284,6 +284,14 @@ export const ping = () => axios.request({ url: "/api/ping", method: "GET" });
     expect(model.unreadUrls).toEqual([]);
   });
 
+  it("reads a host with a long number without backtracking", () => {
+    // An ambiguous pattern takes longer than the test timeout for this.
+    const model = readTypescriptClient(
+      `export const load = () => axios.get(\`\${host}${"0".repeat(200)}\`);`,
+    );
+    expect(model.operations).toEqual([]);
+  });
+
   it.each([
     ["a hole", 'axios.get(`${old ? "/api/v1/pets" : route}`)', ["/api/v1/pets"]],
     [

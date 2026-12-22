@@ -238,7 +238,7 @@ const KNOWN_STATEMENT = pattern(
   `^(ALTER\\s+TABLE|DROP\\s+TABLE|DROP\\s+(?:${OBJECT_KIND})|TRUNCATE|UPDATE|DELETE|MERGE|INSERT|CREATE\\s+UNIQUE\\s+(?:(?:NON)?CLUSTERED\\s+)?INDEX)\\s+(?!:?=|,)\\S`,
 );
 const KNOWN_RENAME =
-  /^(?:(ALTER\s+TYPE)\s+\S+\s+(?:ADD|RENAME)\s+VALUE\b|(ALTER\s+SCHEMA)\s.*\bTRANSFER\s|(?:EXEC(?:UTE)?\s+)?(?:[\w[\]]*\s*\.\s*)*\[?(sp_rename)\]?\s)/is;
+  /^(?:(ALTER\s+TYPE)\s+\S+\s+(?:ADD|RENAME)\s+VALUE\b|(ALTER\s+SCHEMA)\s.*\bTRANSFER\s|(?:EXEC(?:UTE)?\s+)?(?:(?:[\w[\]]+\s*)?\.\s*)*\[?(sp_rename)\]?\s)/is;
 const CONSTRAINT_NAME_PREFIX = /^(?:PK|FK|AK|IX|DF|CK|UQ)_/i;
 
 const ID_COLUMN = "id";

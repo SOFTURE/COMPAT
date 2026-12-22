@@ -394,6 +394,24 @@ describe("matchStatement explicit ids", () => {
   });
 });
 
+describe("matchStatement on odd input", () => {
+  // An ambiguous pattern takes longer than the test timeout for each of these.
+  it.each([
+    ["dots", `.${" .".repeat(200)}`],
+    ["dots after EXEC", `EXEC .${" .".repeat(200)}`],
+    ["name parts", `${"a . ".repeat(200)}x`],
+  ])("reads a statement of %s without backtracking", (_, sql) => {
+    expect(matchStatement(sql, "sqlserver", NO_CONTEXT)).toEqual([]);
+  });
+
+  it.each(["EXEC a . [b] . sp_rename 'x', @new", "dbo..sp_rename @old, 'y'"])(
+    "still sees the renaming in %s",
+    (sql) => {
+      expect(match(sql, "sqlserver")).toEqual(["unreadable-sql needs-action SP_RENAME"]);
+    },
+  );
+});
+
 describe("matchStatement wrappers", () => {
   it("unwraps a conditional IDENTITY_INSERT and reads ON and OFF", () => {
     const sql =

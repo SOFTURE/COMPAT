@@ -89,7 +89,7 @@ const BODY_KEYS = new Set(["body", "data", "json"]);
 const PATH_LITERAL = /^\/(?![/*\s])[^\n]+$/;
 /** What stands in front of a path: a host (`https://api.test`, `//${host}`) or template holes (`${host}:${port}`). */
 const LEADING_BASE =
-  /^(?:(?:(?:[a-z][a-z\d+.-]*|\$\{\}|\{=\}):)?\/\/[^\s/?#]+|(?:\$\{\}|\{=\})(?:[:.]?(?:\$\{\}|\{=\}|\d+))*)(?=\/)/i;
+  /^(?:(?:(?:[a-z][a-z\d+.-]*|\$\{\}|\{=\}):)?\/\/[^\s/?#]+|(?:\$\{\}|\{=\})(?:[:.]?(?:\$\{\}|\{=\}|\d))*)(?=\/)/i;
 /** Variables and keys that hold a request URL: `const url = ...`, `let url_ = ...`, `{ url: ... }`. */
 const URL_NAME = /^(url|uri|path|endpoint)_?$/i;
 /** Variables that hold the base URL of a client, whose own path is no operation. */

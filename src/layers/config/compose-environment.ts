@@ -195,7 +195,7 @@ function readFlowEntries(context: Context, { line, rest }: NodeStart, depth: num
 
 /** `KEY: value`, `KEY:` or `KEY` in a flow mapping. */
 function emitFlowMember(context: Context, { text, line, depth }: EntryText): void {
-  const match = /^\s*("[^"]*"|'[^']*'|(?:[^:]|:(?=\S))+?)\s*(?::(?:\s+(.*?))?)?\s*$/.exec(text);
+  const match = /^("[^"]*"|'[^']*'|(?:[^:]|:(?=\S))+?)\s*(?::(?:\s+(.*))?)?$/.exec(text.trim());
   if (match === null) return;
   const value = match[2] ?? "";
   context.emit({
