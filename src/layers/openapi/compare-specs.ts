@@ -47,7 +47,7 @@ export async function compareSpecs(changelog: Changelog): Promise<Result<SpecCom
   const kinds = new Map<OasdiffChange, AddedType>();
   const writtenByPlace = groupByPlace(written.value);
   const changes: OasdiffChange[] = [];
-  const shown = found
+  const shown = [...found, ...specs.addedBodyValues]
     .filter((change) => change.operation !== undefined)
     .map((change) => {
       const kind = TYPE_ADDED.test(change.id) ? specs.classifyAdded(change.text) : undefined;

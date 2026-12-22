@@ -1,3 +1,4 @@
+import type { OasdiffChange } from "./oasdiff.js";
 import { type AddedType, type Both, createTypePairs, restoreNames } from "./pair-types.js";
 import { createSchemaReader } from "./read-schemas.js";
 import { findTarget, getRefName, isRecord, type Schema, type SchemaDocument } from "./schema-document.js";
@@ -16,6 +17,8 @@ export type AlignedSpecs = {
   isRead(operation: string, path: string, direction: string): boolean;
   /** Base types that only one spec names as such, so their derived types are not compared. */
   unmatched: string[];
+  /** New values of an enum that is the whole body of a response; oasdiff has a check only for properties. */
+  addedBodyValues: OasdiffChange[];
 };
 
 const METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace", "query"];
@@ -63,6 +66,7 @@ export function alignSpecs(base: SchemaDocument, revision: SchemaDocument): Alig
   /** The schemas of the request or the response of an operation, by its label. */
   const roots = new Map<string, unknown[]>();
   const notRead = new Set<string>();
+  const addedBodyValues: OasdiffChange[] = [];
 
   /** An object that stands in place or behind a reference to `components`; `undefined` when it cannot be read. */
   const resolve = (side: 0 | 1, value: unknown): Schema | undefined => {
@@ -153,6 +157,32 @@ export function alignSpecs(base: SchemaDocument, revision: SchemaDocument): Alig
     );
   };
 
+  /** The values a body lists when it is an enum; `null` among them says that it is nullable, which oasdiff compares. */
+  const listBodyValues = (side: 0 | 1, body: unknown): unknown[] => {
+    const type = types.components[side][getRefName(isRecord(body) ? body.schema : undefined) ?? ""];
+    return isRecord(type) && Array.isArray(type.enum) ? type.enum.filter((value) => value !== null) : [];
+  };
+
+  const findAddedBodyValues = ([base, revision]: Pair, operation: string, path: string): OasdiffChange[] =>
+    Object.keys(base ?? {}).flatMap((status) => {
+      const [from, to] = [base, revision].map((responses) => {
+        const response = responses?.[status];
+        return isRecord(response) ? toRecord(response.content) : {};
+      }) as Both<Schema>;
+      return pairEntries(from, to, withoutParameters).flatMap(([baseKey, revisionKey]) => {
+        const known = listBodyValues(0, from[baseKey ?? ""]);
+        const added = listBodyValues(1, to[revisionKey ?? ""]).filter((value) => !known.includes(value));
+        if (known.length === 0) return [];
+        return added.map((value) => ({
+          id: "response-body-enum-value-added",
+          text: `added the new \`${value}\` enum value to the response body for the response status \`${status}\``,
+          level: 3,
+          operation,
+          path,
+        }));
+      });
+    });
+
   const rewriteOperation = (items: Pair, pair: Pair, label: string): Both<unknown> => {
     const parameters = pair.map((operation, side) =>
       operation === undefined ? undefined : listParameters(side as 0 | 1, items[side as 0 | 1], operation),
@@ -194,6 +224,9 @@ export function alignSpecs(base: SchemaDocument, revision: SchemaDocument): Alig
         const operations = items.map((item) => (isRecord(item?.[method]) ? item[method] : undefined)) as Pair;
         if (operations[0] === undefined && operations[1] === undefined) continue;
         members[method] = rewriteOperation(items, operations, `${method} ${label}`);
+        const responses = (members[method] as Pair).map((item) => toRecord(item?.responses)) as Both<Schema>;
+        const path = `${prefix}${keys[0] ?? ""}`;
+        addedBodyValues.push(...findAddedBodyValues(responses, method.toUpperCase(), path));
       }
       const rewritten = replaceMembers(items, { ...members, parameters: [undefined, undefined] });
       for (const side of [0, 1] as const) {
@@ -227,6 +260,7 @@ export function alignSpecs(base: SchemaDocument, revision: SchemaDocument): Alig
   return {
     documents: rewritten,
     unmatched: [...types.unmatched],
+    addedBodyValues,
     restoreNames: (text) => restoreNames(text, types.names),
     classifyAdded(text) {
       const names = ADDED_TYPES.exec(text)?.[1]?.split(", ") ?? [];

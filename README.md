@@ -334,7 +334,9 @@ that is marked `x-stability-level: alpha`.
 
 oasdiff also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are
 oasdiff check ids (for example `endpoint-added`, `request-property-became-not-nullable`); see the [oasdiff
-checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md).
+checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md). One is the tool's own, because
+oasdiff has no check for it: `response-body-enum-value-added` (`breaking`), a new value of an enum that is the whole body
+of a response.
 
 ```json
 {
