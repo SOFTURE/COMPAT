@@ -17,14 +17,14 @@ function escapeRegExp(text: string): string {
 /**
  * The `IF NOT EXISTS (SELECT ... FROM <history> WHERE <MigrationId> = '<id>')` guard that EF Core
  * writes before every block of an idempotent script, on one line (EF 6) or several (EF 7+),
- * followed by `THEN` (Npgsql) or `BEGIN` (SqlServer).
+ * followed by `THEN` (Npgsql) or `BEGIN` (SqlServer). A snake_case naming convention calls the column `migration_id`.
  */
 function createGuardPattern(dialect: SqlDialect, historyTable: string): RegExp {
   const quote = `["\\[\\]]?`;
   const table = `(?:${quote}\\w+${quote}\\s*\\.\\s*)?${quote}${escapeRegExp(historyTable)}${quote}`;
   const opener = dialect === "postgres" ? "THEN" : "BEGIN";
   return new RegExp(
-    `IF\\s+NOT\\s+EXISTS\\s*\\(\\s*SELECT\\s+(?:1|\\*)\\s+FROM\\s+${table}\\s+WHERE\\s+${quote}MigrationId${quote}\\s*=\\s*N?'([^']*)'\\s*\\)\\s*${opener}\\b`,
+    `IF\\s+NOT\\s+EXISTS\\s*\\(\\s*SELECT\\s+(?:1|\\*)\\s+FROM\\s+${table}\\s+WHERE\\s+${quote}Migration_?Id${quote}\\s*=\\s*N?'([^']*)'\\s*\\)\\s*${opener}\\b`,
     "gi",
   );
 }
