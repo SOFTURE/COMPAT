@@ -369,6 +369,62 @@ export interface paths {
     expect(readTypescriptClient(`export const load = () => ${call};`).unreadUrls).toEqual([]);
   });
 
+  describe("the helper that joins the base URL and a path", () => {
+    const readHelper = (line: string, call = 'request("/api/pets", { method: "GET" })') =>
+      readTypescriptClient(`
+async function request(input: string, init: RequestInit) {
+  ${line}
+  return fetch(url, init);
+}
+export const listPets = () => ${call};
+export { request };`);
+
+    it.each([
+      'const url = BASE.endsWith("/") ? BASE.slice(0, -1) + input : BASE + input;',
+      'const path = input.startsWith("/") ? input : "/" + input; const url = BASE + path;',
+      'const url = [process.env.API_URL, input.slice(1)].join("/");',
+      'const url = input.includes("://") ? input : process.env.API_URL + input;',
+      'const url = (process.env.API_URL + input).replace("http://", "https://");',
+      'const path = input.split("/"); const url = BASE + input;',
+    ])("holds no unread URL: %s", (line) => {
+      const model = readHelper(line);
+      expect(model.unreadUrls).toEqual([]);
+      expect(model.operations.map(({ method, path }) => [method, path])).toEqual([["get", "/api/pets"]]);
+    });
+
+    it.each([
+      ["a path of its own", 'const url = BASE.endsWith("/") ? BASE + "api/pets" : BASE + input;', "api/pets"],
+      ["a path it puts in", 'const url = input.replace("{pets}", "api/pets");', "api/pets"],
+      ["parts of a path", 'const url = [BASE, "pets", input].join("/");', "/"],
+      ["a slash it puts in", 'const url = (PETS + input).replace("-", "/");', "/"],
+      ["a constant part", 'const url = BASE + "/" + PETS;', "/"],
+      ["a constant last part", 'const url = [BASE, PETS].join("/");', "/"],
+    ])("still reports %s", (_, line, text) => {
+      expect(readHelper(line).unreadUrls.map((url) => url.text)).toEqual([text]);
+    });
+
+    it.each([
+      'request("pets", { method: "GET" })',
+      "request(PETS)",
+      'request("GET", "pets")',
+      'request("/api", "pets")',
+      "run(request)",
+    ])("still reports the slash when a caller writes no path that was read: %s", (call) => {
+      const line = 'const url = BASE + "/" + input;';
+      expect(readHelper(line, call).unreadUrls.map(({ text }) => text)).toEqual(["/"]);
+      expect(readHelper(line, `[request("/api/a"), ${call}]`).unreadUrls).toHaveLength(1);
+    });
+
+    it("follows a path through a function that passes on its parameter", () => {
+      const line = 'const url = BASE + "/" + input;';
+      const get = (path: string) => `0;
+const get = <T>(url: string) => request(url, { method: "GET" });
+export const load = () => get<Pet[]>("${path}")`;
+      expect(readHelper(line, get("/api/pets")).unreadUrls).toEqual([]);
+      expect(readHelper(line, get("pets")).unreadUrls).toHaveLength(1);
+    });
+  });
+
   it("reports no unread URL for the clients it reads", () => {
     for (const client of [NSWAG, SWAGGIE, ORVAL, AXIOS, OPENAPI_TYPESCRIPT]) {
       expect(readTypescriptClient(client).unreadUrls).toEqual([]);

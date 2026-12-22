@@ -17,6 +17,7 @@ import {
 } from "./declarations.js";
 import { CONSTANT_HOLE, HTTP_METHODS, type HttpMethod, normalizePath } from "./paths.js";
 import { type RequestBody, readRequestBody } from "./request-body.js";
+import { isSeparator } from "./separators.js";
 import {
   type Container,
   countClosedAngles,
@@ -908,6 +909,7 @@ function findUnreadUrls(s: Scan, read: Set<number>): UnreadUrl[] {
     if (token.kind === "string" && token.text.includes("/") && !read.has(index)) found.add(index);
   };
   const clients = findHttpClients(s);
+  const isParameter = (index: number, expression: readonly Token[]) => isParameterHole(s, index, expression);
   let assignedUntil = 0;
   for (let index = 0; index < s.tokens.length; index++) {
     const token = s.tokens[index] as Token;
@@ -922,7 +924,9 @@ function findUnreadUrls(s: Scan, read: Set<number>): UnreadUrl[] {
       const isAssigned = isPunctuation(operator, "=") && !isPunctuation(s.tokens[index + 2], "=");
       if (!isAssigned && !isPunctuation(operator, ":")) continue;
       assignedUntil = findExpressionEnd(s, index + 2);
-      for (let value = index + 2; value < assignedUntil; value++) add(value);
+      for (let value = index + 2; value < assignedUntil; value++) {
+        if (!isSeparator({ s, read, isParameter }, value)) add(value);
+      }
     }
   }
   return (

@@ -627,6 +627,8 @@ colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole 
 A hole that no parameter of a function fills (`` `/api/${VERSION}/pets` ``) also stands for a literal segment.
 A client that never writes a path with its parameter may write a value there: `/api/settings/theme` then counts for
 `/api/settings/{key}`, and `/api/v1/pets` for `/api/v{version}/pets`.
+Paths are compared from their end, so a client may leave out or add a prefix, but not write another one for a proxy to
+replace: `/backend/pets` does not count for `/api/pets` (keep `/backend` in the base URL).
 A file whose exports the generated client passes on (`export * from "./pets"`, also by an alias or by an import that it
 exports) is not read as a client of its own, unless the configuration names it: an operation that code in it may request
 is never "not called" and keeps its class, and the message and a note name the file. When the file is not there, that
@@ -635,7 +637,8 @@ It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 
 yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
 `axios.get("api/pets")`, or `api.get("pets")` of a client made with axios, ky or got) the reader could not turn into an operation, or `sources` that match no file fail the layer
 and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
-characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read, or may be
+characters it holds (`/odata/Products({key})`). A text that such a line only looks for (`path.startsWith("/")`), a scheme
+that it replaces and the `/` in front of a path that every caller of the function writes out are no URL. A path whose HTTP method cannot be read, or may be
 one of several (`method = id ? "PUT" : "POST"`, another request in the same function), counts as called with every
 method. A function that only returns a path (`getListPetsUrl` of an orval fetch client) gives it to the functions that
 request it, and counts with every method where `sources` name it; the path in a cache key (`getListPetsQueryKey`) is no
