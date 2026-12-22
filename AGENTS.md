@@ -141,8 +141,10 @@ connector only the owner has, a release or production deploy (Releases), and a t
 owner reserved for themselves in `change.md` or the PRD. Each becomes a tracked item with the exact
 step and its reason (an `Owner step:` handoff line that `wt-roadmap.py done` writes to the roadmap,
 or an issue), never a free-floating checkbox list. A post-deploy check the run can do (a probe, a free
-draft, a render check) is a run check of the item, never a `## Before the next release` entry, and the
-release word is never written by hand (WORKFLOW §12.1). After an owner-approved deploy the run performs
+draft, a render check) is a run check of the item, never a `## Before the next release` entry, and no
+release entry is ever written by hand: rows waiting for a release are status (`release_pending`, WORKFLOW
+§12.1). A step only the owner can take once the release is out is an `Owner step (after release):` line;
+several items that need the same owner action share one entry listing them. After an owner-approved deploy the run performs
 the checks it can reach (pipeline run, health endpoint, logs) and closes the item; only a check the
 container truly cannot reach becomes a tracked item naming why. A report never lists manual checks as
 the owner's to-do.
@@ -176,7 +178,9 @@ the owner's "go":
    threads, open pull requests (`softure-worktree-manager` M0.1); give the go to every READY thread;
 3. start a thread for every startable item (below), items with no prerequisites included, whatever
    lane they sit in;
-4. create the report routine and post the first roadmap report.
+4. unless `autonomy.reports.every` is `0` (reports off): create the report routine and post the first
+   roadmap report. With reports off, create no routine and post no report: the heartbeat's duties run on
+   events instead (Roadmap reports, below).
 Only a "stop" or "pause" from the owner, recorded in memory, holds it back.
 
 **Messages to the owner and between sessions:**
@@ -337,7 +341,19 @@ Only a "stop" or "pause" from the owner, recorded in memory, holds it back.
   without a scheduling tool** (a hosted project's main-chat session) starts one short setup thread with
   the brief in that file; the thread sends the routine id back and is closed. The coordinator records
   the id in memory and, at the end of the run or on "stop" or "pause", has a thread delete the routine
-  by that id. Missing tools never mean skipped reports. After a pause (usage limit) name the reports that were skipped. A report produced in a thread of its own (a scheduled routine) is pasted into the main
+  by that id. Missing tools never mean skipped reports.
+- **Reports off** (`autonomy.reports.every: 0`; `wt_config.py --report-cron` prints nothing): no report
+  routine, no scheduled report, no first report. The run goes on, and the heartbeat's duties move to events:
+  on every thread message, merge result and READY, and on every owner message, the coordinator recomputes the
+  startable set and starts those threads, gives the go to READY threads, starts a fix thread for a red or flaky
+  `<main>`, and nudges every thread that has not moved since the previous event. An ad-hoc report after a batch
+  of thread starts is still posted.
+- **The owner drops the reports** ("no more reports", "stop the roadmap report") while the work goes on: this
+  is neither "stop" nor "pause", and the run keeps going. Delete the report routine (by its id from memory,
+  through a thread when the coordinator has no scheduling tool), set `autonomy.reports.every: 0` in
+  `context/workflow.json` through the normal change path (a thread and its pull request), and record the
+  choice in memory, so no fresh coordinator creates the routine again. Turning them back on is the reverse:
+  set `every`, then create the routine. After a pause (usage limit) name the reports that were skipped. A report produced in a thread of its own (a scheduled routine) is pasted into the main
   chat and that thread is closed at once.
 - Shape, the same in every project, nothing else:
   1. title: `Roadmap report <roadmap name>, <HH:MM>`;
@@ -478,8 +494,8 @@ otherwise. A roadmap ordered to be archived is closed before its release, and ev
 release through settles the context right after the deploy's checks pass:
 `wt-roadmap.py released <tag>` (softure-worktree) turns the rows that release carries from `waiting:
 release` to `done`, ticks the owner entries it answered, closes a finished roadmap ordered to be
-archived, and commits `context/state.json` with it, so no reader keeps showing a release word the
-owner already gave. The package-update routine never runs it (it never releases).
+archived, and commits `context/state.json` with it, so no reader keeps showing rows waiting for a
+release that is already out. The package-update routine never runs it (it never releases).
 
 **Stop and limits.** "Stop" or "pause" from the owner stops everything: no new threads, report
 routines removed, open threads finished or stopped at a safe point; record the pause in memory and do
