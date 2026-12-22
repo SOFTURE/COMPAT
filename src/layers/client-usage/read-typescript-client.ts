@@ -1,11 +1,15 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { createLineLocator } from "../text.js";
 import {
+  CONTROL_WORDS,
   type Declaration,
   findBodyEnd,
   findDeclaration,
   findExpressionEnd,
+  findListEnd,
+  isClassBody,
   MEMBER_MODIFIERS,
+  type ObjectMember,
   OPENERS,
   readCalleeName,
 } from "./declarations.js";
@@ -29,8 +33,10 @@ export type ClientOperation = {
   /** The path with every hole that no parameter fills as `CONSTANT_HOLE`; missing when it has none. */
   pathPattern?: string;
   line: number;
-  /** The client function that makes the call, when it could be read. */
+  /** The client function that makes the call, when every caller of it has to write that name. */
   functionName?: string;
+  /** For a function that is a member of an object, the object that may be handed on whole. */
+  member?: ObjectMember;
   /** The parameter sent as the request body, when the body could be read as one. */
   body?: RequestBody;
   /**
@@ -75,6 +81,8 @@ export type ClientModel = {
    * a function without naming it.
    */
   referencedFunctions: Set<string>;
+  /** Objects with client functions that other code of the generated client names, and the keys on the way to them. */
+  referencedObjects: Set<string>;
   /**
    * By client function, the functions of the generated client that call it, directly or through each other
    * (`useCreatePet` around `createPet`). `ANY_CALLER` stands for a use outside every function, such as an alias.
@@ -85,8 +93,6 @@ export type ClientModel = {
 /** A use of a client function that no named function of the generated client holds. */
 export const ANY_CALLER = "*";
 
-/** Words before a `(` that opens no parameter list, although a block follows it. */
-const CONTROL_WORDS = new Set(["if", "for", "while", "switch", "with"]);
 const DECLARES_VARIABLE = new Set(["const", "let", "var"]);
 /**
  * A path from its first `/`, in whatever characters the spec writes it (`/odata/Products({key})`): a string that is no
@@ -346,11 +352,13 @@ function readPathsKeyMethods(s: Scan, pathIndex: number): HttpMethod[] | undefin
   return methods;
 }
 
-/** `method: "POST"`, `method = "POST"` or `request("post", ...)` inside a block, nearest to `near` first. */
-function findMethodInBlock(s: Scan, open: number, near: number): HttpMethod | undefined {
+/**
+ * The method of `method: "POST"`, `method = "POST"` or `request("post", ...)` between two brackets; `*` when these
+ * are several, so that the request may use any of them.
+ */
+function findMethodInBlock(s: Scan, open: number): HttpMethod | "*" | undefined {
   const close = open < 0 ? s.tokens.length : (s.match[open] ?? -1);
-  if (close < 0) return undefined;
-  let best: { method: HttpMethod; distance: number } | undefined;
+  const methods = new Set<HttpMethod>();
   for (let index = open + 1; index < close; index++) {
     const token = s.tokens[index] as Token;
     if (token.kind !== "string") continue;
@@ -365,20 +373,31 @@ function findMethodInBlock(s: Scan, open: number, near: number): HttpMethod | un
       isPunctuation(previous, "(") &&
       s.tokens[index - 2]?.kind === "identifier" &&
       s.tokens[index - 2]?.text === "request";
-    if (!isKeyed && !isFirstArgument) continue;
-    const distance = Math.abs(index - near);
-    if (best === undefined || distance < best.distance) best = { method, distance };
+    if (isKeyed || isFirstArgument) methods.add(method);
   }
-  return best?.method;
+  const [method, ...others] = methods;
+  return others.length > 0 ? "*" : method;
 }
 
-function countPathLiterals(s: Scan, open: number): number {
+/** Whether the request whose arguments open at `call` takes nothing that may name a method: `fetch("/pets")`. */
+function hasNoOptions(s: Scan, call: number): boolean {
+  const name = readCalleeName(s, call);
+  if (name === undefined || !REQUEST_NAME.test(name)) return false;
+  const close = s.match[call] ?? -1;
+  return close >= 0 && findListEnd(s, call + 1, close) >= close - 1;
+}
+
+/** Whether the block holds more than one path; the operands of `"/pets/" + id + "/tags"` are one. */
+function hasSeveralPaths(s: Scan, open: number): boolean {
   const close = s.match[open] ?? -1;
-  let count = 0;
+  let isFound = false;
   for (let index = open + 1; index < close; index++) {
-    if (isPathLiteral(s.tokens[index])) count++;
+    if (!isPathLiteral(s.tokens[index])) continue;
+    if (isFound) return true;
+    isFound = true;
+    index = readConcatenatedPath(s, index).end - 1;
   }
-  return count;
+  return false;
 }
 
 function isPathLiteral(token: Token | undefined): boolean {
@@ -397,21 +416,24 @@ function readPath(text: string): string | undefined {
 
 /**
  * The method for a path literal from the code around it: the call it is an argument of
- * (`fetch("/x", { method })`), then its own block, then the block enclosing that one.
+ * (`fetch("/x", { method })`), then its own block, then the block enclosing that one. A block with another path in it
+ * may name the method of that one.
  */
-function readBlockMethod(s: Scan, pathIndex: number): HttpMethod | undefined {
-  const inner = s.block[pathIndex] ?? -1;
+function readBlockMethod(s: Scan, pathIndex: number): HttpMethod | "*" | undefined {
+  let block = s.block[pathIndex] ?? -1;
   const call = s.paren[pathIndex] ?? -1;
-  if (call > inner) {
-    const argument = findMethodInBlock(s, call, pathIndex);
+  if (call > block) {
+    const argument = findMethodInBlock(s, call);
     if (argument !== undefined) return argument;
+    if (hasNoOptions(s, call)) return undefined;
   }
-  if (inner < 0) return undefined;
-  const own = findMethodInBlock(s, inner, pathIndex);
-  if (own !== undefined) return own;
-  const outer = s.block[inner] ?? -1;
-  if (outer < 0 || countPathLiterals(s, outer) > 1) return undefined;
-  return findMethodInBlock(s, outer, pathIndex);
+  for (let level = 0; level < 2 && block >= 0; level++) {
+    if (hasSeveralPaths(s, block)) return undefined;
+    const method = findMethodInBlock(s, block);
+    if (method !== undefined) return method;
+    block = s.block[block] ?? -1;
+  }
+  return undefined;
 }
 
 /** Whether the string is the default of a base URL: `baseUrl ?? "https://api.test/v1"`, `BASE_PATH = "https://..."`. */
@@ -504,6 +526,7 @@ function readRequest(
   const request: Omit<ClientOperation, "path"> = { method, line: (s.tokens[index] as Token).line };
   if (declaration === undefined) return request;
   request.functionName = declaration.name;
+  if (declaration.member !== undefined) request.member = declaration.member;
   const body = readRequestBody(s, index, declaration);
   if (body !== undefined) request.body = body;
   return request;
@@ -586,6 +609,7 @@ function readReturnedPaths(
         path,
         line,
         functionName: declaration.name,
+        ...(declaration.member === undefined ? {} : { member: declaration.member }),
         ...(sites.length > 0 ? { isPathOnly: true } : {}),
       });
       for (const { index, suffix, caller } of sites) {
@@ -724,6 +748,24 @@ function findReferencedFunctions(s: Scan, { operations, declared }: OperationRea
   return referenced;
 }
 
+/** The names of `ObjectMember.containers` that the generated client uses besides declaring them. */
+function findReferencedObjects(s: Scan, operations: readonly ClientOperation[]): Set<string> {
+  const names = new Set(operations.flatMap(({ member }) => member?.containers ?? []));
+  const referenced = new Set<string>();
+  s.tokens.forEach((token, index) => {
+    for (const hole of token.holes ?? [])
+      for (const name of readIdentifiers(hole)) if (names.has(name)) referenced.add(name);
+    if (token.kind !== "identifier" || !names.has(token.text)) return;
+    const before = s.tokens[index - 1];
+    const isDeclared =
+      before?.kind === "identifier" && ["const", "let", "var", "function", "typeof"].includes(before.text);
+    const isField = isPunctuation(s.tokens[index + 1], "=") && MEMBER_START.has(before?.text ?? "");
+    if (isDeclared || isField || isMemberKey(s, index) || isModuleListName(s, index)) return;
+    referenced.add(token.text);
+  });
+  return referenced;
+}
+
 /** Whether the identifier at `index` is the key of a member: `pets: Pet[]`, `pets?: Pet[]`, `pets!: Pet[]`. */
 function isMemberKey(s: Scan, index: number): boolean {
   const before = s.tokens[index - 1];
@@ -750,16 +792,6 @@ function isOwnNameMember(s: Scan, index: number): boolean {
   }
   const isArrowResult = isPunctuation(s.tokens[open - 1], "(") && isPunctuation(s.tokens[open - 2], "=>");
   return isArrowResult || !["(", ",", "["].includes(s.tokens[open - 1]?.text ?? "");
-}
-
-/** Whether the `{` at `open` starts the body of `class Name ... {`. */
-function isClassBody(s: Scan, open: number): boolean {
-  for (let index = open - 1; index >= 0; index--) {
-    const token = s.tokens[index] as Token;
-    if (token.kind === "identifier" && token.text === "class") return true;
-    if (token.kind === "punctuation" && [";", "{", "}", ")", "=>", "="].includes(token.text)) return false;
-  }
-  return false;
 }
 
 /**
@@ -1160,6 +1192,7 @@ export function readTypescriptClient(text: string): ClientModel {
       literalTypes: new Set(),
       typeValues: new Map(),
       referencedFunctions: new Set(),
+      referencedObjects: new Set(),
       wrappers: new Map(),
     };
   }
@@ -1176,6 +1209,7 @@ export function readTypescriptClient(text: string): ClientModel {
       typeParameters: readTypeParameters(s),
     }),
     referencedFunctions,
+    referencedObjects: findReferencedObjects(s, read.operations),
     wrappers: findWrappers(s, referencedFunctions),
   };
 }
@@ -1312,4 +1346,22 @@ export function readIdentifiers(text: string): Set<string> {
   for (const token of s.tokens) if (token.kind === "identifier") identifiers.add(token.text);
   for (const name of findNamedMembers(s).keys()) identifiers.add(name);
   return identifiers;
+}
+
+/**
+ * The members a source reads by name: `client.addPet` for each `x.y`, and `.addPet` for each one it calls. They show
+ * that an object is used by the names of its members, not handed to code with names of its own.
+ */
+export function readMemberUses(text: string): Set<string> {
+  const { tokens } = scan(text);
+  const uses = new Set<string>();
+  tokens.forEach((token, index) => {
+    const isMember = isPunctuation(tokens[index - 1], ".") || isPunctuation(tokens[index - 1], "?.");
+    if (token.kind !== "identifier" || !isMember) return;
+    const owner = tokens[index - 2];
+    if (owner?.kind === "identifier") uses.add(`${owner.text}.${token.text}`);
+    const end = isPunctuation(tokens[index + 1], "<") ? findGenericEnd(tokens, index + 1) : index;
+    if (isPunctuation(tokens[end + 1], "(")) uses.add(`.${token.text}`);
+  });
+  return uses;
 }

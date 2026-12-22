@@ -35,6 +35,7 @@ function usage(api: string, ref: string, sites?: { path: string; line: number }[
       literalTypes: new Set(),
       typeValues: new Map(),
       referencedFunctions: new Set(),
+      referencedObjects: new Set(),
       wrappers: new Map(),
     },
   };

@@ -523,6 +523,12 @@ What changes, per `openapi` finding of the client's API that is not accepted and
 (`METHOD /path`):
 
 - No client ref calls the operation → `safe`, reason `not called by mobile@2.0.1, 2.1.1, 2.2.4`.
+  With `sources`, a request is only left out when every caller of its function has to write a name that the sources never
+  write: a function or a variable declared in a statement, a method or a field of a class, or a member of an object
+  (`client = { listPets() { ... } }`, also nested or returned by a function). An option of a call
+  (`useMutation({ mutationFn() { ... } })`), a callback and a named function expression belong to the function around
+  them. A default export, a function without such a name and a member of an object that the sources use whole
+  (`useQuery(petQueries.list)`, no other request of the object read by its name) count as called.
 - `request-property-became-required`, `new-required-request-property` or `request-property-became-not-nullable`, and
   every calling ref always sends the property (the typed body parameter is not optional and the property is declared
   without `?`, and also without `null` for the not-nullable rule) → `safe`, with the declarations as evidence.
@@ -588,7 +594,8 @@ It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 
 yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
 `axios.get("api/pets")`) the reader could not turn into an operation, or `sources` that match no file fail the layer
 and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
-characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read counts as called with every
+characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read, or may be
+one of several (`method = id ? "PUT" : "POST"`, another request in the same function), counts as called with every
 method. A function that only returns a path (`getListPetsUrl` of an orval fetch client) gives it to the functions that
 request it, and counts with every method where `sources` name it; the path in a cache key (`getListPetsQueryKey`) is no
 request.

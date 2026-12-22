@@ -1,11 +1,13 @@
 import type { Token } from "../persisted-enums/tokenize.js";
 import {
+  CONTROL_WORDS,
   type Declaration,
   findBodyEnd,
   findBoundName,
   findExpressionEnd,
   findInitializer,
   findListEnd,
+  isObjectLiteral,
   OPENERS,
   readCalleeName,
   readParameters,
@@ -45,9 +47,6 @@ const URL_WRAPPERS = new Set(["URL", "String", "encodeURI"]);
 /** Libraries whose `post(url, { json: pet })` sends the value of `json`. */
 const JSON_OPTION_LIBRARIES = new Set(["ky", "got"]);
 const DECLARES_VARIABLE = new Set(["const", "let", "var"]);
-const CONTROL_WORDS = new Set(["if", "for", "while", "switch", "with"]);
-/** What stands before the `{` of an object literal; before the `{` of a block stands something else. */
-const BEFORE_OBJECT = new Set(["(", ",", "[", "=", ":", "?", "|", "&"]);
 /** How many variables may stand between the parameter and the request (`const content_ = JSON.stringify(body)`). */
 const MAX_VARIABLES = 4;
 
@@ -73,15 +72,14 @@ export function readRequestBody(s: Scan, url: number, declaration: Declaration):
   if (sent.some((item) => item === undefined || (s.tokens[item.use] as Token).text !== name))
     return undefined;
   if (mayChange(reader, first.use)) return undefined;
-  const index = parameters.findIndex((parameter) => parameter.name === name);
-  const parameter = parameters[index];
+  const parameter = parameters.find((candidate) => candidate.name === name);
   const shape = readTypeShape(parameter?.typeTokens ?? []);
   if (parameter === undefined || shape.typeName === undefined) return undefined;
   return {
     typeName: shape.typeName,
     ...(shape.containers === undefined ? {} : { containers: shape.containers }),
     isOptional: parameter.isOptional || shape.isUndefinable || shape.isNullable,
-    index,
+    index: parameter.position,
     ...(sent.some((item) => item?.mayBeWrapped) ? { mayBeWrapped: true as const } : {}),
   };
 }
@@ -123,11 +121,6 @@ function findSentValues(reader: Reader, anchor: number): SentValue[] {
   }
   const name = findAssignedVariable(reader, anchor);
   return name === undefined ? [] : findSentThroughVariable(reader, name);
-}
-
-function isObjectLiteral(s: Scan, open: number): boolean {
-  const before = s.tokens[open - 1];
-  return before?.kind === "punctuation" ? BEFORE_OBJECT.has(before.text) : isWord(before, "return");
 }
 
 function findItem(s: Scan, open: number, index: number): Range | undefined {

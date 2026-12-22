@@ -211,6 +211,8 @@ describe("readTypescriptClient", () => {
     expect(model.types.get("Schedule")?.get("times")?.typeName).toBe("string");
   });
 
+  const member = { object: expect.any(Number), containers: ["petsClient"] };
+
   it("reads swaggie operations, including a concatenated path", () => {
     const model = readTypescriptClient(SWAGGIE);
     expect(model.operations).toEqual([
@@ -219,9 +221,10 @@ describe("readTypescriptClient", () => {
         path: "/api/pets/{}/medications",
         line: 7,
         functionName: "addMedication",
+        member,
         body: { typeName: "AddMedicationRequest", isOptional: false, index: 1 },
       },
-      { method: "delete", path: "/api/pets/{}/archive", line: 12, functionName: "removePet" },
+      { method: "delete", path: "/api/pets/{}/archive", line: 12, functionName: "removePet", member },
     ]);
     expect(model.types.get("AddMedicationRequest")?.get("daysOfWeek")).toMatchObject({ isOptional: true });
   });
@@ -234,6 +237,7 @@ describe("readTypescriptClient", () => {
         path: "/api/pets/{}/medications",
         line: 8,
         functionName: "postMedicationEndpoint",
+        member,
         body: { typeName: "AddMedicationRequest", isOptional: false, index: 0 },
       },
       {
@@ -241,8 +245,9 @@ describe("readTypescriptClient", () => {
         path: "/api/pets/{}/medications/{}",
         line: 19,
         functionName: "deleteMedicationEndpoint",
+        member,
       },
-      { method: "get", path: "/api/pets", line: 29, functionName: "getPetsEndpoint" },
+      { method: "get", path: "/api/pets", line: 29, functionName: "getPetsEndpoint", member },
     ]);
     expect(model.unreadUrls).toEqual([]);
   });
@@ -418,6 +423,37 @@ export type Either = MedicationBase | Audit;
   it("marks a path without a readable method as called with every method", () => {
     const model = readTypescriptClient(`export const ROUTE = "/api/pets/{id}";`);
     expect(model.operations).toEqual([{ method: "*", path: "/api/pets/{}", line: 1 }]);
+  });
+
+  it.each([
+    [
+      "two requests",
+      '{ const old = await fetch("/api/pets"); return fetch("/api/pets", { method: "POST", body }); }',
+      ["*", "post"],
+    ],
+    [
+      "a request to another path",
+      '{ await fetch(getUrl()); const url = "/api/pets"; await fetch("/api/logs", { method: "POST" }); return fetch(url); }',
+      ["*", "post"],
+    ],
+    [
+      "a method chosen before the request",
+      '{ let method = "POST"; if (id) method = "PUT"; return fetch("/api/pets", { method, body }); }',
+      ["*"],
+    ],
+    [
+      "two methods in a request",
+      'send({ url: "/api/pets", options: { method: "PUT" }, method: "POST" })',
+      ["*"],
+    ],
+    [
+      "the request itself",
+      '{ const init = { method: "POST", body }; return fetch("/api/pets", init); }',
+      ["post"],
+    ],
+  ])("takes the method of a request only from %s when it is the only one", (_, body, methods) => {
+    const model = readTypescriptClient(`export const save = async (id: string, body: Pet) => ${body};`);
+    expect(model.operations.map(({ method }) => method)).toEqual(methods);
   });
 
   it("trusts no function and no type of a client whose brackets do not balance", () => {
@@ -763,6 +799,12 @@ describe("readTypescriptClient bodies", () => {
 
   it("does not take a parameter called body for the body when a member of it is sent", () => {
     expect(read("export const save = (body: Args) => axios.post('/pets', body.pet);")).toBeUndefined();
+  });
+
+  it("counts a destructured parameter in front of the body", () => {
+    const client =
+      "export const save = ({ id, ...query }: Params, pet: Pet) => axios.put(`/pets/${id}`, pet);";
+    expect(read(client)).toBe("Pet@1");
   });
 
   it("knows a wrapped body only from a library that reads the key", () => {

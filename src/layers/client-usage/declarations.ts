@@ -12,7 +12,10 @@ export const MEMBER_MODIFIERS = new Set([
   "abstract",
   "override",
 ]);
-/** Words before a `(` that opens no parameter list of a function the reader may name. */
+const DECLARES_VARIABLE = new Set(["const", "let", "var"]);
+/** Words before a `(` that opens no parameter list, although a block follows it. */
+export const CONTROL_WORDS = new Set(["if", "for", "while", "switch", "with"]);
+/** Words that name no function in front of its parameters. */
 const NOT_A_DECLARATION = new Set(["if", "for", "while", "switch", "catch", "with", "return", "constructor"]);
 
 /** Skips a generic argument list that ends at `close` (a `>` or `>>`), returning the index of its `<`. */
@@ -36,9 +39,22 @@ export function readCalleeName(s: Scan, open: number): string | undefined {
 export type Declaration = {
   name: string;
   nameIndex: number;
+  /** For a member of an object literal, what a use of the object needs. */
+  member?: ObjectMember;
   paramsOpen: number;
   paramsClose: number;
   end: number;
+};
+
+/** An object literal that holds client functions: `client = { listPets() { ... } }`. */
+export type ObjectMember = {
+  /** The index of its `{`. */
+  object: number;
+  /**
+   * The names on the way to the object: the variable or the function that returns it, and the keys around it. Code
+   * that gets the whole object, and may call a member without naming it, has to name each of them.
+   */
+  containers: string[];
 };
 
 /** Tokens after which `{` opens an object type, not a function body: `(): { a: string } {`. */
@@ -79,43 +95,166 @@ export function findBodyEnd(s: Scan, close: number): number {
 }
 
 /**
- * The nearest function or method declared before `index` that contains it: `name(...) {`,
- * `name(...): T {`, `function name(...)`, `name = (...) =>`, `name: async (...) =>`. An option of a call
- * (`useMutation({ mutationFn: (d) => ... })`) is no function of the client; the one around it is.
+ * The innermost function around `index` whose name every caller has to write: a function or a variable declared in
+ * a statement, a method or a field of a class, or a member of an object the client hands out. A function without
+ * such a name (an option of a call, a callback, a named function expression, `exports.x = ...`) belongs to the one
+ * around it; `undefined` when there is none.
  */
 export function findDeclaration(s: Scan, index: number): Declaration | undefined {
-  for (let open = index - 1; open >= 0; open--) {
-    if (!isPunctuation(s.tokens[open], "(")) continue;
-    const close = s.match[open] ?? -1;
-    if (close < 0 || close >= index) continue;
-    const end = findBodyEnd(s, close);
-    if (end < index) continue;
-    let nameIndex = open - 1;
-    if (countClosedAngles(s.tokens[nameIndex]) > 0) nameIndex = skipGenericBackwards(s.tokens, nameIndex) - 1;
-    if (s.tokens[nameIndex]?.text === "async") nameIndex--;
-    const isKey = isPunctuation(s.tokens[nameIndex], ":");
-    if (isKey || isPunctuation(s.tokens[nameIndex], "=")) nameIndex--;
-    const name = s.tokens[nameIndex];
-    if (isKey && isCallOption(s, nameIndex)) continue;
-    if (name?.kind !== "identifier" || NOT_A_DECLARATION.has(name.text)) continue;
-    return { name: name.text, nameIndex, paramsOpen: open, paramsClose: close, end };
+  for (const { open, close, end } of findFunctions(s, index)) {
+    const name = readSureName(s, open);
+    if (name !== undefined) return { ...name, paramsOpen: open, paramsClose: close, end };
   }
   return undefined;
 }
 
-/** Whether the key at `index` belongs to an object literal passed to a call. */
-function isCallOption(s: Scan, index: number): boolean {
-  const before = s.tokens[(s.block[index] ?? -1) - 1];
-  return isPunctuation(before, "(") || isPunctuation(before, ",");
+/** The parameter lists of the functions whose body holds `index`, innermost first. */
+function* findFunctions(s: Scan, index: number): Generator<{ open: number; close: number; end: number }> {
+  for (let cursor = index - 1; cursor >= 0; cursor--) {
+    const open = s.match[cursor] ?? -1;
+    if (open < 0 || open > cursor) continue;
+    // What is closed before `index` does not hold it, but parentheses may be the parameters of what does.
+    if (isPunctuation(s.tokens[cursor], ")") && !CONTROL_WORDS.has(s.tokens[open - 1]?.text ?? "")) {
+      const end = findBodyEnd(s, cursor);
+      if (end >= index) yield { open, close: cursor, end };
+    }
+    cursor = open;
+  }
 }
 
-export type Parameter = { name: string; isOptional: boolean; typeTokens: Token[] };
+const isWord = (token: Token | undefined, text?: string) =>
+  token?.kind === "identifier" && (text === undefined || token.text === text);
 
-/** Splits `(a: string, body?: Foo | undefined, ...)` into parameters. */
+/** The name of the function whose parameters open at `open`, when nothing calls it without writing the name. */
+function readSureName(s: Scan, open: number): Pick<Declaration, "name" | "nameIndex" | "member"> | undefined {
+  const { tokens } = s;
+  let cursor = open - 1;
+  if (countClosedAngles(tokens[cursor]) > 0) cursor = skipGenericBackwards(tokens, cursor) - 1;
+  const named = isWord(tokens[cursor]) && !["async", "function"].includes(tokens[cursor]?.text ?? "");
+  const nameIndex = cursor;
+  if (named) {
+    if (NOT_A_DECLARATION.has(tokens[nameIndex]?.text ?? "")) return undefined;
+    cursor--;
+  }
+  if (isPunctuation(tokens[cursor], "*")) cursor--;
+  const isFunction = isWord(tokens[cursor], "function");
+  if (isFunction) cursor--;
+  if (isWord(tokens[cursor], "async")) cursor--;
+  if (named && isFunction && isStatementEnd(tokens, cursor)) {
+    // Another file may import a default export under any name.
+    return isWord(tokens[cursor], "default") ? undefined : toName(s, nameIndex);
+  }
+  if (named && !isFunction) return readMethod(s, nameIndex, cursor);
+  if (isPunctuation(tokens[cursor], "=")) return readBinding(s, cursor);
+  if (isPunctuation(tokens[cursor], ":")) return readMethod(s, cursor - 1, cursor - 2);
+  return undefined;
+}
+
+const toName = (s: Scan, nameIndex: number) => ({ name: (s.tokens[nameIndex] as Token).text, nameIndex });
+
+/** Words an expression goes on after, so a `function` behind one is an expression. */
+const EXPRESSION_WORDS = new Set(
+  "return yield await typeof void delete new in of instanceof throw case extends else do".split(" "),
+);
+
+/** Whether a statement starts behind the token at `index`. */
+function isStatementEnd(tokens: Token[], index: number): boolean {
+  const token = tokens[index];
+  if (token === undefined || token.kind === "string" || token.kind === "number") return true;
+  if (token.kind === "punctuation") return [";", "{", "}", ")", "]"].includes(token.text);
+  return !EXPRESSION_WORDS.has(token.text);
+}
+
+/** The variable or the class field that the `=` at `equals` gives the function. */
+function readBinding(s: Scan, equals: number) {
+  const nameIndex = findBoundName(s, equals);
+  if (nameIndex === undefined) return undefined;
+  const isVariable = DECLARES_VARIABLE.has(s.tokens[nameIndex - 1]?.text ?? "");
+  return isVariable || isClassMember(s, nameIndex) ? toName(s, nameIndex) : undefined;
+}
+
+const isClassMember = (s: Scan, index: number) => {
+  const open = s.block[index] ?? -1;
+  return open >= 0 && s.paren[index] === s.paren[open] && isClassBody(s, open);
+};
+
+/** The method of a class or the member of an object called by the name at `nameIndex`, with `before` in front of it. */
+function readMethod(s: Scan, nameIndex: number, before: number) {
+  const { tokens } = s;
+  if (!isWord(tokens[nameIndex])) return undefined;
+  if (isClassMember(s, nameIndex)) return toName(s, nameIndex);
+  const open = s.block[nameIndex] ?? -1;
+  const isMember = before === open || isPunctuation(tokens[before], ",") || isAccessor(tokens, before, open);
+  if (!isMember || open < 0 || s.paren[nameIndex] !== s.paren[open]) return undefined;
+  const containers = findContainers(s, open);
+  return containers && { ...toName(s, nameIndex), member: { object: open, containers } };
+}
+
+/** `get pets() { ... }` in an object literal. */
+const isAccessor = (tokens: Token[], index: number, open: number) =>
+  ["get", "set"].includes(tokens[index]?.text ?? "") &&
+  (index - 1 === open || isPunctuation(tokens[index - 1], ","));
+
+/**
+ * The names on the way to the object literal at `open`: `["client"]` for `const client = { ... }`, `["pets", "api"]` for
+ * the object under `pets` in it, `["createClient"]` for what that function returns. `undefined` for an object that
+ * goes elsewhere, such as the options of a call: whoever gets it calls its members by names of their own.
+ */
+function findContainers(s: Scan, open: number): string[] | undefined {
+  const { tokens } = s;
+  const before = tokens[open - 1];
+  if (isPunctuation(before, "=")) {
+    const name = readBinding(s, open - 1);
+    // An object in a variable of a function goes where that function sends it.
+    if (name === undefined || (s.block[name.nameIndex] !== -1 && !isClassMember(s, name.nameIndex)))
+      return undefined;
+    return [name.name];
+  }
+  if (isPunctuation(before, ":")) {
+    const key = tokens[open - 2];
+    const outer = s.block[open - 2] ?? -1;
+    if (key === undefined || key.kind === "punctuation" || outer < 0 || !isObjectLiteral(s, outer))
+      return undefined;
+    const around = s.paren[open] === s.paren[outer] ? findContainers(s, outer) : undefined;
+    return around && [key.text, ...around];
+  }
+  if (isWord(before, "default") && isWord(tokens[open - 2], "export")) return [];
+  const isResult = isPunctuation(before, "(") && isPunctuation(tokens[open - 2], "=>");
+  if (!isResult && !isWord(before, "return")) return undefined;
+  const [around] = findFunctions(s, open);
+  const name = around && readSureName(s, around.open);
+  // Whoever gets the object around a member calls it by no name, and gets its result.
+  return name && (name.member?.containers ?? [name.name]);
+}
+
+/** What stands before the `{` of an object literal; before the `{` of a block stands something else. */
+const BEFORE_OBJECT = new Set(["(", ",", "[", "=", ":", "?", "|", "&"]);
+
+export function isObjectLiteral(s: Scan, open: number): boolean {
+  const before = s.tokens[open - 1];
+  return before?.kind === "punctuation" ? BEFORE_OBJECT.has(before.text) : isWord(before, "return");
+}
+
+/** Whether the `{` at `open` starts the body of `class Name ... {`. */
+export function isClassBody(s: Scan, open: number): boolean {
+  for (let index = open - 1; index >= 0; index--) {
+    const token = s.tokens[index] as Token;
+    if (isWord(token, "class")) return true;
+    if (token.kind !== "punctuation") continue;
+    if (countClosedAngles(token) > 0) index = skipGenericBackwards(s.tokens, index);
+    else if (token.text === ")") index = s.match[index] ?? -1;
+    else if (token.text !== "," && token.text !== ".") return false;
+  }
+  return false;
+}
+
+export type Parameter = { name: string; position: number; isOptional: boolean; typeTokens: Token[] };
+
+/** Splits `(a: string, body?: Foo | undefined, ...)` into parameters; a pattern (`{ id }: Args`) has no name to give. */
 export function readParameters(s: Scan, open: number, close: number): Parameter[] {
   const parameters: Parameter[] = [];
   let index = open + 1;
-  while (index < close) {
+  for (let position = 0; index < close; position++) {
     while (MEMBER_MODIFIERS.has(s.tokens[index]?.text ?? "")) index++;
     const name = s.tokens[index];
     const end = findListEnd(s, index, close);
@@ -127,6 +266,7 @@ export function readParameters(s: Scan, open: number, close: number): Parameter[
       const defaultAt = typeTokens.findIndex((token) => isPunctuation(token, "="));
       parameters.push({
         name: name.text,
+        position,
         isOptional: isOptional || defaultAt >= 0,
         typeTokens: defaultAt >= 0 ? typeTokens.slice(0, defaultAt) : typeTokens,
       });
@@ -153,12 +293,30 @@ export function findListEnd(s: Scan, start: number, close: number): number {
   return close;
 }
 
+const STATEMENT_WORDS = new Set(
+  "export import const let var function class return if for while switch throw try".split(" "),
+);
+const TYPE_DECLARATION_WORDS = new Set(["type", "interface", "enum", "declare", "abstract"]);
+
+/** Whether the first token of a line starts a statement, whatever the line before it ended with. */
+function isStatementStart(tokens: Token[], index: number): boolean {
+  const { kind, text } = tokens[index] as Token;
+  const before = tokens[index - 1];
+  if (kind !== "identifier" || isPunctuation(before, ".") || isPunctuation(before, "?.")) return false;
+  if (TYPE_DECLARATION_WORDS.has(text)) return isWord(tokens[index + 1]);
+  // `const f = \n function () {}` and `=> \n class {}` go on; no other statement word may stand in an expression.
+  const isOperand = before?.kind === "punctuation" && !["}", ")", "]", ">", ">>"].includes(before.text);
+  return STATEMENT_WORDS.has(text) && !(isOperand && ["function", "class", "import"].includes(text));
+}
+
 /** Index after an expression starting at `start`: a `,` or `;` at its depth, an unmatched closer, or a new statement line. */
 export function findExpressionEnd(s: Scan, start: number): number {
   for (let index = start; index < s.tokens.length; index++) {
     const token = s.tokens[index] as Token;
     const previous = s.tokens[index - 1] as Token;
     if (index > start && token.line > previous.line) {
+      // `x as Promise<Pet[]>` ends with a `>` that no operand follows.
+      if (isStatementStart(s.tokens, index)) return index;
       const continues = previous.kind === "punctuation" && !["}", ")", "]"].includes(previous.text);
       const isContinued = token.kind === "punctuation" && ["+", ".", "?."].includes(token.text);
       if (!continues && !isContinued) return index;
