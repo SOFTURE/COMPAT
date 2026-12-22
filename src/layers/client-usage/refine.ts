@@ -3,7 +3,7 @@ import { err, ok, type Result } from "../../result.js";
 import type { FindingRevision } from "../layer.js";
 import { OPENAPI_LAYER } from "../openapi/classify.js";
 import { CLIENT_USAGE_LAYER } from "./config.js";
-import type { ObjectMember } from "./declarations.js";
+import { DEFAULT_EXPORT, type ObjectMember } from "./declarations.js";
 import {
   findSentLiterals,
   type SentSite,
@@ -11,7 +11,8 @@ import {
   type SourceFile,
   scanSources,
 } from "./find-sent-literals.js";
-import { type ClientPackages, createNameResolver } from "./module-names.js";
+import { type ClientPackages, createNameResolver, type NameResolver } from "./module-names.js";
+import { findObjectUses, type ObjectName } from "./object-uses.js";
 import { fillsParameter, isSamePath, parseOperation } from "./paths.js";
 import {
   ANY_CALLER,
@@ -81,7 +82,31 @@ export function isCalled(usage: ClientRefUsage, operation: ClientOperation): boo
   if (functionName === undefined || sourceIdentifiers.has(functionName)) return true;
   if (!isPathOnly && model.referencedFunctions.has(functionName)) return true;
   if (getTextCalls(usage).has(functionName)) return true;
+  if (model.namedObjects.get(functionName)?.some((names) => isHandedOn(usage, names))) return true;
   return member !== undefined && mayGetWholeObject(usage, operation, member);
+}
+
+const resolvers = new WeakMap<ClientRefUsage, NameResolver>();
+
+function getNameResolver(usage: ClientRefUsage): NameResolver {
+  let names = resolvers.get(usage);
+  if (names === undefined) {
+    const { model, clientPath, packages } = usage;
+    const functions = model.operations.flatMap(({ functionName }) => functionName ?? []);
+    const objects = model.operations.flatMap(({ member }) => member?.containers.at(-1) ?? []);
+    names = createNameResolver({
+      files: scanSources(usage.sources ?? []).map(({ path, s }) => ({
+        path,
+        s,
+        declared: readDeclaredNames(s),
+        typeParameters: new Set(),
+      })),
+      client: { path: clientPath, declared: new Set([...functions, ...objects, ...model.types.keys()]) },
+      packages,
+    });
+    resolvers.set(usage, names);
+  }
+  return names;
 }
 
 const textCalls = new WeakMap<ClientRefUsage, Map<string, SentSite>>();
@@ -90,25 +115,46 @@ const textCalls = new WeakMap<ClientRefUsage, Map<string, SentSite>>();
 function getTextCalls(usage: ClientRefUsage): Map<string, SentSite> {
   let found = textCalls.get(usage);
   if (found === undefined) {
-    const { model, clientPath: target, packages } = usage;
-    const files = scanSources(usage.sources ?? []);
-    const functions = new Set(model.operations.flatMap(({ functionName }) => functionName ?? []));
-    const objects = new Set(model.operations.flatMap(({ member }) => member?.containers.at(-1) ?? []));
-    const types = new Set(model.types.keys());
-    const names = createNameResolver({
-      files: files.map(({ path, s }) => ({
-        path,
-        s,
-        declared: readDeclaredNames(s),
-        typeParameters: new Set(),
-      })),
-      client: { path: target, declared: new Set([...functions, ...objects, ...types]) },
-      packages,
+    const { model, clientPath: target } = usage;
+    found = findTextCalls({
+      files: scanSources(usage.sources ?? []),
+      names: getNameResolver(usage),
+      target,
+      functions: new Set(model.operations.flatMap(({ functionName }) => functionName ?? [])),
+      objects: new Set(model.operations.flatMap(({ member }) => member?.containers.at(-1) ?? [])),
+      types: new Set(model.types.keys()),
     });
-    found = findTextCalls({ files, names, target, functions, objects, types });
     textCalls.set(usage, found);
   }
   return found;
+}
+
+/** By the names that lead to an object of the client in one usage, whether the ref's own code hands it on. */
+const handedOn = new WeakMap<ClientRefUsage, Map<ObjectName[], boolean>>();
+
+/** Whether the ref's own code does more with an object of the client than read its members by their names. */
+function isHandedOn(usage: ClientRefUsage, names: ObjectName[]): boolean {
+  const known = handedOn.get(usage) ?? new Map<ObjectName[], boolean>();
+  handedOn.set(usage, known);
+  let result = known.get(names);
+  if (result === undefined) {
+    const files = scanSources(usage.sources ?? []);
+    const resolver = getNameResolver(usage);
+    // Each file gives the default export of the client a name of its own.
+    const start = names.flatMap((item) =>
+      item.name === DEFAULT_EXPORT
+        ? files.flatMap(({ path }) =>
+            resolver
+              .listDefaultNames(path, usage.clientPath)
+              .map(({ name, isPassedOn }) => ({ ...item, name, ...(isPassedOn ? {} : { file: path }) })),
+          )
+        : [item],
+    );
+    const read = files.map(({ path, s, holes, unread }) => ({ path, scans: [s, ...holes], unread }));
+    result = findObjectUses(read, start, { isClient: false }).isHandedOn;
+    known.set(names, result);
+  }
+  return result;
 }
 
 /**

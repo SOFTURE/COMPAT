@@ -195,12 +195,24 @@ const isAccessor = (tokens: Token[], index: number, open: number) =>
   ["get", "set"].includes(tokens[index]?.text ?? "") &&
   (index - 1 === open || isPunctuation(tokens[index - 1], ","));
 
+/** The first name of `findObjectPath` for `export default { ... }`, which another file imports under any name. */
+export const DEFAULT_EXPORT = "export default";
+
 /**
  * The names on the way to the object literal at `open`: `["client"]` for `const client = { ... }`, `["pets", "api"]` for
  * the object under `pets` in it, `["createClient"]` for what that function returns. `undefined` for an object that
  * goes elsewhere, such as the options of a call: whoever gets it calls its members by names of their own.
  */
-function findContainers(s: Scan, open: number): string[] | undefined {
+const findContainers = (s: Scan, open: number): string[] | undefined =>
+  findObjectPath(s, open, true)
+    ?.filter((name) => name !== DEFAULT_EXPORT)
+    .reverse();
+
+/**
+ * The way to the object literal at `open` from outside: `["api", "pets"]` for `const api = { pets: { ... } }`. For what
+ * a member of an object returns, that is the way to that object, and only when `ofMembers` asks for it.
+ */
+export function findObjectPath(s: Scan, open: number, ofMembers = false): string[] | undefined {
   const { tokens } = s;
   const before = tokens[open - 1];
   if (isPunctuation(before, "=")) {
@@ -215,16 +227,17 @@ function findContainers(s: Scan, open: number): string[] | undefined {
     const outer = s.block[open - 2] ?? -1;
     if (key === undefined || key.kind === "punctuation" || outer < 0 || !isObjectLiteral(s, outer))
       return undefined;
-    const around = s.paren[open] === s.paren[outer] ? findContainers(s, outer) : undefined;
-    return around && [key.text, ...around];
+    const around = s.paren[open] === s.paren[outer] ? findObjectPath(s, outer, ofMembers) : undefined;
+    return around && [...around, key.text];
   }
-  if (isWord(before, "default") && isWord(tokens[open - 2], "export")) return [];
+  if (isWord(before, "default") && isWord(tokens[open - 2], "export")) return [DEFAULT_EXPORT];
   const isResult = isPunctuation(before, "(") && isPunctuation(tokens[open - 2], "=>");
   if (!isResult && !isWord(before, "return")) return undefined;
   const [around] = findFunctions(s, open);
   const name = around && readSureName(s, around.open);
   // Whoever gets the object around a member calls it by no name, and gets its result.
-  return name && (name.member?.containers ?? [name.name]);
+  if (name?.member !== undefined) return ofMembers ? [...name.member.containers].reverse() : undefined;
+  return name && [name.name];
 }
 
 /** What stands before the `{` of an object literal; before the `{` of a block stands something else. */
