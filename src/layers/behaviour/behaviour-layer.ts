@@ -45,8 +45,12 @@ export const behaviourLayer = defineLayer({
     // Kept after the run (in the cache or --log-dir); the temp dir only when the caller keeps no logs.
     const logDir = context.logDir ?? join(context.tempDir, "logs");
 
+    const testSide = config.test.side;
+    // Without `start` and `stop` the stack runs outside the tool; it is still the other side's.
+    const stackSide: Side =
+      config.start?.side ?? config.stop?.side ?? (testSide === "base" ? "revision" : "base");
     const trees: Partial<Record<Side, MaterializedTree>> = {};
-    for (const side of getUsedSides(config)) {
+    for (const side of getUsedSides(config, stackSide)) {
       const tree = side === "base" ? context.base : context.revision;
       const root = await tree.materialize();
       if (!root.ok) {
@@ -56,10 +60,6 @@ export const behaviourLayer = defineLayer({
       trees[side] = { tree, root: root.value };
     }
     const materialized = trees as Record<Side, MaterializedTree>;
-    const testSide = config.test.side;
-    // Without `start` and `stop` the stack runs outside the tool; it is still the other side's.
-    const stackSide: Side =
-      config.start?.side ?? config.stop?.side ?? (testSide === "base" ? "revision" : "base");
     const stackTree = stackSide === "base" ? context.base : context.revision;
 
     let alreadyFailing = new Set<string>();
@@ -138,8 +138,9 @@ export const behaviourLayer = defineLayer({
   },
 });
 
-function getUsedSides(config: BehaviourConfig): Side[] {
-  const sides = new Set<Side>([config.test.side]);
+/** The stack side is always used: every cycle names it, and `verify` runs there, also without `start` and `stop`. */
+function getUsedSides(config: BehaviourConfig, stackSide: Side): Side[] {
+  const sides = new Set<Side>([config.test.side, stackSide]);
   if (config.start) sides.add(config.start.side);
   if (config.stop) sides.add(config.stop.side);
   if (config.collect?.side) sides.add(config.collect.side);
