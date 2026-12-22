@@ -293,6 +293,25 @@ export function findListEnd(s: Scan, start: number, close: number): number {
   return close;
 }
 
+/**
+ * The `>` of the type arguments that open at `open` in front of a call (`api.get<unknown, Pet[]>(url)`), whose commas
+ * end no expression; -1 when the `<` compares.
+ */
+function findTypeArgumentsEnd(s: Scan, open: number): number {
+  if (s.tokens[open - 1]?.kind !== "identifier") return -1;
+  let depth = 0;
+  for (let index = open; index < s.tokens.length; index++) {
+    const token = s.tokens[index] as Token;
+    if (token.kind !== "punctuation") continue;
+    if (OPENERS[token.text] !== undefined) index = Math.max(index, s.match[index] ?? index);
+    else if ([";", ")", "}", "]"].includes(token.text)) return -1;
+    else if (token.text === "<") depth++;
+    else depth -= countClosedAngles(token);
+    if (depth <= 0) return isPunctuation(s.tokens[index + 1], "(") ? index : -1;
+  }
+  return -1;
+}
+
 const STATEMENT_WORDS = new Set(
   "export import const let var function class return if for while switch throw try".split(" "),
 );
@@ -328,6 +347,7 @@ export function findExpressionEnd(s: Scan, start: number): number {
       index = close;
       continue;
     }
+    if (token.text === "<") index = Math.max(index, findTypeArgumentsEnd(s, index));
     if ([",", ";", ")", "}", "]"].includes(token.text)) return index;
   }
   return s.tokens.length;

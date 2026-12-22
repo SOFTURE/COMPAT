@@ -196,6 +196,32 @@ describe("functions whose name every caller writes", () => {
     expect(refine(client, "client.listPets();\nclient.addPet(pet);")).toBe("breaking");
   });
 
+  it.each([
+    [
+      "a call",
+      "export const addPet = (pet: Pet) => api.post<unknown, Pet>(`/api/pets`, pet);\nexport const listPets = () => api.get<any, Array<Pet>>(`/api/pets`);",
+    ],
+    [
+      "a request of a class, in an object",
+      `export class Api extends HttpClient { pets = {
+  addPet: (pet: Pet, params: RequestParams = {}) => this.request<Record<string, Pet>, Problem | { code: number }>({ path: \`/api/pets\`, method: "POST", body: pet, ...params }),
+  listPets: (params: RequestParams = {}) => this.request<Pet[], any>({ path: \`/api/pets\`, method: "GET", ...params }),
+}; }`,
+    ],
+  ])("reads an arrow function to its end past the type arguments of %s", (_, client) => {
+    expect(refine(client, "api.pets.listPets();")).toBe("safe");
+    expect(refine(client, "api.pets.addPet(pet);")).toBe("breaking");
+    expect(readTypescriptClient(client).operations[0]).toMatchObject({
+      functionName: "addPet",
+      body: { typeName: "Pet", index: 0 },
+    });
+  });
+
+  it("ends an arrow function at the comma behind a comparison", () => {
+    const client = `export const limits = [(a: number) => a < max, "/api/pets"];`;
+    expect(readTypescriptClient(client).operations[0]?.functionName).toBeUndefined();
+  });
+
   it("does not count the requests of an object the sources never reach", () => {
     const client = `export class Api { pets = { addPet: (pet: Pet) => ${POST} }; owners = { list: () => axios.get("/api/owners") }; }`;
     expect(refine(client, "const api = new Api();\napi.owners.list();")).toBe("safe");
