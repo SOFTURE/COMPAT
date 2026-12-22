@@ -188,10 +188,18 @@ export type NameResolver = {
   /** Whether the file imports the name from the file at `target`, directly or through files that pass it on. */
   isImportOf(path: string, name: string, target: string): boolean;
   /**
-   * The names under which the file imports the default export of the file at `target` or passes it on. An import that
-   * leads to no file that was read counts when it ends with the name of the target.
+   * The names under which the file imports the default export (`default`) or the whole module (`*`) of the file at
+   * `target`, or passes them on.
    */
-  listDefaultNames(path: string, target: string): { name: string; isPassedOn: boolean }[];
+  listModuleNames(
+    path: string,
+    target: string,
+  ): { name: string; origin: "default" | "*"; isPassedOn: boolean }[];
+  /**
+   * Whether a specifier in the file may lead to the file at `target`. One that leads to no file that was read does when
+   * it ends with the name of the target, or names a package of the repository that holds it.
+   */
+  mayLeadTo(path: string, specifier: string, target: string): boolean;
   /** Whether the file imports the name from an installed package. */
   isInstalled(path: string, name: string): boolean;
   /** Whether the token at `index` stands in an `import` or `export` list. */
@@ -375,7 +383,16 @@ export function createNameResolver({ files, client, packages }: ModuleOptions): 
     return result;
   };
 
+  const mayLeadTo = (path: string, specifier: string, target: string): boolean => {
+    const lead = reach(path, specifier, target, new Set());
+    if (lead !== "unread") return lead === "read";
+    const folder = packages?.local.get(getPackageName(specifier));
+    if (folder !== undefined) return isInFolder(target, folder);
+    return getModuleName(specifier) === getModuleName(target);
+  };
+
   return {
+    mayLeadTo,
     leadsTo: (path, name, target) => {
       const origin = modules.get(path)?.imports.get(name);
       const namespace = origin && findNamespace(path, origin, new Set());
@@ -385,18 +402,16 @@ export function createNameResolver({ files, client, packages }: ModuleOptions): 
       const origin = modules.get(path)?.imports.get(name);
       return origin !== undefined && reach(path, origin.specifier, target, new Set()) === "read";
     },
-    listDefaultNames: (path, target) => {
+    listModuleNames: (path, target) => {
       const { imports, exports } = modules.get(path) ?? {};
-      const mayLead = (specifier: string) => {
-        const lead = reach(path, specifier, target, new Set());
-        return lead === "read" || (lead === "unread" && getModuleName(specifier) === getModuleName(target));
-      };
       return [
         ...[...(imports ?? [])].map(([name, origin]) => ({ name, origin, isPassedOn: false })),
         ...[...(exports ?? [])].map(([name, origin]) => ({ name, origin, isPassedOn: true })),
       ].flatMap(({ name, origin, isPassedOn }) =>
-        origin.name === "default" && origin.specifier !== undefined && mayLead(origin.specifier)
-          ? [{ name, isPassedOn }]
+        (origin.name === "default" || origin.name === "*") &&
+        origin.specifier !== undefined &&
+        mayLeadTo(path, origin.specifier, target)
+          ? [{ name, origin: origin.name, isPassedOn }]
           : [],
       );
     },

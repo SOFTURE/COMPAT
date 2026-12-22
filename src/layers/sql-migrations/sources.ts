@@ -140,6 +140,10 @@ function getMigrationName(id: string): string {
   return start === -1 ? id : parts.slice(start).join("/");
 }
 
+/** Whether two versions of a file say the same: the byte order mark is read away, and line endings do not count. */
+const isSameText = (before: string, after: string) =>
+  before.replaceAll("\r\n", "\n") === after.replaceAll("\r\n", "\n");
+
 /** Whether a file of the base and one of the revision are both readable and hold the same text. */
 async function hasSameText(
   { base, revision }: ReadSourceOptions,
@@ -149,7 +153,7 @@ async function hasSameText(
   const [before, after] = await Promise.all([readText(base, basePath), readText(revision, revisionPath)]);
   if (!before.ok) return before;
   if (!after.ok) return after;
-  return ok(before.value !== null && before.value === after.value);
+  return ok(before.value !== null && after.value !== null && isSameText(before.value, after.value));
 }
 
 type FindMovedPrefixOptions = {
@@ -367,7 +371,7 @@ async function readFolder(source: FolderSource, options: ReadSourceOptions): Pro
     compared.add(id);
     const revisionText = await readText(revision, path);
     if (!revisionText.ok) return revisionText;
-    if (revisionText.value === text) continue;
+    if (isSameText(revisionText.value ?? "", text)) continue;
     const isRerun = isRepeatable(id);
     changed.push({ kind: isRerun ? "rerun" : "modified", migration: id, path, side: "revision" });
     if (isRerun) reruns.set(id, { ...toMigration(id, path, revisionText.value ?? ""), previous });

@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { runCheck } from "../../src/commands/check.js";
@@ -35,5 +36,7 @@ describe("runCheck when the temp directory cannot be removed", () => {
     );
     expect(code).toBe(exitCode);
     expect(run.stderr()).toMatch(/warning: cannot remove the temp directory \/\S+ \(EACCES\)\n/);
+    const [, kept = ""] = /temp directory (\/\S+) \(/.exec(run.stderr()) ?? [];
+    rmSync(kept, { recursive: true });
   });
 });

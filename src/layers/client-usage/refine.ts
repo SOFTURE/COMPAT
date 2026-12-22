@@ -12,7 +12,7 @@ import {
   scanSources,
 } from "./find-sent-literals.js";
 import { type ClientPackages, createNameResolver, type NameResolver } from "./module-names.js";
-import { findObjectUses, type ObjectName } from "./object-uses.js";
+import { findModuleLoads, findObjectUses, type ObjectName } from "./object-uses.js";
 import { fillsParameter, isSamePath, parseOperation } from "./paths.js";
 import {
   ANY_CALLER,
@@ -129,30 +129,58 @@ function getTextCalls(usage: ClientRefUsage): Map<string, SentSite> {
   return found;
 }
 
-/** By the names that lead to an object of the client in one usage, whether the ref's own code hands it on. */
-const handedOn = new WeakMap<ClientRefUsage, Map<ObjectName[], boolean>>();
+type ObjectSearch = {
+  files: Parameters<typeof findObjectUses>[0];
+  /** The names that give the default export of the client, or the client as a whole; `file` as in `ObjectName`. */
+  modules: { name: string; origin: "default" | "*"; file?: string }[];
+  /** By the names that lead to an object of the client, whether the ref's own code hands it on. */
+  handedOn: Map<ObjectName[], boolean>;
+};
+
+const objectSearches = new WeakMap<ClientRefUsage, ObjectSearch>();
+
+/** What every search for an object of the client needs from the ref's own code, read once. */
+function getObjectSearch(usage: ClientRefUsage): ObjectSearch {
+  let search = objectSearches.get(usage);
+  if (search === undefined) {
+    const { clientPath } = usage;
+    const files = scanSources(usage.sources ?? []);
+    const resolver = getNameResolver(usage);
+    search = {
+      files: files.map(({ path, s, holes, unread }) => {
+        const scans = [s, ...holes];
+        const loads = scans
+          .flatMap(findModuleLoads)
+          .filter(({ specifier }) => resolver.mayLeadTo(path, specifier, clientPath));
+        return { path, scans, unread, loads };
+      }),
+      modules: files.flatMap(({ path }) =>
+        resolver
+          .listModuleNames(path, clientPath)
+          .map(({ name, origin, isPassedOn }) => ({ name, origin, ...(isPassedOn ? {} : { file: path }) })),
+      ),
+      handedOn: new Map(),
+    };
+    objectSearches.set(usage, search);
+  }
+  return search;
+}
 
 /** Whether the ref's own code does more with an object of the client than read its members by their names. */
 function isHandedOn(usage: ClientRefUsage, names: ObjectName[]): boolean {
-  const known = handedOn.get(usage) ?? new Map<ObjectName[], boolean>();
-  handedOn.set(usage, known);
-  let result = known.get(names);
+  const { files, modules, handedOn } = getObjectSearch(usage);
+  let result = handedOn.get(names);
   if (result === undefined) {
-    const files = scanSources(usage.sources ?? []);
-    const resolver = getNameResolver(usage);
-    // Each file gives the default export of the client a name of its own.
-    const start = names.flatMap((item) =>
-      item.name === DEFAULT_EXPORT
-        ? files.flatMap(({ path }) =>
-            resolver
-              .listDefaultNames(path, usage.clientPath)
-              .map(({ name, isPassedOn }) => ({ ...item, name, ...(isPassedOn ? {} : { file: path }) })),
-          )
-        : [item],
-    );
-    const read = files.map(({ path, s, holes, unread }) => ({ path, scans: [s, ...holes], unread }));
-    result = findObjectUses(read, start, { isClient: false }).isHandedOn;
-    known.set(names, result);
+    result = names.some((item) => {
+      const isDefault = item.name === DEFAULT_EXPORT;
+      const modulePath = [isDefault ? "default" : item.name, ...item.path];
+      const start: ObjectName[] = modules
+        .filter(({ origin }) => isDefault || origin === "*")
+        .map(({ origin, ...module }) => ({ ...module, path: origin === "*" ? modulePath : item.path }));
+      if (!isDefault) start.push(item);
+      return findObjectUses(files, start, { isClient: false, modulePath }).isHandedOn;
+    });
+    handedOn.set(names, result);
   }
   return result;
 }

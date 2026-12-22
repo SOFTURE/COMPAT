@@ -563,7 +563,8 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   (`useQuery(petQueries.list)`, no other request of the object read by its name) count as called.
   An object that only collects functions under their own names (`petApi = { listPets, createPet }`, the same behind `export
   default` or as the result of a function) calls none of them. Where the sources or the client do more with it than read a member by its
-  name (`run(petApi)`, `{ ...petApi }`, `petApi[name]`), all of them count as called.
+  name (`run(petApi)`, `{ ...petApi }`, `petApi[name]`), or with the module that exports it (`import * as api`,
+  `require("./client").default`), all of them count as called.
   That does not go for functions written in the object (`{ listPets: () => ... }`): once the sources read one of them by its name, the
   others count as called only by theirs, also where the sources hand the object on (`Object.values(petApi)`).
   Where some source reads a member that may be a client function by a key (`api[name]()`, or `api[name]` and a module or
@@ -789,7 +790,7 @@ capture nothing at a ref; the `composed` source fails when it builds no code at 
 
 Classifies the migrations that exist in the revision but not in the base: the ones the deploy will run. A migration
 that the base already had and the revision edits is `migration-modified` (`folder` sources only: EF Core rewrites old
-blocks of its script), one the revision deletes is `migration-removed` (both `needs-action`: production already ran the
+blocks of its script; other line endings or a byte order mark are no edit), one the revision deletes is `migration-removed` (both `needs-action`: production already ran the
 old version). An edited repeatable migration of Flyway or Evolve (`R__views.sql`) runs again on the deploy, so what its
 statements do gives findings too, unless the base's version of the file gives the same one.
 
