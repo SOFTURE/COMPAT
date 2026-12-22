@@ -72,7 +72,7 @@ export type UnreadUrl = { text: string; line: number };
 export type ClientModel = {
   operations: ClientOperation[];
   /**
-   * Names that functions of the client get which pass a parameter to a request (`send("pets")`). Each may be a path,
+   * Names and relative paths that functions of the client get which pass a parameter to a request (`send("api/pets")`). Each may be a path,
    * so a matching finding keeps its class; they prove nothing else.
    */
   possibleCalls: ClientOperation[];
@@ -564,6 +564,9 @@ function takesUrl(s: Scan, open: number, clients: ReadonlySet<string>): boolean 
   return REQUEST_NAME.test(name) || clients.has(name) || isClientRequest(s, open, clients);
 }
 
+/** `pets` and `api/pets/${id}`: a path without the `/` in front. */
+const RELATIVE_PATH = /^[\w-]+(?:\/(?:[\w-]+|\$?\{[^{}/]*\}))*$/;
+
 /** See `ClientModel.possibleCalls`. */
 function findPossibleCalls(s: Scan): ClientOperation[] {
   const clients = findHttpClients(s);
@@ -574,7 +577,8 @@ function findPossibleCalls(s: Scan): ClientOperation[] {
     const end = findListEnd(s, open + 1, s.match[open] ?? open);
     const [first, ...rest] = s.tokens.slice(open + 1, end);
     if (first?.kind === "string") {
-      const isName = rest.length === 0 && /^[\w-]+$/.test(first.text) && toMethod(first.text) === undefined;
+      const isName =
+        rest.length === 0 && RELATIVE_PATH.test(first.text) && toMethod(first.text) === undefined;
       if (isName) named.push({ index: open + 1, name: readCalleeName(s, open) ?? "" });
     }
     if (first === undefined || !takesUrl(s, open, clients)) return;
