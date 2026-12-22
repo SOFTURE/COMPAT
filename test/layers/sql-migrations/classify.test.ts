@@ -69,6 +69,65 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it.each([
+    [
+      "after an ALTER TABLE",
+      "ALTER TABLE Users ADD Nick nvarchar(50) NULL\nDROP TABLE Orders\nGO",
+      ["add-column safe 0002: Users.Nick 1", "drop-table breaking 0002: Orders 2"],
+    ],
+    [
+      "after a CREATE TABLE",
+      "CREATE TABLE Foo (Id int NOT NULL)\n\nDROP TABLE Orders",
+      ["create-table safe 0002: Foo 1", "drop-table breaking 0002: Orders 3"],
+    ],
+    [
+      "in a transaction",
+      "SET XACT_ABORT ON\nBEGIN TRANSACTION\nALTER TABLE Users DROP COLUMN Name;\nCOMMIT",
+      ["drop-column breaking 0002: Users.Name 3"],
+    ],
+    [
+      "in a TRY block",
+      "BEGIN TRY\n  DROP TABLE A\n  DROP TABLE B\nEND TRY\nBEGIN CATCH\n  THROW\nEND CATCH",
+      ["drop-table breaking 0002: A 2", "drop-table breaking 0002: B 3"],
+    ],
+    [
+      "in an IF block",
+      "IF NOT EXISTS (SELECT 1 FROM x)\nBEGIN\n ALTER TABLE a ADD b int NULL\n ALTER TABLE c DROP COLUMN d\nEND\nELSE\n DROP TABLE e",
+      ["add-column safe 0002: a.b 3", "drop-column breaking 0002: c.d 4", "drop-table breaking 0002: e 7"],
+    ],
+    [
+      "in an EXEC literal",
+      "EXEC(N'ALTER TABLE a ADD b int NULL\nDROP TABLE c')",
+      ["add-column safe 0002: a.b 1", "drop-table breaking 0002: c 2"],
+    ],
+  ])("reads T-SQL statements without semicolons %s", (_, sql, expected) => {
+    const items = classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" });
+    expect(items.map(({ finding }, i) => `${summary(items)[i]} ${finding.evidence[0]?.line}`)).toEqual(
+      expected,
+    );
+  });
+
+  it("does not split T-SQL statements whose clauses start a line", () => {
+    const sql = [
+      "ALTER TABLE t",
+      "DROP COLUMN a",
+      "ALTER TABLE t",
+      "ALTER COLUMN b int NULL",
+      "MERGE INTO m USING s ON m.Id = s.Id",
+      "WHEN MATCHED THEN",
+      "  UPDATE SET N = CASE WHEN 1 = 1 THEN 2",
+      "  END;",
+      "GO",
+      "CREATE PROCEDURE p AS",
+      "DROP TABLE x",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" }))).toEqual([
+      "drop-column breaking 0002: t.a",
+      "alter-column breaking 0002: t.b",
+      "merge-data needs-action 0002: m",
+    ]);
+  });
+
   it("describes safe follow-ups on a new table without the original rule's risk text", () => {
     const items = classify([
       migration(

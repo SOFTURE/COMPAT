@@ -646,7 +646,9 @@ function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; o
     if (opener) return { sql: sql.slice(opener[0].length), offset: opener[0].length };
   }
   const wrapper =
-    /^(?:ELSE|BEGIN(?!\s+(?:TRAN|TRANSACTION|TRY|CATCH|DISTRIBUTED|WORK|ISOLATION)\b))\s+(?=\S)/i.exec(sql);
+    /^(?:ELSE|BEGIN\s+(?:TRY|CATCH)|BEGIN(?!\s+(?:TRAN|TRANSACTION|TRY|CATCH|DISTRIBUTED|WORK|ISOLATION)\b))\s+(?=\S)/i.exec(
+      sql,
+    );
   return wrapper ? { sql: sql.slice(wrapper[0].length), offset: wrapper[0].length } : null;
 }
 
