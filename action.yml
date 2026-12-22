@@ -41,7 +41,7 @@ inputs:
     required: false
     default: default
   artifact:
-    description: Upload the JSON report and the command logs (`--log-dir`) as a workflow artifact named `softure-compat-report-<comment-key>`.
+    description: Upload the report (Markdown and JSON) and the command logs (`--log-dir`) as a workflow artifact named `softure-compat-report-<comment-key>`.
     required: false
     default: "true"
   package:
@@ -144,6 +144,7 @@ runs:
       with:
         name: softure-compat-report-${{ inputs.comment-key }}
         path: |
+          ${{ steps.check.outputs.report }}
           ${{ steps.check.outputs.json-report }}
           ${{ steps.check.outputs.log-dir }}
         if-no-files-found: ignore
