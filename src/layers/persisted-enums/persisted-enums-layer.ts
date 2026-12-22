@@ -376,9 +376,7 @@ async function addMovedDeclarations({
   sides,
   options,
 }: MovedOptions): Promise<Result<string[]>> {
-  const names = targets
-    .map((target) => target.name)
-    .filter((name) => revision.byName.has(name) && !base.byName.has(name) && !base.unreadable.has(name));
+  const names = targets.filter((target) => isMissingAtBase(target, base, revision)).map(({ name }) => name);
   if (names.length === 0) return ok([]);
   const baseOptions = { ...options, tree: sides.base, sources: [] };
   const [candidates, kept] = await Promise.all([
@@ -398,7 +396,8 @@ async function addMovedDeclarations({
     const sameFile = found.filter((located) => fileNames.has(getFileName(located.path)));
     const [chosen, ...others] = found.length > 1 ? sameFile : found;
     const unreadable = (moved.value.index.unreadable.get(name) ?? []).filter((entry) => !entry.isInComment);
-    if (chosen !== undefined && others.length === 0) base.byName.set(name, [chosen]);
+    if (chosen !== undefined && others.length === 0)
+      base.byName.set(name, [...(base.byName.get(name) ?? []), chosen]);
     else if (found.length + unreadable.length > 0) {
       const paths = [...found, ...unreadable].map((located) => located.path).join(", ");
       notes.push(
@@ -407,6 +406,15 @@ async function addMovedDeclarations({
     }
   }
   return ok(notes);
+}
+
+/** Whether the revision declares the target's enum and the base index holds no declaration of it. */
+function isMissingAtBase(target: Target, base: SourceIndex, revision: SourceIndex): boolean {
+  const atBase = findDeclarations(target, base, revision);
+  return (
+    findDeclarations(target, revision, base).candidates.length > 0 &&
+    atBase.candidates.length + atBase.unreadable.length === 0
+  );
 }
 
 function getFileName(path: string): string {
@@ -459,18 +467,61 @@ function getLanguage(path: string): SourceLanguage | undefined {
   return dot === -1 ? undefined : LANGUAGE_BY_EXTENSION[path.slice(dot).toLowerCase()];
 }
 
-/** The declaration of the target at one ref: `null` when absent, an error when ambiguous or unreadable. */
-function locate(target: Target, index: SourceIndex, tree: RefTree): Result<Located | null> {
-  const isInScope = (path: string) => target.file === undefined || path === target.file;
-  const allCandidates = index.byName.get(target.name) ?? [];
-  const allUnreadable = index.unreadable.get(target.name) ?? [];
-  let candidates = allCandidates.filter((located) => isInScope(located.path));
-  let unreadable = allUnreadable.filter((entry) => isInScope(entry.path));
-  if (target.file !== undefined && candidates.length === 0 && unreadable.length === 0) {
-    // The pinned file may hold the enum at one ref only, when it moved: fall back to the name.
-    candidates = allCandidates;
-    unreadable = allUnreadable;
-  }
+type Declarations = { candidates: Located[]; unreadable: Unreadable[] };
+
+/** Every declaration of the target's name at one ref, or only those in the file `path`. */
+function getDeclarations({ name }: Target, index: SourceIndex, path?: string): Declarations {
+  const isInScope = (entry: { path: string }) => path === undefined || entry.path === path;
+  return {
+    candidates: (index.byName.get(name) ?? []).filter(isInScope),
+    unreadable: (index.unreadable.get(name) ?? []).filter(isInScope),
+  };
+}
+
+function isDeclared({ candidates, unreadable }: Declarations): boolean {
+  return candidates.length + unreadable.length > 0;
+}
+
+/**
+ * The declarations of the target in the index of one ref; `other` is the index of the other ref. A pinned file that
+ * holds the enum only at the other ref means that the enum moved, is new or is gone: then a file that declares the
+ * name at both refs holds another enum, and of several files the one whose path ends most like the pinned one counts.
+ */
+function findDeclarations(target: Target, index: SourceIndex, other: SourceIndex): Declarations {
+  const all = getDeclarations(target, index);
+  if (target.file === undefined) return all;
+  const pinned = getDeclarations(target, index, target.file);
+  if (isDeclared(pinned)) return pinned;
+  // Declared there at neither ref: the pin is out of date, so only the name is left.
+  if (!isDeclared(getDeclarations(target, other, target.file))) return all;
+  // A declaration that cannot be read at the other ref proves nothing, so the file stays a candidate.
+  const hasMoved = ({ path }: { path: string }) =>
+    getDeclarations(target, other, path).candidates.length === 0;
+  const candidates = all.candidates.filter(hasMoved);
+  const scores = candidates.map(({ path }) => countSharedEnd(path, target.file as string));
+  const best = Math.max(...scores);
+  return {
+    candidates: best > 0 ? candidates.filter((_, position) => scores[position] === best) : candidates,
+    unreadable: all.unreadable.filter(hasMoved),
+  };
+}
+
+/** How many path segments two paths share, counted from the file name up. */
+function countSharedEnd(a: string, b: string): number {
+  const [left, right] = [a.split("/").reverse(), b.split("/").reverse()];
+  const end = left.findIndex((segment, position) => segment !== right[position]);
+  return end === -1 ? left.length : end;
+}
+
+type LocateOptions = { target: Target; index: SourceIndex; other: SourceIndex; tree: RefTree };
+
+/**
+ * The declaration of the target at one ref: `null` when absent, an error when ambiguous or unreadable. `other` is
+ * the index of the other ref.
+ */
+function locate({ target, index, other, tree }: LocateOptions): Result<Located | null> {
+  const { candidates, unreadable: allUnreadable } = findDeclarations(target, index, other);
+  let unreadable = allUnreadable;
   if (candidates.length > 0) unreadable = unreadable.filter((entry) => entry.isInComment !== true);
   if (unreadable.length > 0) {
     const reasons = unreadable.map((entry) => `${entry.path}: ${entry.reason}`).join("; ");
@@ -482,7 +533,11 @@ function locate(target: Target, index: SourceIndex, tree: RefTree): Result<Locat
   }
   if (candidates.length > 1) {
     const paths = [...new Set(candidates.map((located) => located.path))].join(", ");
-    return err(`declared more than once at ${tree.ref} (${paths}); set "file" on a named entry`);
+    const hint =
+      target.file === undefined
+        ? 'set "file" on a named entry'
+        : `"file" (${target.file}) does not say which one is meant; leave the others out of "sources"`;
+    return err(`declared more than once at ${tree.ref} (${paths}); ${hint}`);
   }
   return ok(candidates[0] ?? null);
 }
@@ -496,9 +551,9 @@ function checkTarget({
   base,
   revision,
 }: CheckTargetOptions): Result<ClassifiedFinding[] | null> {
-  const atBase = locate(target, base, sides.base);
+  const atBase = locate({ target, index: base, other: revision, tree: sides.base });
   if (!atBase.ok) return atBase;
-  const atRevision = locate(target, revision, sides.revision);
+  const atRevision = locate({ target, index: revision, other: base, tree: sides.revision });
   if (!atRevision.ok) return atRevision;
   const where = target.file ? ` in ${target.file}` : "";
   if (atBase.value === null && atRevision.value === null) {
@@ -511,15 +566,21 @@ function checkTarget({
     const isAdded = atBase.value === null;
     const located = (atBase.value ?? atRevision.value) as Located;
     const tree = isAdded ? sides.revision : sides.base;
+    // Names the files that a pinned enum was not compared with, so a copy that left the old one behind is seen.
+    const others = getDeclarations(target, isAdded ? base : revision).candidates.map(({ path }) => path);
+    const suffix =
+      others.length > 0 ? `; not compared with the enum of the same name in ${others.join(", ")}` : "";
     const finding: Finding = {
       layer: PERSISTED_ENUMS_LAYER,
       scope: target.name,
       id: isAdded ? "enum-added" : "enum-removed",
       subject: target.name,
       class: isAdded ? "safe" : "needs-action",
-      message: isAdded
-        ? "the enum is new in the revision; no row of the base build holds it"
-        : "the enum is no longer declared in the revision; rows may still hold its values, check the column",
+      message: `${
+        isAdded
+          ? "the enum is new in the revision; no row of the base build holds it"
+          : "the enum is no longer declared in the revision; rows may still hold its values, check the column"
+      }${suffix}`,
       evidence: withDiscovery([toEvidence(tree, located.path, located.declaration.line)]),
     };
     return ok([{ finding, members: [] }]);

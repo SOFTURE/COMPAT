@@ -880,7 +880,7 @@ Enum members stored in the database must stay readable by both builds. The layer
 | Key | Meaning |
 | --- | --- |
 | `sources` | glob or globs of the files that declare enums |
-| `enums[]` `named` | an enum by `name`; `file` pins the declaration when several files declare that name; `exposed` lists where clients receive it (below) |
+| `enums[]` `named` | an enum by `name`; `file` pins the declaration when several files declare that name (when it holds the enum at one ref only, the enum moved, is new or is gone, and a file that declares the name at both refs is never compared with it); `exposed` lists where clients receive it (below) |
 | `enums[]` `discover` | every enum whose name the regex `pattern` captures in `files` (named group `name`, else the first group) |
 | `storage` | `string` (stored by name or string value) or `int` (stored by number) |
 | `accept[]` | `{ id, enum, member?, reason }` |
