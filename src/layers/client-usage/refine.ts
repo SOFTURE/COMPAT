@@ -12,6 +12,7 @@ import {
   type ClientOperation,
   type TypeMember,
 } from "./read-typescript-client.js";
+import type { RequestBody } from "./request-body.js";
 
 /** oasdiff checks a client that always sends the property makes harmless, by what "always sends" must mean. */
 const PROPERTY_RULES: Record<string, "required" | "not-nullable"> = {
@@ -84,23 +85,41 @@ export function toEvidence(usage: ClientRefUsage, line?: number): Evidence {
   return evidence;
 }
 
-/** The first back-quoted name in an oasdiff message: `the request property \`a/b\` became required` → ["a", "b"]. */
+/**
+ * The property path an oasdiff message quotes: `the request property \`a/b\` became required` → ["a", "b"].
+ * `undefined` without one, or when a back-quote in the name leaves open where the path ends.
+ */
 export function readPropertyPath(message: string): string[] | undefined {
-  const match = /`([^`]+)`/.exec(message);
-  if (!match) return undefined;
-  const segments = (match[1] as string).split("/").filter((segment) => segment !== "");
-  return segments.length > 0 ? segments : undefined;
+  const [, path, ...rest] = message.split("`");
+  return path && rest.length === 1 ? splitPropertyPath(path) : undefined;
+}
+
+/** The segments between the slashes; the one in `allOf[#/components/schemas/Pet]` separates nothing. */
+function splitPropertyPath(path: string): string[] {
+  const segments = [""];
+  let depth = 0;
+  for (const char of path) {
+    if (char === "[") depth++;
+    if (char === "]") depth = Math.max(0, depth - 1);
+    if (char === "/" && depth === 0) segments.push("");
+    else segments[segments.length - 1] += char;
+  }
+  return segments;
 }
 
 /**
- * The property path as members of the client types: `allOf[...]` segments are dropped, since a
- * generated client flattens allOf into one type or an intersection. `undefined` under `oneOf[...]`
- * or `anyOf[...]`, where no single client type proves the property is always sent.
+ * Segments that stand for a keyword of the schema, not for a property: `additionalProperties` for the values of a map,
+ * `/not`, `/then`, `p/contains` ... of OpenAPI 3.1, and `oneOf[...]`, `prefixItems[...]`, `/patternProperties[...]`.
+ * An empty one stands in front of a keyword at the top and behind the items of an array (`p/items/`).
  */
-function toMemberPath(propertyPath: string[]): string[] | undefined {
-  if (propertyPath.some((segment) => /^(oneOf|anyOf)\[/.test(segment))) return undefined;
-  return propertyPath.filter((segment) => !segment.startsWith("allOf["));
-}
+const SCHEMA_KEYWORD =
+  /^(?:|additionalProperties|not|if|then|else|contains|propertyNames|unevaluatedItems|unevaluatedProperties|.*\[.*\])$/;
+
+/**
+ * The property path as steps through the client types: `allOf[...]` segments are dropped, since every part of an
+ * allOf describes the same value, which a generated client writes as one type or an intersection.
+ */
+const toSteps = (propertyPath: string[]) => propertyPath.filter((segment) => !/^allOf\[.*\]$/.test(segment));
 
 /** Where the client proves it always sends the property: the type declaration, or the call sites' literals. */
 type SentProof = { by: "type"; member: TypeMember } | { by: "call-sites"; sites: SentSite[] };
@@ -116,18 +135,21 @@ export function findAlwaysSent(
   propertyPath: string[],
   rule: "required" | "not-nullable",
 ): Result<SentProof, SentStop | undefined> {
-  const memberPath = toMemberPath(propertyPath);
-  if (memberPath === undefined || operation.body === undefined || operation.body.mayBeWrapped)
-    return err(undefined);
-  const member = findDeclaredAlwaysSent(usage.model, operation, memberPath, rule);
+  const { body } = operation;
+  if (body === undefined || body.mayBeWrapped) return err(undefined);
+  const memberPath = toSteps(propertyPath);
+  const member = findDeclaredAlwaysSent(usage.model, body, memberPath, rule);
   if (member !== undefined) return ok({ by: "type", member });
   if (usage.sources === undefined || operation.functionName === undefined) return err(undefined);
+  // The call sites are read for object literals only, whose members are properties.
+  if (body.containers !== undefined || memberPath.some((segment) => SCHEMA_KEYWORD.test(segment)))
+    return err(undefined);
   const wrapper = findUsedWrapper(usage, operation.functionName);
   if (wrapper !== undefined) return err({ reason: `${operation.functionName} is also called by ${wrapper}` });
   const sites = findSentLiterals({
     sources: usage.sources,
     functionName: operation.functionName,
-    bodyIndex: operation.body.index,
+    bodyIndex: body.index,
     memberPath,
     clientTypes: usage.model.types,
     clientLiteralTypes: usage.model.literalTypes,
@@ -151,25 +173,41 @@ function findUsedWrapper(usage: ClientRefUsage, functionName: string): string | 
   return undefined;
 }
 
-/** The declaration of the property if the body type always sends it under `rule`, else `undefined`. */
+/**
+ * The declaration of the property if the body type always sends it under `rule`, else `undefined`. Every step must be
+ * one the types make: `items` out of an array, `additionalProperties` out of a map, and a property out of an object.
+ * What is left over, on either side, is no proof.
+ */
 function findDeclaredAlwaysSent(
   model: ClientModel,
-  operation: ClientOperation,
-  memberPath: string[],
+  body: RequestBody,
+  steps: string[],
   rule: "required" | "not-nullable",
 ): TypeMember | undefined {
-  if (operation.body === undefined || operation.body.isOptional) return undefined;
-  let typeName: string | undefined = operation.body.typeName;
+  if (body.isOptional) return undefined;
+  let typeName: string | undefined = body.typeName;
+  let containers = body.containers ?? [];
   let member: TypeMember | undefined;
-  for (const segment of memberPath) {
+  for (const step of steps) {
+    const [container, ...inner] = containers;
+    if (container !== undefined) {
+      if (step !== container) return undefined;
+      containers = inner;
+      member = undefined;
+      continue;
+    }
     // A type of that name may also be declared elsewhere, and then its members prove nothing.
-    if (typeName === undefined || !model.typeValues.has(typeName)) return undefined;
-    member = model.types.get(typeName)?.get(segment);
+    if (SCHEMA_KEYWORD.test(step) || typeName === undefined || !model.typeValues.has(typeName))
+      return undefined;
+    const members = model.types.get(typeName);
+    // A `/` in the name of a property looks like a step of its own.
+    if (members === undefined || [...members.keys()].some((name) => name.includes("/"))) return undefined;
+    member = members.get(step);
     if (member === undefined) return undefined;
     typeName = member.typeName;
+    containers = member.containers ?? [];
   }
-  if (member === undefined) return undefined;
-  return isAlwaysSent(model, member, rule) ? member : undefined;
+  return member !== undefined && isAlwaysSent(model, member, rule) ? member : undefined;
 }
 
 /** Whether the declared type leaves no room for an omitted value or, for `not-nullable`, for `null`. */

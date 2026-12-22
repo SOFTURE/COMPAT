@@ -197,6 +197,7 @@ describe("readTypescriptClient", () => {
       isOptional: false,
       isNullable: false,
       typeName: "number",
+      containers: ["items"],
       valueTypes: [],
       line: 42,
     });
@@ -390,6 +391,7 @@ export type Either = MedicationBase | Audit;
       isOptional: false,
       isNullable: false,
       typeName: "DayOfWeek",
+      containers: ["items"],
       valueTypes: [],
       line: 2,
     });

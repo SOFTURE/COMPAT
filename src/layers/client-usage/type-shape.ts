@@ -29,8 +29,14 @@ export function findGenericEnd(tokens: Token[], open: number): number {
   return tokens.length;
 }
 
+/** What holds the values of a named type, as oasdiff writes it into a property path. */
+export type Container = "items" | "additionalProperties";
+
 type TypeShape = {
+  /** `Foo` of `Foo`, `Foo[][]` and `Record<string, Foo>`. */
   typeName?: string;
+  /** The arrays and maps around `typeName`, outermost first; missing when there is none. */
+  containers?: Container[];
   isNullable: boolean;
   isUndefinable: boolean;
   /** See `TypeMember.valueTypes`. */
@@ -148,21 +154,52 @@ function readAlternative(alternative: Token[]): ValueShape {
   return toValueShape(names);
 }
 
-/** Reads `Foo`, `Foo[]`, `Array<Foo>`, `Foo | null | undefined`; anything else has no type name. */
+/** `Foo` and the arrays and maps around it; `undefined` for a type of any other form. */
+function readNamedType(tokens: Token[]): { typeName: string; containers: Container[] } | undefined {
+  const [first, second] = tokens;
+  const wrap = (container: Container, inner: Token[]) => {
+    const read = readNamedType(inner);
+    return read && { ...read, containers: [container, ...read.containers] };
+  };
+  if (first === undefined) return undefined;
+  if (tokens.length === 1) {
+    return first.kind === "identifier" ? { typeName: first.text, containers: [] } : undefined;
+  }
+  if (isPunctuation(first, "(") && isOneGroup(tokens)) return readNamedType(tokens.slice(1, -1));
+  if (isPunctuation(tokens.at(-1), "]") && isPunctuation(tokens.at(-2), "[")) {
+    return wrap("items", tokens.slice(first.text === "readonly" ? 1 : 0, -2));
+  }
+  if (first.kind === "identifier" && isPunctuation(second, "<") && isOneGroup(tokens.slice(1))) {
+    const argument = tokens.slice(2, -1);
+    if (ARRAY_TYPES.has(first.text)) return wrap("items", argument);
+    const isMap =
+      first.text === "Record" && argument[0]?.text === "string" && isPunctuation(argument[1], ",");
+    return isMap ? wrap("additionalProperties", argument.slice(2)) : undefined;
+  }
+  // `{ [key: string]: Foo }`, with nothing else in the braces.
+  const isIndexed =
+    isPunctuation(first, "{") &&
+    isPunctuation(second, "[") &&
+    isPunctuation(tokens[3], ":") &&
+    tokens[4]?.text === "string" &&
+    isPunctuation(tokens[5], "]") &&
+    isPunctuation(tokens[6], ":") &&
+    isOneGroup(tokens);
+  if (!isIndexed) return undefined;
+  const isEnded = [";", ","].some((end) => isPunctuation(tokens.at(-2), end));
+  return wrap("additionalProperties", tokens.slice(7, isEnded ? -2 : -1));
+}
+
+/** Reads `Foo`, an array or a map of it, each with `| null | undefined`; anything else has no type name. */
 export function readTypeShape(tokens: Token[]): TypeShape {
   const shape: TypeShape = readUnion(tokens);
   const named = splitType(tokens, "|").filter(
     (alternative) =>
       !(alternative.length === 1 && ["null", "undefined"].includes(alternative[0]?.text ?? "")),
   );
-  if (named.length !== 1) return shape;
-  const texts = (named[0] as Token[]).map((token) => token.text);
-  const [first] = texts;
-  if (first === undefined || (named[0] as Token[])[0]?.kind !== "identifier") return shape;
-  if (texts.length === 1) return { ...shape, typeName: first };
-  if (texts.length === 3 && texts[1] === "[" && texts[2] === "]") return { ...shape, typeName: first };
-  if (texts.length === 4 && first === "Array" && texts[1] === "<" && texts[3] === ">") {
-    return { ...shape, typeName: texts[2] as string };
-  }
+  const read = named.length === 1 ? readNamedType(named[0] as Token[]) : undefined;
+  if (read === undefined) return shape;
+  shape.typeName = read.typeName;
+  if (read.containers.length > 0) shape.containers = read.containers;
   return shape;
 }

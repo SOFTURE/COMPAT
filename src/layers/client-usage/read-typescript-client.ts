@@ -11,7 +11,14 @@ import {
 } from "./declarations.js";
 import { CONSTANT_HOLE, HTTP_METHODS, type HttpMethod, normalizePath } from "./paths.js";
 import { type RequestBody, readRequestBody } from "./request-body.js";
-import { countClosedAngles, findGenericEnd, isPunctuation, readTypeShape, type Scan } from "./type-shape.js";
+import {
+  type Container,
+  countClosedAngles,
+  findGenericEnd,
+  isPunctuation,
+  readTypeShape,
+  type Scan,
+} from "./type-shape.js";
 import { readTypeValues, type TypeValue } from "./type-values.js";
 
 /** One HTTP call a generated client can make. `method` is `*` when no method could be read for the path. */
@@ -36,8 +43,10 @@ export type ClientOperation = {
 export type TypeMember = {
   isOptional: boolean;
   isNullable: boolean;
-  /** The named type of the member, arrays unwrapped (`Foo[]`, `Array<Foo>` → `Foo`). */
+  /** The named type of the member, without the arrays and maps around it (`Foo[]`, `Record<string, Foo>` → `Foo`). */
   typeName?: string;
+  /** The arrays and maps around `typeName`, outermost first; missing when there is none. */
+  containers?: Container[];
   /**
    * The type names the member's own value may come from: `Foo` and `Bar` of `Foo | Bar<Baz>`. A name may be an
    * alias that holds `null` or `undefined`, or `?` for a type the reader does not read. None for an array, an
@@ -950,6 +959,7 @@ function readMembers(s: Scan, open: number): Map<string, TypeMember> {
       line: (name as Token).line,
     };
     if (shape.typeName !== undefined) member.typeName = shape.typeName;
+    if (shape.containers !== undefined) member.containers = shape.containers;
     members.set((name as Token).text, member);
     index = isPunctuation(s.tokens[end], ";") || isPunctuation(s.tokens[end], ",") ? end + 1 : end;
   }

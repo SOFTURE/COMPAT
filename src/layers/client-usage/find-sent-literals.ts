@@ -995,10 +995,10 @@ function isDeclaredNonNullish(context: Context, range: Range): boolean {
   if (typeName === undefined || declarations.some((declaration) => declaration.typeName !== typeName))
     return false;
   for (const member of members) {
-    const declared: TypeMember | undefined = context.types.get(typeName as string)?.get(member);
+    const declared: TypeMember | undefined = context.types.get(typeName ?? "")?.get(member);
     if (declared === undefined || declared.isOptional || declared.isNullable) return false;
     if (!isNonNullishType(context, declared.valueTypes)) return false;
-    typeName = declared.typeName;
+    typeName = declared.containers === undefined ? declared.typeName : undefined;
   }
   return true;
 }
@@ -1085,7 +1085,8 @@ function readDeclarations(context: Context, file: File, name: string): Declarati
         shape.valueTypes.every(isKnown) &&
         isNonNullishType(context, shape.valueTypes),
     };
-    if (shape.typeName !== undefined && isKnown(shape.typeName)) declaration.typeName = shape.typeName;
+    const isPlain = shape.typeName !== undefined && shape.containers === undefined;
+    if (isPlain && isKnown(shape.typeName as string)) declaration.typeName = shape.typeName as string;
     return declaration;
   };
   for (let index = 0; index < tokens.length; index++) {

@@ -533,8 +533,11 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   is followed to its declaration, and one that adds `null` or `undefined` (`type Status = ... | null`, as orval writes
   a nullable enum) counts as such. `any`, an imported type (but the classes of moment, dayjs, luxon and js-joda), an
   indexed access (`Pet["name"]`), a conditional type, a type parameter and a name declared twice prove nothing.
-  `allOf[...]` segments of the property path are skipped (a generated client flattens allOf into one type or an
-  intersection `A & B`, whose members the reader merges); under `oneOf[...]` or `anyOf[...]` the class stays.
+  The property path of the finding is followed through the types: a property of an object type, `items` out of an array
+  (`Line[]`, `Array<Line>`) and `additionalProperties` out of a map (`Record<string, Line>`, `{ [key: string]: Line }`).
+  `allOf[...]` segments are skipped (a generated client flattens allOf into one type or an intersection `A & B`, whose
+  members the reader merges); under `oneOf[...]`, `anyOf[...]` and every other schema keyword (`prefixItems[...]`,
+  `not`, `then`, `patternProperties[...]`) the class stays, also for a property that is named like one.
   A client generated from the base spec declares the property as the base allowed it (`prop?: T`), so with `sources`
   the layer also reads the call sites: every call of the client function must pass an object literal (directly, as a
   local `const`, or through one parameter of the enclosing function: its callers, or `mutate`/`mutateAsync` of the

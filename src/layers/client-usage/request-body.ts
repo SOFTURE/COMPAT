@@ -11,11 +11,13 @@ import {
   readParameters,
 } from "./declarations.js";
 import { findPossibleChange, findWrite } from "./name-uses.js";
-import { isPunctuation, readTypeShape, type Scan } from "./type-shape.js";
+import { type Container, isPunctuation, readTypeShape, type Scan } from "./type-shape.js";
 
 /** The parameter of a client function that a request sends, whole and unchanged, as its body. */
 export type RequestBody = {
   typeName: string;
+  /** The arrays and maps around `typeName`, outermost first; missing when there is none. */
+  containers?: Container[];
   isOptional: boolean;
   /** Position of the parameter. */
   index: number;
@@ -77,6 +79,7 @@ export function readRequestBody(s: Scan, url: number, declaration: Declaration):
   if (parameter === undefined || shape.typeName === undefined) return undefined;
   return {
     typeName: shape.typeName,
+    ...(shape.containers === undefined ? {} : { containers: shape.containers }),
     isOptional: parameter.isOptional || shape.isUndefinable || shape.isNullable,
     index,
     ...(sent.some((item) => item?.mayBeWrapped) ? { mayBeWrapped: true as const } : {}),
