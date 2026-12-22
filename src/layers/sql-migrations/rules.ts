@@ -19,6 +19,7 @@ import {
 import {
   blankParentheses,
   findClosingParen,
+  INCLUDE_LINE,
   maskComments,
   maskLiterals,
   type SqlDialect,
@@ -184,6 +185,10 @@ const OBJECT_RENAME = pattern(
 const PART_CHANGE = pattern(
   `^ALTER\\s+(?:(MATERIALIZED\\s+VIEW|VIEW)\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME})\\s+RENAME\\s+(?!TO\\b)|(TYPE)\\s+(${NAME})\\s+(?:RENAME|DROP|ALTER)\\s+ATTRIBUTE\\b)`,
 );
+/** Changes to a domain that every column of its type must satisfy from then on. */
+const DOMAIN_TIGHTENED = pattern(
+  `^ALTER\\s+DOMAIN\\s+${NOT_A_NAME}(${NAME})\\s+(?:SET\\s+NOT\\s+NULL|ADD)\\b`,
+);
 /** Statements that may harm an old build in a way no rule judges. */
 const UNJUDGED = pattern(
   `^(?:(DROP)\\s+(EXTENSION)\\s+(?:IF\\s+EXISTS\\s+)?|(ALTER)\\s+(SEQUENCE)\\s+(?:IF\\s+EXISTS\\s+)?(?=${NAME}\\s+RENAME\\s+TO\\b))${NOT_A_NAME}(${NAME})`,
@@ -208,7 +213,7 @@ const SCHEMA_TRANSFER = pattern(
 );
 /** `EXEC` is optional for the first statement of a batch. */
 const SP_RENAME = pattern(
-  `^(?:EXEC(?:UTE)?\\s+)?(?:\\[?sys\\]?\\s*\\.\\s*)?\\[?sp_rename\\]?\\s+(?:@objname\\s*=\\s*)?(${STRING})\\s*,\\s*(?:@newname\\s*=\\s*)?(${STRING})(?:\\s*,\\s*(?:@objtype\\s*=\\s*)?(${STRING}))?`,
+  `^(?:EXEC(?:UTE)?\\s+(?:@\\w+\\s*=\\s*)?)?(?:\\[?sys\\]?\\s*\\.\\s*)?\\[?sp_rename\\]?\\s+(?:@objname\\s*=\\s*)?(${STRING})\\s*,\\s*(?:@newname\\s*=\\s*)?(${STRING})(?:\\s*,\\s*(?:@objtype\\s*=\\s*)?(${STRING}))?`,
 );
 const SETVAL = pattern("^(?:SELECT|PERFORM)\\s+(?:pg_catalog\\s*\\.\\s*)?setval\\s*\\(");
 const SERIAL_SEQUENCE = pattern(
@@ -247,7 +252,7 @@ const KNOWN_STATEMENT = pattern(
   `^(ALTER\\s+TABLE|DROP\\s+TABLE|DROP\\s+(?:${OBJECT_KIND})|TRUNCATE|UPDATE|DELETE|MERGE|INSERT|CREATE\\s+UNIQUE\\s+(?:(?:NON)?CLUSTERED\\s+)?INDEX)\\s+(?!:?=|,)\\S`,
 );
 const KNOWN_RENAME =
-  /^(?:(ALTER\s+TYPE)\s+\S+\s+(?:ADD|RENAME)\s+VALUE\b|(ALTER\s+SCHEMA)\s.*\bTRANSFER\s|(?:EXEC(?:UTE)?\s+)?(?:(?:[\w[\]]+\s*)?\.\s*)*\[?(sp_rename)\]?\s)/is;
+  /^(?:(ALTER\s+TYPE)\s+\S+\s+(?:ADD|RENAME)\s+VALUE\b|(ALTER\s+SCHEMA)\s.*\bTRANSFER\s|(?:EXEC(?:UTE)?\s+(?:@\w+\s*=\s*)?)?(?:(?:[\w[\]]+\s*)?\.\s*)*\[?(sp_rename)\]?\s)/is;
 /** `ADD NOT NULL <column>` of Postgres 18, named or not. */
 const ADD_NOT_NULL = pattern(`^NOT\\s+NULL\\s+(${IDENT})`);
 const CONSTRAINT_HEAD = pattern(`^CONSTRAINT\\s+${IDENT}\\s+`);
@@ -1051,7 +1056,15 @@ function matchDynamicSql(dynamic: DynamicSql, dialect: SqlDialect, context: Matc
 export function matchStatement(sql: string, dialect: SqlDialect, context: MatchContext): StatementMatch[] {
   if (context.runsResult) {
     const itself = matchStatement(sql, dialect, { ...context, runsResult: false });
-    return [...itself, ...matchDynamicSql(readQueriedSql(sql, dialect), dialect, context)];
+    return [
+      ...itself,
+      ...readQueriedSql(sql, dialect).flatMap((dynamic) => matchDynamicSql(dynamic, dialect, context)),
+    ];
+  }
+  if (INCLUDE_LINE.test(sql)) {
+    const path = sql.replace(/^\S+\s+/, "");
+    const message = `runs the file ${path}, which is not read here: check by hand what it does to the schema and the data`;
+    return [rule("unreadable-sql", null, path, message)];
   }
   const identityInsert = IDENTITY_INSERT.exec(sql);
   if (identityInsert) {
@@ -1131,6 +1144,13 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
       const { display } = parseName(unjudged[5] as string, dialect);
       const message = `${action} ${display}: check by hand that no old build uses it`;
       return [rule("unreadable-sql", null, display, message)];
+    }
+    const domain = DOMAIN_TIGHTENED.exec(sql);
+    if (domain) {
+      const name = parseName(domain[1] as string, dialect);
+      const message = `adds a rule to domain ${name.display}: existing rows of its columns must satisfy it, and old builds that write values breaking it start failing`;
+      const changedObject = getObjectRef({ kind: "domain", name, rest: "", dialect });
+      return [{ ...rule("add-constraint", null, name.display, message), changedObject }];
     }
     const partChange = PART_CHANGE.exec(sql);
     if (partChange) {

@@ -806,7 +806,8 @@ Dynamic SQL (`EXEC(...)`, `EXEC sp_executesql ...`, `EXECUTE ...` inside a `DO` 
 when it is a literal, and as far as its literals show it otherwise (`EXECUTE format('ALTER TABLE %I DROP COLUMN x', t)`
 is a `drop-column`, with `dynamic_part` for what only the database knows). Dynamic SQL that shows no such statement
 (`EXEC(@sql)`), or shows it only in part, is `unreadable-sql`. The statements that psql runs from the rows of a query
-(`SELECT ... \gexec`) are read the same way.
+(`SELECT ... \gexec`) are read the same way. A line that runs another file (psql's `\i` and `\ir`, sqlcmd's `:r`) is
+`unreadable-sql`, with the file as its object: the file is read only when the source includes it.
 
 The body of a function or procedure is not classified. When the same new migrations also run the routine (`SELECT
 migrate()`, `EXEC #Migrate`) or drop it for good, and its body holds a statement that would not be `safe`, that is
@@ -818,7 +819,7 @@ know whose name still cannot be read (`ALTER TABLE :schema.users ...`, `EXEC sp_
 
 `ADD [CONSTRAINT c] NOT NULL a` (Postgres 18, `NOT VALID` or not) is `set-not-null`. An `ALTER TABLE` action that no
 rule judges is `unreadable-sql`, unless it is known to do old builds no harm (`OWNER TO`, `VALIDATE CONSTRAINT`,
-`CHECK CONSTRAINT`, `REBUILD`): `ENABLE ROW LEVEL SECURITY`, `ALTER COLUMN ... SET GENERATED ALWAYS` or `SWITCH PARTITION`, for example.
+`CHECK CONSTRAINT`, `REBUILD`): `ENABLE ROW LEVEL SECURITY`, `ALTER COLUMN ... SET GENERATED ALWAYS` or `SWITCH PARTITION`, for example. `ALTER DOMAIN ... SET NOT NULL` and `ALTER DOMAIN ... ADD` are `add-constraint`.
 
 Renaming a view, function, procedure, aggregate, type, domain, foreign table or schema, or moving one to another
 schema, is a `drop-object`: the old name is gone. When a later statement gives the old name back, it is
@@ -934,7 +935,8 @@ longer has, like a `MERGE` that deletes missing rows.
 Dynamic SQL with a literal body (`EXEC(N'...')`, `EXEC sp_executesql N'...'`, `EXECUTE '...'` inside a `DO` body)
 is unwrapped and its statements are compared like any other, with the lines of the outer file. Dynamic SQL without a
 literal body (`EXEC(@sql)`, `EXECUTE format(...)`, concatenation), `COPY ... FROM` and `BULK INSERT` are reported as
-`unreadable-write`. psql's `\copy` is a client command and is not read.
+`unreadable-write`. psql's `\copy` is a client command and is not read, and files that a seed includes (`\i`, `:r`) are
+compared only when `files` lists them.
 
 When [`persisted-enums`](#persisted-enums) runs too, a `row-added` or `row-changed` finding whose rows write a string
 literal equal to a member that `persisted-enums` reports as `enum-member-added` (string storage) becomes

@@ -11,6 +11,7 @@ import {
   createLineIndex,
   findClosingParen,
   findNextTsqlStatement,
+  INCLUDE_LINE,
   maskComments,
   maskLiterals,
   type SqlDialect,
@@ -118,6 +119,9 @@ const IF_NOT_EXISTS = /^IF\s+NOT\s+EXISTS\s*\(/i;
 const LOOP_OPENER = /^(?:WHILE|FOR|FOREACH|LOOP)\b/i;
 const WRITE_WORD = /\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE)\b/i;
 const NOT_A_WRITE = /^(?:GRANT|REVOKE|CREATE|ALTER|DROP|COMMENT|EXPLAIN)\b/i;
+/** Dynamic SQL that writes no rows, provided that no word of a write stands in its literals. */
+const HARMLESS_DYNAMIC_SQL =
+  /^(?:(?:SET|ANALYZE|VACUUM|REFRESH|REINDEX)\b|SELECT\s+(?:pg_catalog\s*\.\s*)?setval\s*\()/i;
 /** An open `IF`/`BEGIN` block; `guard` is the normalised `IF NOT EXISTS (...)` condition of a guarding block. */
 type Block = { guard: string | null };
 
@@ -583,7 +587,9 @@ function pushUnknownWrite(reader: Reader, piece: Piece): void {
  */
 function readDynamicSql(reader: Reader, piece: Piece, dynamic: DynamicSql, guard: string | null): void {
   if (dynamic.kind === "expression") {
-    if (!NOT_A_WRITE.test(dynamic.firstLiteral?.trimStart() ?? "")) pushUnknownWrite(reader, piece);
+    const text = dynamic.firstLiteral?.trimStart() ?? "";
+    const isHarmless = HARMLESS_DYNAMIC_SQL.test(text) && !WRITE_WORD.test(dynamic.text);
+    if (!NOT_A_WRITE.test(text) && !isHarmless) pushUnknownWrite(reader, piece);
     return;
   }
   if (reader.depth >= MAX_NESTING) {
@@ -648,9 +654,14 @@ function readDoBlock(reader: Reader, piece: Piece, doBlock: RegExpExecArray): vo
 
 function readSequence(reader: Reader, text: string, firstLine: number): void {
   for (const statement of splitStatements(text, reader.dialect)) {
+    // The files that a seed includes belong to the `files` of the source.
+    if (INCLUDE_LINE.test(statement.sql)) continue;
     const piece = { sql: statement.sql, line: firstLine + statement.line - 1 };
     readPiece(reader, piece);
-    if (statement.runsResult) readDynamicSql(reader, piece, readQueriedSql(piece.sql, reader.dialect), null);
+    if (!statement.runsResult) continue;
+    for (const queried of readQueriedSql(piece.sql, reader.dialect)) {
+      readDynamicSql(reader, piece, queried, null);
+    }
   }
 }
 

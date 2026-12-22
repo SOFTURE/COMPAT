@@ -36,6 +36,88 @@ const summary = (items: ClassifiedFinding[]) =>
   items.map(({ finding }) => `${finding.id} ${finding.class} ${finding.subject}`);
 
 describe("classifyMigrations", () => {
+  it.each<[string, SqlDialect, string, string[]]>([
+    [
+      "joins literals with nothing but a concatenation between them",
+      "sqlserver",
+      "EXEC('ALTER TABLE dbo.T ' +\n  N'DROP COLUMN c')",
+      ["drop-column breaking 0002: dbo.T.c"],
+    ],
+    [
+      "joins a literal terminator to the statement before it",
+      "postgres",
+      "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || t || ' ADD COLUMN a timestamptz' || ';'; END $$;",
+      ["add-column safe 0002: dynamic_part.a"],
+    ],
+    [
+      "keeps a part that only the database knows between two literals",
+      "sqlserver",
+      "EXEC('DROP TABLE a' + @b + 'c')",
+      ["drop-table breaking 0002: adynamic_partc"],
+    ],
+    [
+      "does not read the name of a column of the result as SQL",
+      "postgres",
+      "SELECT 'ALTER TABLE users ADD COLUMN a int' AS stmt WHERE true \\gexec\nSELECT 'DROP TABLE ' || 'b' \"q\" \\gexec",
+      ["add-column safe 0002: users.a", "drop-table breaking 0002: b"],
+    ],
+    [
+      "reads every column and every branch of a union that psql runs",
+      "postgres",
+      "SELECT 'ANALYZE a', 'ALTER TABLE users DROP COLUMN b' FROM x UNION ALL SELECT 'ANALYZE b', 'DROP TABLE c' FROM y \\gexec",
+      ["drop-column breaking 0002: users.b", "drop-table breaking 0002: c"],
+    ],
+    [
+      "reports a rename whose return code the script keeps",
+      "sqlserver",
+      "DECLARE @rc int\nEXEC @rc = sp_rename 'dbo.X', 'Y'\nEXEC @rc = sp_rename @old, @new",
+      ["rename-table breaking 0002: dbo.X", "unreadable-sql needs-action 0002: SP_RENAME"],
+    ],
+    [
+      "reads sp_executesql whose return code the script keeps",
+      "sqlserver",
+      "EXEC @rc = sp_executesql N'DROP TABLE dbo.X'",
+      ["drop-table breaking 0002: dbo.X"],
+    ],
+    [
+      "reports rules that a domain gets, unless these migrations create it",
+      "postgres",
+      [
+        "CREATE DOMAIN fresh AS text;",
+        "ALTER DOMAIN fresh SET NOT NULL;",
+        "ALTER DOMAIN app.email SET NOT NULL;",
+        "ALTER DOMAIN zip ADD CONSTRAINT c CHECK (VALUE <> '');",
+        "ALTER DOMAIN zip DROP NOT NULL;",
+        "ALTER DOMAIN zip VALIDATE CONSTRAINT c;",
+      ].join("\n"),
+      ["add-constraint needs-action 0002: app.email", "add-constraint needs-action 0002: zip"],
+    ],
+  ])("%s", (_, dialect, sql, expected) => {
+    expect(summary(classify([migration("0002", sql, dialect)], { dialect }))).toEqual(expected);
+  });
+
+  it("reports a line that runs another file, and the statements around it", () => {
+    const psql =
+      "BEGIN;\n\\ir ../sql/it's.sql\nALTER TABLE t ADD a int;\n-- \\i no.sql\n\\if :x\n\\i b.sql\n\\endif\n";
+    expect(
+      classify([migration("0002", psql)]).map(({ object, finding }) => [
+        finding.id,
+        object,
+        finding.evidence[0]?.line,
+      ]),
+    ).toEqual([
+      ["unreadable-sql", "../sql/it's.sql", 2],
+      ["add-column", "t.a", 3],
+      ["unreadable-sql", "b.sql", 6],
+    ]);
+    const sqlcmd = ':setvar Db "Shop"\r\n:r .\\a.sql\r\n:r .\\b.sql\r\nGO\r\nDROP TABLE c\r\n';
+    expect(summary(classify([migration("0002", sqlcmd, "sqlserver")], { dialect: "sqlserver" }))).toEqual([
+      "unreadable-sql needs-action 0002: .\\a.sql",
+      "unreadable-sql needs-action 0002: .\\b.sql",
+      "drop-table breaking 0002: c",
+    ]);
+  });
+
   it("reports a Postgres 18 NOT NULL constraint on an older table only", () => {
     const items = classify([
       migration(

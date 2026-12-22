@@ -598,6 +598,33 @@ describe("readSeedStatements: dynamic SQL and bulk loads", () => {
     ]);
   });
 
+  it("does not report dynamic SQL that starts with a statement without writes and shows none", () => {
+    const sql = [
+      "SELECT 'SELECT setval(' || quote_literal(s) || ', 1)' FROM sequences \\gexec",
+      "SELECT 'ANALYZE ' || tablename FROM pg_tables \\gexec",
+      "SELECT 'SET ROLE ' || r || '; DELETE FROM t' FROM roles \\gexec",
+      "SELECT 'SELECT fill(' || r || ')' FROM roles \\gexec",
+    ].join("\n");
+    expect(readSeedStatements(sql, "postgres")).toMatchObject([
+      { kind: "unknown-write", line: 3 },
+      { kind: "unknown-write", line: 4 },
+    ]);
+  });
+
+  it("reads each column of a query whose rows psql runs, on its own line", () => {
+    const sql = "SELECT 'DELETE FROM a' AS first,\n  'DELETE FROM b' second\n\\gexec";
+    expect(readSeedStatements(sql, "postgres")).toMatchObject([
+      { kind: "delete", table: { display: "a" }, line: 1 },
+      { kind: "delete", table: { display: "b" }, line: 2 },
+    ]);
+  });
+
+  it("does not read the name of an included file as SQL", () => {
+    expect(readSeedStatements("\\i seeds/update.sql\nTRUNCATE t;", "postgres")).toMatchObject([
+      { kind: "truncate", line: 2 },
+    ]);
+  });
+
   it("reports nested SQL beyond the nesting limit instead of dropping it", () => {
     const wrap = (sql: string) => `EXEC(N'${sql.replaceAll("'", "''")}')`;
     const nested = wrap(wrap(wrap(wrap("DELETE FROM t"))));
