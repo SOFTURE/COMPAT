@@ -570,6 +570,16 @@ function dropInnerAnnotations(type: string, declared: Map<string, TypeKind | nul
   return text;
 }
 
+/** Interfaces of .NET that a type implements for its own code; MassTransit takes no type of `System` for a message. */
+const SYSTEM_INTERFACES = new Set([
+  "IAsyncDisposable",
+  "ICloneable",
+  "IComparable",
+  "IDisposable",
+  "IEquatable",
+  "IFormattable",
+]);
+
 const NULLABILITY_RISKS: Record<TypeKind | "unknown", string> = {
   value: "a null sent by one build fails to deserialize or reads as a default in the other",
   reference:
@@ -620,6 +630,7 @@ function compareType(
   const allAtRevision = [...(current.bases?.all ?? [])];
   for (const [at, baseType] of old.type.baseTypes.entries()) {
     const full = old.bases?.direct[at] ?? baseType;
+    if (isSystemInterface(full)) continue;
     if (allAtRevision.some((other) => isSameType(full, other))) continue;
     changes.push({
       id: "message-base-removed",
@@ -632,6 +643,7 @@ function compareType(
   }
   for (const [at, baseType] of current.type.baseTypes.entries()) {
     const full = current.bases?.direct[at] ?? baseType;
+    if (isSystemInterface(full)) continue;
     if (allAtBase.some((other) => isSameType(other, full))) continue;
     changes.push({
       id: "message-base-added",
@@ -719,6 +731,9 @@ function compareType(
   }
   return changes;
 }
+
+/** Whether a base type is one of these; one the sources declare is written with its namespace. */
+const isSystemInterface = (baseType: string) => SYSTEM_INTERFACES.has(baseType.replace(/<.*$/, ""));
 
 /** Whether the message derives from a type that the base type of the other ref, which may mean several, may be. */
 const derivesFromOne = ({ bases }: LocatedType, meanings: ReadonlySet<string> | undefined) =>

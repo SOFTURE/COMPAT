@@ -1152,7 +1152,7 @@ the manifest asks for more than the lockfile holds (a stale lockfile). A project
 `Directory.Packages.props` in another folder, still compare by what they declare, so an upgrade there is reported
 even when another project locks the same package. Without a lockfile, or with `lockfiles: false` on a source, a
 range compares by its lower bound (`^1.2.3`, `[1.2,2.0)`). When projects declare several versions of one package, a version that went down anywhere is a
-downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class. A project
+downgrade (a new project that starts with an older version is none, while the others keep theirs), otherwise the jump from the lowest base version to the highest revision version decides the class. A project
 that moves to a version another one already has is reported too, with its own versions and its file;
 deleting a manifest is no change of the versions the others declare. The
 layer fails when no dependency file matches at either ref, a `package.json` is not valid JSON, or a lockfile cannot
@@ -1381,7 +1381,7 @@ enums follow the [`persisted-enums`](#persisted-enums) rules under `enumStorage`
 | `message-renamed` | `breaking`: a new full name or namespace changes the message URN; paired by simple name, else by an identical wire shape |
 | `message-entity-name-changed` | `breaking`: `[EntityName]` changed, the builds publish to different exchanges |
 | `message-base-added` | `safe` |
-| `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it; not when the message still derives from it through another type of the sources |
+| `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it; not when the message still derives from it through another type of the sources, and not for `IEquatable<T>`, `IComparable`, `ICloneable`, `IFormattable`, `IDisposable` and `IAsyncDisposable` of .NET |
 | `message-property-added` | `safe` when nullable (`T?`) or initialized (`= null!` and `= default` do not count); `rollback-risk` otherwise; `breaking` when `required` or `[JsonRequired]` |
 | `message-property-removed` | `breaking`; `needs-action` when only a base type of several meanings (see below) may still have it |
 | `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters, and a namespace that is written or that a `using` gives, are normalized first) |

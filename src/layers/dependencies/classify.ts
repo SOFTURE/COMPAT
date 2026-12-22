@@ -75,6 +75,28 @@ function isOnlyFileRemoval(
 /** The project a version belongs to: the file that declares it, or the manifest a shared lockfile resolved it for. */
 const getProject = ({ path, manifest }: Declaration) => manifest ?? path;
 
+const PROJECT_FILE = /(?:\.(?:cs|fs|vb)proj|(?:^|\/)package\.json)$/i;
+const getFolder = (path: string) => path.slice(0, path.lastIndexOf("/") + 1);
+
+/**
+ * The declarations of the revision without those of projects that are new in it: a new project went down from no
+ * version. All of them when a project of the base declares the package no more, since a new one may be its successor.
+ */
+function withoutNewProjects(
+  before: Declaration[],
+  after: Declaration[],
+  baseFiles: ReadonlySet<string>,
+): Declaration[] {
+  const baseFolders = new Set([...baseFiles].map(getFolder));
+  const isNew = (path: string) =>
+    PROJECT_FILE.test(path)
+      ? !baseFiles.has(path)
+      : path.endsWith("packages.lock.json") && !baseFolders.has(getFolder(path));
+  const kept = after.filter((declaration) => !isNew(getProject(declaration)));
+  const keptProjects = new Set(kept.map(getProject));
+  return before.every((declaration) => keptProjects.has(getProject(declaration))) ? kept : after;
+}
+
 /** The verdict for each project that declares the package at both refs. */
 function compareByProject(before: Declaration[], after: Declaration[]): Verdict[] {
   return [...new Set(before.map(getProject))].sort(compareText).flatMap((project) => {
@@ -93,10 +115,13 @@ function compareByProject(before: Declaration[], after: Declaration[]): Verdict[
 function compareDeclarations(
   before: Declaration[],
   after: Declaration[],
-  revisionFiles: ReadonlySet<string>,
+  { baseFiles, revisionFiles }: Pick<ClassifyOptions, "baseFiles" | "revisionFiles">,
 ): Verdict | null {
   if (isOnlyFileRemoval(before, after, revisionFiles)) return null;
-  const whole = compareVersionSets(before, after);
+  let whole = compareVersionSets(before, after);
+  if (whole?.id === "dependency-downgraded") {
+    whole = compareVersionSets(before, withoutNewProjects(before, after, baseFiles));
+  }
   if (whole !== null && whole.id !== "dependency-upgraded") return whole;
   const projects = compareByProject(before, after);
   const downgraded = projects.find(({ id }) => id === "dependency-downgraded");
@@ -175,6 +200,8 @@ type ClassifyOptions = {
   revisionTree: RefTree;
   watch: WatchEntry[];
   ignore: string[];
+  /** The manifests and lockfiles read at the base; a file of the revision missing here is new. */
+  baseFiles: ReadonlySet<string>;
   /** The manifests and lockfiles read at the revision; a base file missing here was deleted. */
   revisionFiles: ReadonlySet<string>;
 };
@@ -214,7 +241,7 @@ export function classifyPackages(options: ClassifyOptions): Classified {
         message: `no longer declared (was ${listVersions(before.declarations)})`,
       };
     } else {
-      verdict = compareDeclarations(before.declarations, after.declarations, options.revisionFiles);
+      verdict = compareDeclarations(before.declarations, after.declarations, options);
     }
     if (verdict === null) continue;
     let findingClass = verdict.class;
