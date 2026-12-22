@@ -759,10 +759,15 @@ blocks of its script), one the revision deletes is `migration-removed` (both `ne
 old version). An edited repeatable migration of Flyway or Evolve (`R__views.sql`) runs again on the deploy, so what its
 statements do gives findings too, unless the base's version of the file gives the same one.
 
-When the revision moved a folder source, the base's migrations are read from the old folder: one that the revision no
-longer has and that holds a migration with the same path inside it and the same content. When the base holds no
-migration of a source at all (its EF script is committed first in this release, or the moved folder was not found),
-every migration counts as new and a note says so. If some statements are `safe` only because these migrations also
+When the revision moved a folder source, or merged another folder into it, the base's migrations are read from the old
+folder too: one whose files are gone from the revision and that holds a migration with the same path inside it, or the
+same name, and the same content. A migration that moved to another folder inside the source (`V1__init.sql` to
+`2024/V1__init.sql`) with the same name and content counts as deployed: its statements give no findings, only one
+`migration-removed`, because a tool that knows migrations by their path may run it again. The name is the file name of
+Flyway and Evolve, otherwise the path from the last part with a digit (`20240101_init/migration.sql`).
+
+When the base holds no migration of a source at all (its EF script is committed first in this release, or the moved
+folder was not found), every migration counts as new and a note says so. If some statements are `safe` only because these migrations also
 create what they change, one `base-migrations-missing` (`breaking`) finding says how many and names the first: such a
 statement may drop a column that production has. Check the migrations that production has not run, then accept the
 finding once, with the source's `path` (`.` for the repository root) as `migration`:
@@ -847,7 +852,8 @@ Statements on a table created by the same set of new migrations (`CREATE TABLE` 
 the base's migrations already left that table behind (a guarded `CREATE TABLE` then changes nothing) or the new table
 takes the name of an older one. So are dropping, renaming or changing the type of a
 column that these migrations add, unless the column may be older (`ADD COLUMN IF NOT EXISTS`, an add behind a condition,
-or a name that an older column had); making it NOT NULL keeps its class. A column that these migrations add as NOT
+a name that an older column had, or a column that the base's migrations left behind, which a renamed or squashed
+migration adds again); making it NOT NULL keeps its class. A column that these migrations add as NOT
 NULL with a default, and whose default they drop later, is `add-required-column`, like one added without a default. In
 T-SQL that is `DROP CONSTRAINT` of the named default, or of a name that the script looks up in
 `sys.default_constraints` by the column's name, as EF Core does before every change of a column. When the script drops a

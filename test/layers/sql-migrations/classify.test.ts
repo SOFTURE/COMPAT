@@ -5,6 +5,7 @@ import {
   classifyMigrations,
   findUnprovenSafe,
   getBaseExplicitIds,
+  getCreatedColumns,
   getCreatedObjects,
   getCreatedTables,
   getNamedDefaults,
@@ -1608,4 +1609,68 @@ describe("a dropped T-SQL default of an older column", () => {
 it("gives the line of the statement after a label", () => {
   const sql = "DO $$ BEGIN\n<<batch>>\n\nLOOP\n  DELETE FROM a;\nEND LOOP;\nEND $$;";
   expect(classify([migration("0002", sql)])[0]?.finding.evidence[0]?.line).toBe(5);
+});
+
+describe("getCreatedColumns", () => {
+  const read = (sql: string, dialect: SqlDialect = "postgres") =>
+    Object.fromEntries(
+      [...getCreatedColumns([migration("1", sql, dialect)], dialect)].map(([key, names]) => [
+        key,
+        [...names],
+      ]),
+    );
+
+  it.each<[string, SqlDialect, string, Record<string, string[]>]>([
+    [
+      "of a created table",
+      "postgres",
+      'CREATE TABLE t ("Id" int, note text);',
+      { "public.t": ["id", "note"] },
+    ],
+    ["added and dropped", "postgres", "ALTER TABLE t ADD a int, ADD b int, DROP a;", { "public.t": ["b"] }],
+    [
+      "of renamed columns and tables",
+      "postgres",
+      "CREATE TABLE s (a int);\nALTER TABLE s RENAME a TO b;\nALTER TABLE s RENAME TO t;",
+      { "public.t": ["b"] },
+    ],
+    ["of a dropped table", "postgres", "CREATE TABLE t (a int);\nDROP TABLE t;", {}],
+    [
+      "of T-SQL",
+      "sqlserver",
+      "CREATE TABLE dbo.T ([A] int);\nEXEC sp_rename 'dbo.T.A', 'B', 'COLUMN';\nALTER TABLE T ADD C int, D int;",
+      { "dbo.t": ["b", "c", "d"] },
+    ],
+  ])("gives the columns %s", (_, dialect, sql, expected) => {
+    expect(read(sql, dialect)).toEqual(expected);
+  });
+
+  it("keeps the class for a column that the base creates with its table, unless the release dropped it", () => {
+    const baseColumns = getCreatedColumns(
+      [migration("1", "CREATE TABLE t (id int, a int, b int);")],
+      "postgres",
+    );
+    const findings = classifyMigrations({
+      sourceName: "app",
+      dialect: "postgres",
+      migrations: [
+        migration("2", "ALTER TABLE t ADD a int;\nALTER TABLE t DROP a;"),
+        migration(
+          "3",
+          "ALTER TABLE t DROP b;\nALTER TABLE t ADD b int NOT NULL DEFAULT 1;\nALTER TABLE t ALTER b DROP DEFAULT;",
+        ),
+      ],
+      baseTables: new Set(["public.t"]),
+      baseColumns,
+      baseObjects: new ObjectList(),
+      revision: REVISION,
+    });
+    expect(summary(findings)).toEqual([
+      "add-column safe 2: t.a",
+      "drop-column breaking 2: t.a",
+      "drop-column breaking 3: t.b",
+      "add-required-column breaking 3: t.b",
+      "drop-default needs-action 3: t.b",
+    ]);
+  });
 });

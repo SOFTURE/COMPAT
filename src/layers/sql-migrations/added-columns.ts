@@ -15,6 +15,8 @@ type AddedColumn = {
   isRequired: boolean;
   /** Whether old builds may know a column of this name, so later changes to it keep their class. */
   mayExist: boolean;
+  /** Whether the base's migrations left the column behind: a moved or squashed migration adds it, not the release. */
+  isOld: boolean;
   /** The name of the constraint that holds the default (T-SQL), when the script gives one. */
   defaultConstraint: string | null;
   /** The statement that dropped the default the column was added with; `null` while it has one. */
@@ -32,6 +34,35 @@ type TableColumns = {
 
 /** Per table key, what the new migrations do to the columns of a table that existed before. */
 export type AddedColumns = Map<string, TableColumns>;
+
+/** Per table key, the lowercase names of columns that migrations leave behind. */
+export type TableColumnNames = Map<string, Set<string>>;
+
+export type BaseColumns = ReadonlyMap<string, ReadonlySet<string>>;
+
+/** Follows a rule of one migration after another; `created` holds the columns when it creates a table. */
+export function trackColumnNames(columns: TableColumnNames, match: RuleMatch, created: string[]): void {
+  if (match.table === null) return;
+  const { key } = match.table;
+  if (match.rule === "drop-table") columns.delete(key);
+  if (match.renamedTo) {
+    const moved = columns.get(key) ?? new Set();
+    columns.delete(key);
+    columns.set(match.renamedTo.key, moved);
+  }
+  const added =
+    match.rule === "add-column" || match.rule === "add-required-column" ? match.column : undefined;
+  const names = [...created, added, match.renamedColumn].filter((name) => name !== undefined);
+  if (match.rule === "drop-column" || match.rule === "rename-column") {
+    columns.get(key)?.delete(match.column?.toLowerCase() ?? "");
+  }
+  if (names.length === 0) return;
+  columns.set(key, new Set([...(columns.get(key) ?? []), ...names.map((name) => name.toLowerCase())]));
+}
+
+function isBaseColumn(baseColumns: BaseColumns, table: SqlName, name: string): boolean {
+  return baseColumns.get(table.key)?.has(name.toLowerCase()) === true;
+}
 
 /** Rules that harm only builds that know the column. */
 const KNOWN_COLUMN_RULES: ReadonlySet<RuleId> = new Set([
@@ -64,11 +95,16 @@ function moveEntry<T>(entries: Map<string, T>, from: string, to: string): void {
   entries.set(to, entry);
 }
 
-type TrackRuleOptions = { match: RuleMatch; finding: Finding; evidence: Evidence };
+type TrackRuleOptions = { match: RuleMatch; finding: Finding; evidence: Evidence; baseColumns: BaseColumns };
 
 /** Whether the rule changes a column that the new migrations added, in a way only a build that knows the column notices. */
-export function isAddedColumnChange(columns: AddedColumns, match: RuleMatch): boolean {
+export function isAddedColumnChange(
+  columns: AddedColumns,
+  match: RuleMatch,
+  baseColumns: BaseColumns,
+): boolean {
   if (match.table === null || match.column === undefined || !KNOWN_COLUMN_RULES.has(match.rule)) return false;
+  if (isBaseColumn(baseColumns, match.table, match.column)) return false;
   const column = columns.get(match.table.key)?.added.get(match.column.toLowerCase());
   if (column === undefined || column.mayExist) return false;
   if (match.rule === "drop-column") return true;
@@ -91,17 +127,24 @@ export function trackTableRule(columns: AddedColumns, { rule, table, renamedTo }
 }
 
 /** Records what a matched rule does to the added columns; the rules of one release come in run order. */
-export function trackColumnRule(columns: AddedColumns, { match, finding, evidence }: TrackRuleOptions): void {
+export function trackColumnRule(
+  columns: AddedColumns,
+  { match, finding, evidence, baseColumns }: TrackRuleOptions,
+): void {
   if (match.table === null || match.column === undefined) return;
   const table = columns.get(match.table.key) ?? { added: new Map(), replaced: new Set() };
   columns.set(match.table.key, table);
   const name = match.column.toLowerCase();
   if (match.rule === "add-column" || match.rule === "add-required-column") {
+    // After a drop in the same release the column is a new one of the same name.
+    const isOld = isBaseColumn(baseColumns, match.table, name) && !table.replaced.has(name);
     table.added.set(name, {
+      isOld,
       finding,
       object: match.object,
       isRequired: match.isRequired === true,
       mayExist:
+        isOld ||
         match.mayExist === true ||
         table.replaced.has(name) ||
         // Another statement of this name may mean another column.
@@ -178,8 +221,8 @@ export function trackUnknownDrop(columns: AddedColumns, drop: UnknownDrop, evide
  */
 export function reportRequiredColumns(columns: AddedColumns): void {
   for (const table of columns.values()) {
-    for (const { finding, object, isRequired, defaultDrop } of table.added.values()) {
-      if (!isRequired || defaultDrop === null) continue;
+    for (const { finding, object, isRequired, isOld, defaultDrop } of table.added.values()) {
+      if (!isRequired || isOld || defaultDrop === null) continue;
       finding.id = "add-required-column";
       finding.class = RULE_CLASSES["add-required-column"];
       finding.message = `adds ${object} as NOT NULL and drops its default later: inserts by old builds do not set it and fail`;

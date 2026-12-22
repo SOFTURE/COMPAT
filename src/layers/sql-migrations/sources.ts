@@ -8,8 +8,11 @@ import { blankDownSections } from "./down-sections.js";
 import { parseEfScript } from "./ef-script.js";
 
 export type ChangedMigration = {
-  /** `rerun`: an edited repeatable migration, which the deploy runs again. */
-  kind: "modified" | "rerun" | "removed";
+  /**
+   * `rerun`: an edited repeatable migration, which the deploy runs again. `moved`: the same file in another folder of
+   * the source.
+   */
+  kind: "modified" | "rerun" | "removed" | "moved";
   migration: string;
   path: string;
   /** The side where the migration still exists, for evidence. */
@@ -25,8 +28,8 @@ type SourceChanges = {
   baseTables: Set<string>;
   /** Every migration the base has, statements outside EF guards included: what production already ran. */
   baseMigrations: Migration[];
-  /** Folder sources only: the folder that held the source's migrations at the base, when the revision moved them. */
-  movedFrom?: string;
+  /** Folder sources only: the folders that held the source's migrations at the base, when the revision moved some. */
+  movedFrom?: string[];
 };
 
 type ReadSourceOptions = { source: MigrationSource; base: RefTree; revision: RefTree };
@@ -109,41 +112,168 @@ function listIncluded(source: FolderSource, prefix: string, tree: RefTree): Prom
   return tree.listFiles(source.include.map((glob) => `${prefix}${glob}`));
 }
 
-/**
- * The prefix of the folder that the revision moved to `prefix`, or `null`: a base folder whose files the revision
- * no longer has there (else it is a copy), with a migration of the same id and content.
- */
-async function findMovedPrefix(
-  prefix: string,
-  ids: string[],
-  { base, revision }: ReadSourceOptions,
-): Promise<Result<string | null>> {
+/** Paths of the base that the revision does not have. */
+async function listGone({ base, revision }: ReadSourceOptions): Promise<Result<string[]>> {
   const [atBase, atRevision] = await Promise.all([base.listFiles("**"), revision.listFiles("**")]);
   if (!atBase.ok) return atBase;
   if (!atRevision.ok) return atRevision;
   const kept = new Set(atRevision.value);
-  const gone = atBase.value.filter((path) => !kept.has(path));
-  const idsByPrefix = new Map<string, string[]>();
+  return ok(atBase.value.filter((path) => !kept.has(path)));
+}
+
+/**
+ * What names a migration wherever its folder is: the file name of Flyway and Evolve, otherwise the end of the id from
+ * the last part with a digit (`20240101_init/migration.sql`), because `migration.sql` alone names nothing.
+ */
+function getMigrationName(id: string): string {
+  const fileName = getFileName(id);
+  if (VERSIONED_FILE.test(fileName) || REPEATABLE_FILE.test(fileName)) return fileName;
+  const parts = id.split("/");
+  const start = parts.findLastIndex((part) => /\d/.test(part));
+  return start === -1 ? id : parts.slice(start).join("/");
+}
+
+/** Whether a file of the base and one of the revision are both readable and hold the same text. */
+async function hasSameText(
+  { base, revision }: ReadSourceOptions,
+  basePath: string,
+  revisionPath: string,
+): Promise<Result<boolean>> {
+  const [before, after] = await Promise.all([readText(base, basePath), readText(revision, revisionPath)]);
+  if (!before.ok) return before;
+  if (!after.ok) return after;
+  return ok(before.value !== null && before.value === after.value);
+}
+
+type FindMovedPrefixOptions = {
+  prefix: string;
+  /** Migrations of the revision whose place at the base is wanted. */
+  ids: string[];
+  /** Paths that the revision no longer has; a folder that it still has was copied, not moved. */
+  gone: string[];
+  /** Prefixes that were read already. */
+  known: string[];
+};
+
+/**
+ * The prefix of a base folder that the revision moved to `prefix` or into a folder in it, or `null`: it held a
+ * migration of the same id, or at least the same name, with the same content. Of several, the one with most of them.
+ */
+async function findMovedPrefix(
+  { prefix, ids, gone, known }: FindMovedPrefixOptions,
+  options: ReadSourceOptions,
+): Promise<Result<string | null>> {
+  const pairsByPrefix = new Map<string, { id: string; path: string }[]>();
+  // Whole ids first: of two folders with as many migrations, the one that keeps the folders inside it counts.
+  for (const getName of [(id: string) => id, getMigrationName]) {
+    for (const id of ids) {
+      const name = getName(id);
+      for (const path of gone) {
+        if (path !== name && !path.endsWith(`/${name}`)) continue;
+        const candidate = path.slice(0, path.length - name.length);
+        if (known.includes(candidate)) continue;
+        pairsByPrefix.set(candidate, [...(pairsByPrefix.get(candidate) ?? []), { id, path }]);
+      }
+    }
+  }
+  const candidates = [...pairsByPrefix].sort(([, a], [, b]) => b.length - a.length);
+  let best: { candidate: string; count: number } | null = null;
+  for (const [candidate, pairs] of candidates) {
+    let count = 0;
+    for (const { id, path } of pairs) {
+      const isSame = await hasSameText(options, path, `${prefix}${id}`);
+      if (!isSame.ok) return isSame;
+      if (isSame.value) count += 1;
+      // Any will do for the only folder.
+      if (isSame.value && candidates.length === 1) break;
+    }
+    if (count > (best?.count ?? 0)) best = { candidate, count };
+  }
+  return ok(best?.candidate ?? null);
+}
+
+/** A migration file of the base; `id` is its path relative to the folder it was found in. */
+type BaseFile = { id: string; path: string };
+
+/** By id at the revision, the file of `removed` with the same name and content, each used once. */
+async function pairMovedFiles(
+  removed: BaseFile[],
+  { prefix, ids }: { prefix: string; ids: string[] },
+  options: ReadSourceOptions,
+): Promise<Result<Map<string, BaseFile>>> {
+  const byName = new Map<string, BaseFile[]>();
+  for (const file of removed) {
+    const name = getMigrationName(file.id);
+    byName.set(name, [...(byName.get(name) ?? []), file]);
+  }
+  const pairs = new Map<string, BaseFile>();
   for (const id of ids) {
-    for (const path of gone) {
-      if (path !== id && !path.endsWith(`/${id}`)) continue;
-      const candidate = path.slice(0, path.length - id.length);
-      idsByPrefix.set(candidate, [...(idsByPrefix.get(candidate) ?? []), id]);
+    const candidates = byName.get(getMigrationName(id)) ?? [];
+    for (const [index, file] of candidates.entries()) {
+      const isSame = await hasSameText(options, file.path, `${prefix}${id}`);
+      if (!isSame.ok) return isSame;
+      if (!isSame.value) continue;
+      pairs.set(id, file);
+      candidates.splice(index, 1);
+      break;
     }
   }
-  const candidates = [...idsByPrefix].sort(([, a], [, b]) => b.length - a.length);
-  for (const [candidate, shared] of candidates) {
-    for (const id of shared) {
-      const [before, after] = await Promise.all([
-        readText(base, `${candidate}${id}`),
-        readText(revision, `${prefix}${id}`),
-      ]);
-      if (!before.ok) return before;
-      if (!after.ok) return after;
-      if (before.value === after.value) return ok(candidate);
+  return ok(pairs);
+}
+
+type FindBaseFilesOptions = {
+  source: FolderSource;
+  prefix: string;
+  revisionIds: string[];
+  /** The base's files at the path of the source. */
+  atPath: string[];
+};
+
+/**
+ * The migration files of the base: those at the path of the source and those in folders that the revision moved
+ * there. `pairs` holds, by id at the revision, the base file of every migration that got another id and kept its name
+ * and content: it was moved, not added. `movedFrom` names the folders, or is empty when no file came from another one.
+ */
+async function findBaseFiles(
+  { source, prefix, revisionIds, atPath }: FindBaseFilesOptions,
+  options: ReadSourceOptions,
+): Promise<Result<{ files: BaseFile[]; pairs: Map<string, BaseFile>; movedFrom: string[] }>> {
+  const files = atPath.map((path) => ({ id: path.slice(prefix.length), path }));
+  const known = [prefix];
+  const folders = files.length > 0 ? [prefix] : [];
+  const revisionIdSet = new Set(revisionIds);
+  let pairs = new Map<string, BaseFile>();
+  let gone: string[] | undefined;
+  for (;;) {
+    const baseIds = new Set(files.map(({ id }) => id));
+    const added = revisionIds.filter((id) => !baseIds.has(id));
+    // The source's own folder first: another one may hold a file of the same name and content.
+    const removed = files.filter(({ id }) => !revisionIdSet.has(id));
+    const paired = await pairMovedFiles(removed, { prefix, ids: added }, options);
+    if (!paired.ok) return paired;
+    pairs = paired.value;
+    const ids = added.filter((id) => !paired.value.has(id));
+    if (ids.length === 0) break;
+    if (gone === undefined) {
+      const listed = await listGone(options);
+      if (!listed.ok) return listed;
+      gone = listed.value;
     }
+    const moved = await findMovedPrefix({ prefix, ids, gone, known }, options);
+    if (!moved.ok) return moved;
+    const folder = moved.value;
+    if (folder === null) break;
+    known.push(folder);
+    const listed = await listIncluded(source, folder, options.base);
+    if (!listed.ok) return listed;
+    const paths = new Set(files.map(({ path }) => path));
+    const found = listed.value.filter((path) => !paths.has(path));
+    if (found.length > 0) folders.push(folder);
+    files.push(...found.map((path) => ({ id: path.slice(folder.length), path })));
   }
-  return ok(null);
+  const isMoved = folders.some((folder) => folder !== prefix);
+  const movedFrom = isMoved ? folders.map((folder) => folder.replace(/\/$/, "") || ".") : [];
+  return ok({ files, pairs, movedFrom });
 }
 
 async function readFolder(source: FolderSource, options: ReadSourceOptions): Promise<Result<SourceChanges>> {
@@ -160,12 +290,11 @@ async function readFolder(source: FolderSource, options: ReadSourceOptions): Pro
     return err(`no migration file matches ${globs.join(", ")} at revision ${revision.ref}`);
   }
   const revisionIds = revisionFiles.value.map((path) => path.slice(prefix.length)).sort(compareRunOrder);
-  const moved = atPath.value.length > 0 ? ok(null) : await findMovedPrefix(prefix, revisionIds, options);
-  if (!moved.ok) return moved;
-  const basePrefix = moved.value ?? prefix;
-  const baseFiles = moved.value === null ? atPath : await listIncluded(source, basePrefix, base);
-  if (!baseFiles.ok) return baseFiles;
-  const baseIds = baseFiles.value.map((path) => path.slice(basePrefix.length)).sort(compareRunOrder);
+  const found = await findBaseFiles({ source, prefix, revisionIds, atPath: atPath.value }, options);
+  if (!found.ok) return found;
+  const { files, pairs, movedFrom } = found.value;
+  files.sort((a, b) => compareRunOrder(a.id, b.id));
+  const baseIds = new Set(files.map(({ id }) => id));
 
   const toMigration = (id: string, path: string, text: string): Migration => ({
     id,
@@ -173,22 +302,32 @@ async function readFolder(source: FolderSource, options: ReadSourceOptions): Pro
     statements: splitStatements(blankDownSections(text), source.dialect),
   });
   const revisionIdSet = new Set(revisionIds);
+  const movedFiles = new Set(pairs.values());
+  const kept = await revision.listFiles("**");
+  if (!kept.ok) return kept;
+  const keptPaths = new Set(kept.value);
+  const compared = new Set<string>();
   const baseMigrations: Migration[] = [];
   const changed: ChangedMigration[] = [];
   /** By id, the edited repeatable migrations as they are at the revision. */
   const reruns = new Map<string, Migration>();
-  for (const id of baseIds) {
-    const basePath = `${basePrefix}${id}`;
+  for (const file of files) {
+    const { id, path: basePath } = file;
     const path = `${prefix}${id}`;
     const baseText = await readText(base, basePath);
     if (!baseText.ok) return baseText;
     const text = baseText.value ?? "";
     const previous = toMigration(id, basePath, text);
     baseMigrations.push(previous);
-    if (!revisionIdSet.has(id)) {
-      changed.push({ kind: "removed", migration: id, path: basePath, side: "base" });
+    // Of two folders with the same migration, the one of the source came first.
+    if (!revisionIdSet.has(id) || compared.has(id)) {
+      // A folder that the revision moved may keep other scripts.
+      if (keptPaths.has(basePath)) continue;
+      const kind = movedFiles.has(file) ? "moved" : "removed";
+      changed.push({ kind, migration: id, path: basePath, side: "base" });
       continue;
     }
+    compared.add(id);
     const revisionText = await readText(revision, path);
     if (!revisionText.ok) return revisionText;
     if (revisionText.value === text) continue;
@@ -196,12 +335,11 @@ async function readFolder(source: FolderSource, options: ReadSourceOptions): Pro
     changed.push({ kind: isRerun ? "rerun" : "modified", migration: id, path, side: "revision" });
     if (isRerun) reruns.set(id, { ...toMigration(id, path, revisionText.value ?? ""), previous });
   }
-  const baseIdSet = new Set(baseIds);
   const newMigrations: Migration[] = [];
   for (const id of revisionIds) {
     const rerun = reruns.get(id);
     if (rerun !== undefined) newMigrations.push(rerun);
-    if (baseIdSet.has(id)) continue;
+    if (baseIds.has(id) || pairs.has(id)) continue;
     const path = `${prefix}${id}`;
     const text = await readText(revision, path);
     if (!text.ok) return text;
@@ -212,7 +350,7 @@ async function readFolder(source: FolderSource, options: ReadSourceOptions): Pro
     changed,
     baseTables: getCreatedTables(baseMigrations, source.dialect),
     baseMigrations,
-    ...(moved.value === null ? {} : { movedFrom: basePrefix.replace(/\/$/, "") || "." }),
+    ...(movedFrom.length === 0 ? {} : { movedFrom }),
   });
 }
 

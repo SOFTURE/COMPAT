@@ -5,15 +5,18 @@ import { isSessionName, type SqlName } from "../../sql/identifiers.js";
 import { type SqlDialect, type SqlStatement, splitStatements, splitTsqlLines } from "../../sql/statements.js";
 import {
   type AddedColumns,
+  type BaseColumns,
   isAddedColumnChange,
   reportRequiredColumns,
+  type TableColumnNames,
+  trackColumnNames,
   trackColumnRule,
   trackDefaultChange,
   trackTableRule,
   trackUnknownDrop,
   type UnknownDrop,
 } from "./added-columns.js";
-import { type DefaultChange, matchDefaultChanges } from "./column-defaults.js";
+import { type DefaultChange, matchDefaultChanges, readTableColumns } from "./column-defaults.js";
 import { type BaseDefaults, createDroppedDefaultRule, DefaultTracker } from "./dropped-defaults.js";
 import {
   findCalledRoutines,
@@ -102,6 +105,8 @@ type ClassifyOptions = {
   migrations: Migration[];
   /** Keys of the tables that the base's migrations of the same source leave behind. */
   baseTables: ReadonlySet<string>;
+  /** Columns that the base's migrations leave behind. */
+  baseColumns?: BaseColumns;
   /** Views, functions, types and other objects that the base's migrations leave behind. */
   baseObjects: ObjectList;
   /** T-SQL only: the named defaults that the base's migrations leave behind. */
@@ -333,6 +338,20 @@ export function getCreatedObjects(migrations: Migration[], dialect: SqlDialect):
   return walk.existing;
 }
 
+/** The columns of every table that these migrations, given in run order, add and do not drop or rename again. */
+export function getCreatedColumns(migrations: Migration[], dialect: SqlDialect): BaseColumns {
+  const columns: TableColumnNames = new Map();
+  const walk = createWalk();
+  for (const migration of migrations) {
+    for (const { match, sql } of matchMigration(migration, dialect, walk)) {
+      if (match.kind !== "rule") continue;
+      const created = match.rule === "create-table" ? readTableColumns(sql, dialect) : [];
+      trackColumnNames(columns, match, created);
+    }
+  }
+  return columns;
+}
+
 /** The named T-SQL defaults that these migrations, given in run order, leave behind. */
 export function getNamedDefaults(migrations: Migration[], dialect: SqlDialect): BaseDefaults {
   const tracker = new DefaultTracker<null>(dialect);
@@ -484,6 +503,7 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
   const classified: StatementFinding[] = [];
   const merged = new Map<string, MergedInsert>();
   const addedColumns: AddedColumns = new Map();
+  const { baseColumns = new Map() } = options;
   const defaults = new DefaultTracker<StatementFinding>(options.dialect, options.baseDefaults);
   const droppedDefaults = new Set<StatementFinding>();
   const routineUses = new Map<Routine, LocatedRoutineUse>();
@@ -554,11 +574,11 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
         match.droppedObject !== undefined &&
         match.isCascade !== true &&
         (walk.definedAt.get(match.droppedObject.key) ?? 0) > order;
-      const isNewColumn = !options.treatsAllAsOld && isAddedColumnChange(addedColumns, match);
+      const isNewColumn = !options.treatsAllAsOld && isAddedColumnChange(addedColumns, match, baseColumns);
       const newObject = isNewTable ? "table" : isNewColumn ? "column" : null;
       const finding = buildFinding({ options, migration, match, evidence, newObject, isRedefined });
       // Columns of a table created by these migrations need no tracking: no old build uses the table.
-      if (!isCreated) trackColumnRule(addedColumns, { match, finding, evidence });
+      if (!isCreated) trackColumnRule(addedColumns, { match, finding, evidence, baseColumns });
       trackTableRule(addedColumns, match);
       defaults.trackRule(match, sql);
       const item = { finding, migration: migration.id, object: match.object };

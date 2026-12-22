@@ -8,6 +8,7 @@ import {
   classifyMigrations,
   findUnprovenSafe,
   getBaseExplicitIds,
+  getCreatedColumns,
   getCreatedObjects,
   getNamedDefaults,
   type Migration,
@@ -66,6 +67,7 @@ async function checkSource(
     dialect: source.dialect,
     migrations: newMigrations,
     baseTables,
+    baseColumns: getCreatedColumns(baseMigrations, source.dialect),
     baseObjects: getCreatedObjects(baseMigrations, source.dialect),
     baseDefaults: getNamedDefaults(baseMigrations, source.dialect),
     revision: context.revision,
@@ -88,7 +90,7 @@ async function checkSource(
     ...(movedFrom === undefined
       ? []
       : [
-          `source "${source.name}": the revision moved the folder; the base's migrations are in ${movedFrom}`,
+          `source "${source.name}": the revision moved the folder; the base's migrations are in ${movedFrom.join(", ")}`,
         ]),
     ...(isBaseMissing
       ? [`source "${source.name}": the base holds no migration of this source, so all of them count as new`]
@@ -195,6 +197,8 @@ const CHANGE_MESSAGES: Record<ChangedMigration["kind"], string> = {
     "a migration that the base already had was edited; production already ran the old version and never runs the edit",
   rerun:
     "a repeatable migration that the base already had was edited, so the deploy runs it again; its new statements have findings of their own, but check by hand that every definition it replaces still gives old builds what they expect",
+  moved:
+    "a migration that the base had is in another folder of the revision, unchanged; it counts as one that production already ran, but a tool that knows migrations by their path may refuse the release or run it again",
   removed:
     "a migration that the base had is gone from the revision; production already ran it, and tools that check the applied migrations may refuse the release",
 };
@@ -211,7 +215,7 @@ function describeChange(
     finding: {
       layer: SQL_MIGRATIONS_LAYER,
       scope: source.name,
-      id: change.kind === "removed" ? "migration-removed" : "migration-modified",
+      id: change.side === "base" ? "migration-removed" : "migration-modified",
       subject: change.migration,
       class: "needs-action",
       message: CHANGE_MESSAGES[change.kind],
