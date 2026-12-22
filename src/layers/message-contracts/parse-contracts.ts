@@ -1,6 +1,7 @@
 import { type EnumDeclaration, parseEnums } from "../persisted-enums/parse-enums.js";
 import { CSHARP_NAME, CSHARP_NAME_PART, type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { getLineAt } from "../text.js";
+import type { Using } from "./resolve-types.js";
 
 const CONTRACT_KINDS = ["class", "record", "record struct", "struct", "interface"] as const;
 
@@ -13,6 +14,8 @@ export type ContractProperty = {
   wireName: string;
   /** Normalized type text: no trivia, `global::` and `System.` qualifiers dropped, `Nullable<T>` as `T?`. */
   type: string;
+  /** The type with the full name of every type the sources declare; set by `buildContractIndex`. */
+  fullType?: string;
   /** An initializer (`= x`) or a positional parameter default. */
   hasDefault: boolean;
   /** Declared `required` or `[JsonRequired]`: a message without it fails to deserialize. */
@@ -23,6 +26,9 @@ export type ContractProperty = {
 export type ContractType = {
   /** `Namespace.Outer+Inner`, generic arity as `` `N ``, as in a MassTransit message URN. */
   fullName: string;
+  namespace: string;
+  /** The `using` directives of the file that reach the declaration. */
+  usings: Using[];
   /** The name without namespace and enclosing types, with arity: `Envelope`1`. */
   simpleName: string;
   kind: ContractKind;
@@ -58,6 +64,8 @@ export type ParsedContracts = {
   types: ContractType[];
   /** Public enums. */
   enums: ContractEnum[];
+  /** The `global using` directives, which reach every file of the project. */
+  globalUsings: Using[];
   failures: ContractFailure[];
 };
 
@@ -66,6 +74,7 @@ type MemberSink = { properties: ContractProperty[]; offWire: OffWireMembers; err
 
 type Scope = {
   namespace: string;
+  usings: Using[];
   /** The enclosing type, or `null` at namespace level. */
   outer: { fullName: string; kind: ContractKind | "enum"; isPublic: boolean } | null;
 };
@@ -133,14 +142,14 @@ export function parseContracts(text: string): ParsedContracts {
   const tokens = tokenize(text, "csharp", (start, end) => comments.push([start, end]));
   const isInComment = (offset: number) => comments.some(([start, end]) => offset >= start && offset < end);
   const enums = parseEnums(text, "csharp");
-  const result: ParsedContracts = { types: [], enums: [], failures: [] };
+  const result: ParsedContracts = { types: [], enums: [], globalUsings: [], failures: [] };
   /** Every declared name the walk reached, public or not, for the safety net. */
   const walked = new Set<string>();
 
   const fail = (name: string, line: number, error: string) =>
     result.failures.push({ name, line, error: `"${name}" at line ${line} ${error}` });
 
-  walkMembers(0, tokens.length, { namespace: "", outer: null }, null);
+  walkMembers(0, tokens.length, { namespace: "", usings: [], outer: null }, null);
   // A commented-out declaration is none; one inside a string or after a lost literal still counts (fail closed).
   for (const match of text.matchAll(DECLARATION_LINE)) {
     const name = match[1] as string;
@@ -159,6 +168,7 @@ export function parseContracts(text: string): ParsedContracts {
    */
   function walkMembers(start: number, end: number, scope: Scope, sink: MemberSink | null): boolean {
     let namespace = scope.namespace;
+    const usings = [...scope.usings];
     let index = start;
     while (index < end) {
       const token = tokens[index] as Token;
@@ -166,6 +176,13 @@ export function parseContracts(text: string): ParsedContracts {
         if (sink !== null) sink.errors.push(`has a #${token.text} at line ${token.line}`);
         index++;
         continue;
+      }
+      const isGlobal = token.text === "global" && tokens[index + 1]?.text === "using";
+      if (scope.outer === null && token.kind === "identifier" && (isGlobal || token.text === "using")) {
+        const directive = readUsing(isGlobal ? index + 2 : index + 1, end);
+        if (directive !== undefined) {
+          (isGlobal ? result.globalUsings : usings).push({ scope: namespace, ...directive });
+        }
       }
       if (scope.outer === null && token.kind === "identifier" && token.text === "namespace") {
         const nameEnd = findNameEnd(index + 1, end);
@@ -180,7 +197,8 @@ export function parseContracts(text: string): ParsedContracts {
         if (next?.text === "{") {
           const close = findClose(nameEnd, end);
           if (close === null) return stop(token);
-          if (walkMembers(nameEnd + 1, close, { namespace: qualified, outer: null }, null)) return true;
+          if (walkMembers(nameEnd + 1, close, { namespace: qualified, usings, outer: null }, null))
+            return true;
           index = close + 1;
           continue;
         }
@@ -196,11 +214,23 @@ export function parseContracts(text: string): ParsedContracts {
       }
       const memberEnd = findMemberEnd(index, end);
       if (memberEnd === null) return stop(token);
-      const stopped = readMember(index, memberEnd, { namespace, outer: scope.outer }, sink);
+      const stopped = readMember(index, memberEnd, { namespace, usings, outer: scope.outer }, sink);
       if (stopped) return true;
       index = memberEnd;
     }
     return false;
+  }
+
+  /** `Acme.Common;` or `Event = Acme.Common.IEvent;` at `start`; `undefined` for `using static` and a statement. */
+  function readUsing(start: number, end: number): Omit<Using, "scope"> | undefined {
+    const alias = tokens[start + 1]?.text === "=" ? tokens[start] : undefined;
+    let from = alias === undefined ? start : start + 2;
+    if (tokens[from]?.text === "global" && tokens[from + 1]?.text === "::") from += 2;
+    const to = findNameEnd(from, end);
+    const target = joinText(tokens.slice(from, to));
+    // `using static Acme.Names;` reads as two names without a dot between them.
+    if (tokens[to]?.text !== ";" || (to - from) % 2 === 0) return undefined;
+    return alias === undefined ? { target } : { target, alias: alias.text };
   }
 
   function stop(token: Token): boolean {
@@ -486,7 +516,7 @@ export function parseContracts(text: string): ParsedContracts {
         fail(fullName, keyword.line, "has no closing brace");
         return true;
       }
-      const inner: Scope = { namespace: scope.namespace, outer: { fullName, kind, isPublic } };
+      const inner: Scope = { ...scope, outer: { fullName, kind, isPublic } };
       if (walkMembers(index + 1, close, inner, sink)) return true;
     } else if (tokens[index]?.text !== ";") {
       if (isPublic) fail(fullName, keyword.line, "has no body");
@@ -505,6 +535,8 @@ export function parseContracts(text: string): ParsedContracts {
     result.types.push({
       fullName,
       simpleName,
+      namespace: scope.namespace,
+      usings: scope.usings,
       kind,
       line: keyword.line,
       isPartial: modifiers.has("partial"),

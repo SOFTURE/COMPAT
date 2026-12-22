@@ -27,6 +27,7 @@ import {
 } from "./config.js";
 import { compareConsumers } from "./consumers.js";
 import { parseContracts } from "./parse-contracts.js";
+import type { Using } from "./resolve-types.js";
 
 const MESSAGE_CONTRACTS_LAYER = "message-contracts";
 
@@ -86,6 +87,7 @@ export const messageContractsLayer = defineLayer({
     };
     for (const side of ["base", "revision"] as const) {
       errors.push(...indexes[side].failures.map((failure) => `at ${sides[side].ref}: ${failure}`));
+      notes.push(...indexes[side].notes.map((note) => `at ${sides[side].ref}: ${note}`));
     }
     // A type the parser could not read at one ref must not read as added or removed.
     const unreadable = new Set(
@@ -255,10 +257,12 @@ async function scanSource(source: ContractSource, tree: RefTree): Promise<Result
   const files = await readFiles(tree, source.files);
   if (!files.ok) return files;
   const scan: SourceScan = { files: [], types: [], enums: [], failures: [] };
+  const globalUsings: Using[] = [];
   for (const [path, text] of files.value) {
     if (!path.toLowerCase().endsWith(".cs")) continue;
     scan.files.push(path);
     const parsed = parseContracts(text);
+    globalUsings.push(...parsed.globalUsings);
     scan.types.push(...parsed.types.map((type) => ({ source: source.name, path, type })));
     scan.enums.push(
       ...parsed.enums.map((contract) => ({
@@ -270,6 +274,7 @@ async function scanSource(source: ContractSource, tree: RefTree): Promise<Result
     );
     scan.failures.push(...parsed.failures.map((failure) => `${path}: ${failure.error}`));
   }
+  for (const { type } of scan.types) type.usings = [...type.usings, ...globalUsings];
   return ok(scan);
 }
 

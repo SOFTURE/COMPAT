@@ -1366,7 +1366,12 @@ properties are the public instance properties with a public getter and the posit
 static and computed (`=>`) properties, methods and `[JsonIgnore]` members are not. `[JsonPropertyName]` sets the wire
 name; names are compared case-insensitively. Properties of base types declared in the sources are inherited, but
 for a member that the message or a base class of it declares itself: `[JsonPropertyName]` or `[JsonIgnore]` on it, or an
-explicit implementation (`Guid IEvent.Id`), decides, not what the interface says. Public
+explicit implementation (`Guid IEvent.Id`), decides, not what the interface says. When the sources declare several types
+of one name, a name means the one the compiler finds: from the enclosing types and namespaces outwards, at each through
+the `using` directives of the file, `global using` directives in any file of the source included. A `using` that is in no
+such file (a `<Using>` of the project file, a `GlobalUsings.cs` outside `files`) leaves the name open; a note then lists
+its meanings, and the members such a base type may give are compared only as far as the other ref tells which one it is.
+Public
 enums follow the [`persisted-enums`](#persisted-enums) rules under `enumStorage`.
 
 | Finding id | Class |
@@ -1378,8 +1383,8 @@ enums follow the [`persisted-enums`](#persisted-enums) rules under `enumStorage`
 | `message-base-added` | `safe` |
 | `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it; not when the message still derives from it through another type of the sources |
 | `message-property-added` | `safe` when nullable (`T?`) or initialized (`= null!` and `= default` do not count); `rollback-risk` otherwise; `breaking` when `required` or `[JsonRequired]` |
-| `message-property-removed` | `breaking` |
-| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters and the namespace of a type the sources declare once are normalized first) |
+| `message-property-removed` | `breaking`; `needs-action` when only a base type of several meanings (see below) may still have it |
+| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters, and a namespace that is written or that a `using` gives, are normalized first) |
 | `message-property-nullability-changed` | `rollback-risk`: only `?` changed, on the property or on a reference type inside it (`List<string>` to `List<string?>`; `List<int>` to `List<int?>` is a type change); the message says what a null does to a value type (fails to deserialize or reads as a default), to a reference type (deserializes, then throws where code dereferences it) or, for a type declared outside the sources, both |
 | `message-property-required` | `breaking`: an existing property became `required` or `[JsonRequired]` |
 | `queue-added` | `rollback-risk`: after a rollback nothing consumes it; drain or delete it |

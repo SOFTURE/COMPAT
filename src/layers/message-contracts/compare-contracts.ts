@@ -3,6 +3,13 @@ import { compareEnums, type EnumStorage } from "../persisted-enums/compare-enums
 import type { EnumChangeId } from "../persisted-enums/config.js";
 import { CSHARP_NAME, CSHARP_NAME_PART } from "../persisted-enums/tokenize.js";
 import type { ContractEnum, ContractProperty, ContractType } from "./parse-contracts.js";
+import {
+  alignTypeNames,
+  createTypeResolver,
+  replaceTypeNames,
+  splitTypeArguments,
+  toDottedName,
+} from "./resolve-types.js";
 
 export type Site = { path: string; line: number };
 
@@ -13,13 +20,19 @@ export type LocatedType = {
   type: ContractType;
   /** Every base type and interface, also through others the sources declare; set by `buildContractIndex`. */
   bases?: Bases;
+  /** Members (by wire key) that the message has only if a base type of several meanings is one of these types. */
+  unsure?: Unsure;
 };
+
+type Unsure = ReadonlyMap<string, ReadonlySet<string>>;
 
 /** Base types by full name where the sources declare them, else as written, with their type arguments. */
 type Bases = {
   /** One per entry of `ContractType.baseTypes`. */
   direct: string[];
   all: ReadonlySet<string>;
+  /** The full names of those that the sources declare. */
+  declared: ReadonlySet<string>;
 };
 
 export type LocatedEnum = { source: string; path: string; storage: EnumStorage; contract: ContractEnum };
@@ -31,6 +44,8 @@ export type ContractIndex = {
   enums: Map<string, LocatedEnum>;
   /** Types that cannot be compared, for example a full name declared twice without `partial`. */
   failures: string[];
+  /** Type names that may mean several types of the sources. */
+  notes: string[];
 };
 
 export type ContractChangeId =
@@ -71,6 +86,7 @@ type Flattened = {
   bases: Bases;
   /** Members of the type and of its base classes that hide those of the same C# name above them. */
   hidden: Hidden;
+  unsure: Unsure;
 };
 
 /** `all` hides a member of any base type, `ofInterfaces` only one that an interface declares. */
@@ -120,12 +136,41 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     });
   }
 
+  const resolveName = createTypeResolver([
+    ...merged.keys(),
+    ...enums.map(({ contract }) => contract.fullName),
+  ]);
+  const severalMeanings = new Map<string, number>();
+  /** What a type name in a declaration means; counts the names that may mean several types. */
+  const resolve = (written: { name: string; arity: number }, type: ContractType) => {
+    const meaning = resolveName(written, type);
+    if (meaning !== undefined && "ambiguous" in meaning) {
+      const text = `"${written.name}" may mean ${meaning.ambiguous.join(" or ")}`;
+      severalMeanings.set(text, (severalMeanings.get(text) ?? 0) + 1);
+    }
+    return meaning;
+  };
+  const writeInFull = (text: string, type: ContractType) =>
+    replaceTypeNames(text, (written) => {
+      if (type.typeParameters.includes(written.name)) return written.name;
+      const meaning = resolve(written, type);
+      return meaning !== undefined && "fullName" in meaning ? toDottedName(meaning.fullName) : written.name;
+    });
+
   const flattened = new Map<string, Flattened>();
+  /** How often a type was left out because it is being read: what was read without it is not the whole type. */
+  let cuts = 0;
   const flatten = (located: LocatedType, visiting: Set<string>): Flattened => {
     const known = flattened.get(located.type.fullName);
     if (known !== undefined) return known;
+    const cutsBefore = cuts;
     visiting.add(located.type.fullName);
-    const properties = new Map(located.type.properties.map((property) => [getWireKey(property), property]));
+    const properties = new Map(
+      located.type.properties.map((property) => [
+        getWireKey(property),
+        { ...property, fullType: writeInFull(property.type, located.type) },
+      ]),
+    );
     const hidden = {
       all: new Set([...located.type.properties.map(({ name }) => name), ...located.type.offWire.names]),
       // In an interface it is a default that a class may still replace with a public member.
@@ -133,16 +178,25 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     };
     const direct: string[] = [];
     const all = new Set<string>();
-    const inherit = (base: LocatedType, baseType: string) => {
+    const declared = new Set<string>();
+    const unsure = new Map<string, Set<string>>();
+    const addUnsure = (key: string, meanings: Iterable<string>) =>
+      unsure.set(key, new Set([...(unsure.get(key) ?? []), ...meanings]));
+    // What the derived type does with a member decides its place on the wire, also under another wire name.
+    const isHidden = ({ name }: ContractProperty, isInterface: boolean) =>
+      hidden.all.has(name) || (isInterface && hidden.ofInterfaces.has(name));
+    const inherit = (base: LocatedType, baseType: string, fullBase: string) => {
       const isInterface = base.type.kind === "interface";
       const fill = createTypeFiller(base.type.typeParameters, baseType);
-      const { type, bases, hidden: above } = flatten(base, visiting);
-      for (const name of bases.all) all.add(fill(name));
+      const fillInFull = createTypeFiller(base.type.typeParameters, fullBase);
+      const { type, bases, hidden: above, unsure: unsureAbove } = flatten(base, visiting);
+      for (const name of bases.all) all.add(fillInFull(name));
+      for (const name of bases.declared) declared.add(name);
+      for (const [key, meanings] of unsureAbove) addUnsure(key, meanings);
       for (const inherited of type.properties) {
-        // What the derived type does with a member decides its place on the wire, also under another wire name.
-        if (hidden.all.has(inherited.name) || (isInterface && hidden.ofInterfaces.has(inherited.name)))
-          continue;
-        const property = { ...inherited, type: fill(inherited.type) };
+        if (isHidden(inherited, isInterface)) continue;
+        const { fullType = inherited.type } = inherited;
+        const property = { ...inherited, type: fill(inherited.type), fullType: fillInFull(fullType) };
         if (!properties.has(getWireKey(property))) properties.set(getWireKey(property), property);
       }
       if (isInterface) return;
@@ -150,30 +204,57 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
       for (const name of above.all) hidden.all.add(name);
       for (const name of above.ofInterfaces) hidden.ofInterfaces.add(name);
     };
-    const interfaces: [LocatedType, string][] = [];
+    const interfaces: [LocatedType, string, string][] = [];
+    const doubtful: LocatedType[] = [];
     for (const baseType of located.type.baseTypes) {
-      const base = resolveBaseType(baseType, located, merged);
-      const named = base === undefined ? baseType : nameInFull(base, baseType);
-      direct.push(named);
-      all.add(named);
-      if (base === undefined || visiting.has(base.type.fullName)) continue;
-      if (base.type.kind === "interface") interfaces.push([base, baseType]);
-      else inherit(base, baseType);
+      const fullBase = writeInFull(baseType, located.type);
+      direct.push(fullBase);
+      all.add(fullBase);
+      const [head] = baseType.split("<") as [string];
+      const arity = baseType === head ? 0 : splitTypeArguments(baseType.slice(head.length)).length;
+      const meaning = resolveName({ name: head.replace(/\?$/, ""), arity }, located.type);
+      if (meaning === undefined) continue;
+      if ("ambiguous" in meaning) {
+        doubtful.push(...meaning.ambiguous.flatMap((fullName) => merged.get(fullName) ?? []));
+        continue;
+      }
+      declared.add(meaning.fullName);
+      const base = merged.get(meaning.fullName);
+      if (base === undefined) continue;
+      if (visiting.has(meaning.fullName)) {
+        cuts++;
+        continue;
+      }
+      if (base.type.kind === "interface") interfaces.push([base, baseType, fullBase]);
+      else inherit(base, baseType, fullBase);
     }
-    for (const [base, baseType] of interfaces) inherit(base, baseType);
+    for (const [base, baseType, fullBase] of interfaces) inherit(base, baseType, fullBase);
+    for (const { type } of doubtful) {
+      const candidate = merged.get(type.fullName);
+      if (candidate === undefined) continue;
+      if (visiting.has(type.fullName)) {
+        cuts++;
+        continue;
+      }
+      for (const property of flatten(candidate, visiting).type.properties) {
+        if (!isHidden(property, type.kind === "interface")) addUnsure(getWireKey(property), [type.fullName]);
+      }
+    }
+    for (const key of properties.keys()) unsure.delete(key);
     visiting.delete(located.type.fullName);
     const result = {
       type: { ...located.type, properties: [...properties.values()] },
-      bases: { direct, all },
+      bases: { direct, all, declared },
       hidden,
+      unsure,
     };
-    flattened.set(located.type.fullName, result);
+    if (cuts === cutsBefore || visiting.size === 0) flattened.set(located.type.fullName, result);
     return result;
   };
 
-  const index: ContractIndex = { types: new Map(), enums: new Map(), failures };
+  const index: ContractIndex = { types: new Map(), enums: new Map(), failures, notes: [] };
   for (const located of merged.values()) {
-    const { type, bases } = flatten(located, new Set());
+    const { type, bases, unsure } = flatten(located, new Set());
     const identity = getIdentity(type);
     const other = index.types.get(identity);
     if (other !== undefined) {
@@ -182,8 +263,12 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
       );
       continue;
     }
-    index.types.set(identity, { ...located, type, bases });
+    index.types.set(identity, { ...located, type, bases, unsure });
   }
+  index.notes = [...severalMeanings].map(
+    ([text, count]) =>
+      `${text} in ${count} place(s): no \`using\` in the files of the sources tells which, so members of a base type of that name are not compared; let \`files\` also match the file with the \`global using\``,
+  );
   for (const located of enums) {
     const other = index.enums.get(located.contract.fullName);
     if (other !== undefined) {
@@ -195,57 +280,6 @@ export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): 
     index.enums.set(located.contract.fullName, located);
   }
   return index;
-}
-
-/** The declared type under its full name, with the type arguments of the entry that names it. */
-function nameInFull({ type }: LocatedType, baseType: string): string {
-  const start = baseType.indexOf("<");
-  const name = type.fullName.replace(/`\d+/g, "").replaceAll("+", ".");
-  return start === -1 ? name : name + baseType.slice(start);
-}
-
-/**
- * The type a base-list entry names, when exactly one type of the sources matches it: by full name
- * relative to the derived type's namespace, else by simple name. `undefined` when outside the sources.
- */
-function resolveBaseType(
-  baseType: string,
-  derived: LocatedType,
-  types: Map<string, LocatedType>,
-): LocatedType | undefined {
-  const genericStart = baseType.indexOf("<");
-  const name = (genericStart === -1 ? baseType : baseType.slice(0, genericStart)).replace(/\?$/, "");
-  const arity = genericStart === -1 ? 0 : countTypeArguments(baseType.slice(genericStart));
-  const simple = `${name.split(".").at(-1)}${arity > 0 ? `\`${arity}` : ""}`;
-  const qualified = `${name.includes(".") ? name.slice(0, name.lastIndexOf(".") + 1) : ""}${simple}`;
-  const candidates = [...types.values()].filter(
-    (candidate) =>
-      candidate !== derived &&
-      candidate.type.simpleName === simple &&
-      (candidate.type.fullName === qualified ||
-        candidate.type.fullName.endsWith(`.${qualified}`) ||
-        candidate.type.fullName.endsWith(`+${qualified}`)),
-  );
-  if (candidates.length === 1) return candidates[0];
-  // Several types share the simple name: prefer the one in the derived type's namespace.
-  const namespace = derived.type.fullName.slice(0, derived.type.fullName.lastIndexOf(".") + 1);
-  const local = candidates.filter((candidate) => candidate.type.fullName === `${namespace}${simple}`);
-  return local.length === 1 ? local[0] : undefined;
-}
-
-const countTypeArguments = (list: string) => splitTypeArguments(list).length;
-
-/** `Order` and `Dictionary<string, int>` of `<Order, Dictionary<string, int>>`. */
-function splitTypeArguments(list: string): string[] {
-  const parts = [""];
-  let depth = 0;
-  for (const char of list) {
-    if (/[>)\]]/.test(char)) depth--;
-    if (char === "," && depth === 1) parts.push("");
-    else if (depth > 0) parts[parts.length - 1] += char;
-    if (/[<([]/.test(char)) depth++;
-  }
-  return parts.map((part) => part.trim());
 }
 
 /** A name that is no part of a qualified one, and the `?` behind it. */
@@ -289,7 +323,7 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
   );
   const paired = new Set(pairs.values());
   const kinds = collectTypeKinds(base, revision);
-  const simplify = createSimplifier(base, revision);
+  const simplify = createSimplifier(base, revision, findMovedTypes(base, revision, pairs));
 
   for (const [identity, old] of base.types) {
     const current = revision.types.get(identity) ?? pairs.get(old);
@@ -369,6 +403,32 @@ function pairRenames(removed: LocatedType[], added: LocatedType[]): Map<LocatedT
   return pairs;
 }
 
+/**
+ * Types and enums that only moved to another namespace, by their name at the base. The move of a type has a finding of
+ * its own, and an enum travels without its name, so a property of that type did not change.
+ */
+function findMovedTypes(
+  base: ContractIndex,
+  revision: ContractIndex,
+  pairs: ReadonlyMap<LocatedType, LocatedType>,
+): Map<string, string> {
+  const moved = new Map<string, string>();
+  for (const [{ type }, { type: next }] of pairs) {
+    if (type.simpleName === next.simpleName)
+      moved.set(toDottedName(type.fullName), toDottedName(next.fullName));
+  }
+  const getSimpleName = (fullName: string) => fullName.split(/[.+]/).at(-1);
+  const removed = [...base.enums.keys()].filter((fullName) => !revision.enums.has(fullName));
+  const added = [...revision.enums.keys()].filter((fullName) => !base.enums.has(fullName));
+  for (const fullName of removed) {
+    const isNamesake = (other: string) => getSimpleName(other) === getSimpleName(fullName);
+    const [next, ...others] = added.filter(isNamesake);
+    const isOnly = others.length === 0 && removed.filter(isNamesake).length === 1;
+    if (next !== undefined && isOnly) moved.set(toDottedName(fullName), toDottedName(next));
+  }
+  return moved;
+}
+
 const stripNullable = (type: string) => type.replace(/\?$/, "");
 
 /** Writes the types of one contract side with their simple names, where these leave no doubt. */
@@ -376,9 +436,14 @@ type SimplifyType = (type: string) => string;
 
 /**
  * Drops the namespace or outer type of a name (`Acme.Messages.Address` as `Address`) when each ref declares at most
- * one type of that simple name and it is the one named, so writing a type out in full changes nothing.
+ * one type of that simple name and it is the one named, so writing a type out in full changes nothing. Of several types
+ * of that name, one that moved is written with its new name.
  */
-function createSimplifier(base: ContractIndex, revision: ContractIndex): SimplifyType {
+function createSimplifier(
+  base: ContractIndex,
+  revision: ContractIndex,
+  moved: ReadonlyMap<string, string>,
+): SimplifyType {
   const collect = (index: ContractIndex) => {
     const names = new Map<string, Set<string>>();
     const fullNames = [...[...index.types.values()].map(({ type }) => type.fullName), ...index.enums.keys()];
@@ -396,7 +461,7 @@ function createSimplifier(base: ContractIndex, revision: ContractIndex): Simplif
       const declared = sides.map((names) => [...(names.get(simple) ?? [])]);
       const isOnly = declared.every((names) => names.length <= 1);
       const isNamed = declared.flat().some((name) => name === written || name.endsWith(`.${written}`));
-      return isOnly && isNamed ? simple : written;
+      return isOnly && isNamed ? simple : (moved.get(written) ?? written);
     });
 }
 
@@ -524,7 +589,15 @@ function compareType(
   const toBaseNames = isRenamed
     ? createNameFiller(typeParameters, old.type.typeParameters)
     : (type: string) => type;
-  const simplifyRevision = (type: string) => simplify(toBaseNames(type));
+  /** Both types as they are compared: a namespace that only one of them writes or lacks is no difference. */
+  const toComparable = (type: string, ofRevision: string): [string, string] => [
+    simplify(type),
+    simplify(alignTypeNames(type, toBaseNames(ofRevision))),
+  ];
+  const isSameType = (type: string, ofRevision: string) => {
+    const [atBase, atRevision] = toComparable(type, ofRevision);
+    return atBase === atRevision;
+  };
   const changes: ContractChange[] = [];
   const name = current.type.fullName;
   const scope = current.source;
@@ -542,14 +615,12 @@ function compareType(
       ...typeSites,
     });
   }
-  const baseTypes = new Set(old.type.baseTypes.map(simplify));
-  const revisionTypes = new Set(current.type.baseTypes.map(simplifyRevision));
   // A type that now stands between the message and `IEvent` keeps it an `IEvent`.
-  const allAtBase = new Set([...(old.bases?.all ?? [])].map(simplify));
-  const allAtRevision = new Set([...(current.bases?.all ?? [])].map(simplifyRevision));
+  const allAtBase = [...(old.bases?.all ?? [])];
+  const allAtRevision = [...(current.bases?.all ?? [])];
   for (const [at, baseType] of old.type.baseTypes.entries()) {
-    if (revisionTypes.has(simplify(baseType))) continue;
-    if (allAtRevision.has(simplify(old.bases?.direct[at] ?? baseType))) continue;
+    const full = old.bases?.direct[at] ?? baseType;
+    if (allAtRevision.some((other) => isSameType(full, other))) continue;
     changes.push({
       id: "message-base-removed",
       class: "breaking",
@@ -560,8 +631,8 @@ function compareType(
     });
   }
   for (const [at, baseType] of current.type.baseTypes.entries()) {
-    if (baseTypes.has(simplifyRevision(baseType))) continue;
-    if (allAtBase.has(simplifyRevision(current.bases?.direct[at] ?? baseType))) continue;
+    const full = current.bases?.direct[at] ?? baseType;
+    if (allAtBase.some((other) => isSameType(other, full))) continue;
     changes.push({
       id: "message-base-added",
       class: "safe",
@@ -580,12 +651,17 @@ function compareType(
     const site = { path: old.path, line: property.line };
     const next = revisionProperties.get(getWireKey(property));
     if (next === undefined) {
+      const meanings = current.unsure?.get(getWireKey(property));
+      if (derivesFromOne(old, meanings)) continue;
       changes.push({
         id: "message-property-removed",
-        class: "breaking",
+        class: meanings === undefined ? "breaking" : "needs-action",
         scope,
         subject: `${name}.${property.name}`,
-        message: `"${property.wireName}" is no longer on the wire: consumers of the base build lose its value`,
+        message:
+          meanings === undefined
+            ? `"${property.wireName}" is no longer on the wire: consumers of the base build lose its value`
+            : `"${property.wireName}" is on the wire only if the message still derives from ${[...meanings].join(" or ")}; the sources do not tell which type its base type means, so check it by hand`,
         base: site,
       });
       continue;
@@ -602,7 +678,7 @@ function compareType(
         revision: revisionSite,
       });
     }
-    const [oldType, newType] = [simplify(property.type), simplifyRevision(next.type)];
+    const [oldType, newType] = toComparable(property.fullType ?? property.type, next.fullType ?? next.type);
     if (oldType === newType) continue;
     const isWholeOnly = stripNullable(oldType) === stripNullable(newType);
     const isNullabilityOnly =
@@ -618,15 +694,24 @@ function compareType(
       subject: `${name}.${next.name}`,
       message: isNullabilityOnly
         ? `${property.type} -> ${next.type}: ${NULLABILITY_RISKS[risk]}`
-        : `${property.type} -> ${next.type}: messages of one build may not deserialize in the other`,
+        : `${property.type === next.type ? `${oldType} -> ${newType}` : `${property.type} -> ${next.type}`}: messages of one build may not deserialize in the other`,
       base: site,
       revision: revisionSite,
     });
   }
   for (const property of current.type.properties) {
     if (baseProperties.has(getWireKey(property))) continue;
+    const meanings = old.unsure?.get(getWireKey(property));
+    if (derivesFromOne(current, meanings)) continue;
+    const added = classifyAddedProperty(property);
     changes.push({
-      ...classifyAddedProperty(property),
+      ...added,
+      ...(meanings === undefined || added.class !== "breaking"
+        ? {}
+        : {
+            class: "needs-action",
+            message: `${added.message}, unless the base type of the message at the base is ${[...meanings].join(" or ")}; the sources do not tell, so check it by hand`,
+          }),
       scope,
       subject: `${name}.${property.name}`,
       revision: { path: current.path, line: property.line },
@@ -634,6 +719,10 @@ function compareType(
   }
   return changes;
 }
+
+/** Whether the message derives from a type that the base type of the other ref, which may mean several, may be. */
+const derivesFromOne = ({ bases }: LocatedType, meanings: ReadonlySet<string> | undefined) =>
+  [...(meanings ?? [])].some((fullName) => bases?.declared.has(fullName));
 
 function classifyAddedProperty(property: ContractProperty): Pick<ContractChange, "id" | "class" | "message"> {
   const id = "message-property-added";
