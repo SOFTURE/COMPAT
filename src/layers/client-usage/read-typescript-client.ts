@@ -84,7 +84,10 @@ export type Scan = {
 };
 
 export function scan(text: string): Scan {
-  const tokens = tokenize(text, "typescript");
+  return scanTokens(tokenize(text, "typescript"));
+}
+
+export function scanTokens(tokens: Token[]): Scan {
   const match = new Int32Array(tokens.length).fill(-1);
   const block = new Int32Array(tokens.length).fill(-1);
   const paren = new Int32Array(tokens.length).fill(-1);

@@ -58,6 +58,63 @@ describe("findEnumBranches", () => {
     expect(lines(source)).toEqual([1]);
   });
 
+  it.each([
+    ["const icon = ICONS[n.type.toLowerCase()];"],
+    ["const icon = ICONS[n.type?.trim().toLowerCase()];"],
+    ["const icon = ICONS[String(n.type)];"],
+    ["const icon = ICONS[(n.type as NotificationKind)];"],
+    ['const icon = ICONS[n.type ?? "Reminder"];'],
+    ['const { color } = ICONS[n?.type || "Reminder"].style;'],
+    ['const icon = ICONS[n.type.replace("_", "-")];'],
+    ["const icon = ICONS[toKey(n.type, locale)];"],
+    ["const icon = ICONS[list[0].type];"],
+    ["const icon = ICONS[load().type];"],
+    ['const icon = ICONS[n["type"]];'],
+  ])("finds the index access %s", (source) => {
+    expect(lines(source)).toEqual([1]);
+  });
+
+  it.each([
+    ['if ((n.type ?? "Other") === "Reminder") {}'],
+    ['if ("reminder" === (n.type || "other").toLowerCase()) {}'],
+    ['if (n.type.trim().toLowerCase() === "reminder") {}'],
+    ['if (normalize(n.type, "en") === "reminder") {}'],
+    ['if (n["type"] === "Reminder") {}'],
+    ['if (n.type + "" === "Reminder") {}'],
+    ["if (key === toKey(NotificationType.Reminder)) {}"],
+  ])("finds the comparison %s", (source) => {
+    expect(lines(source)).toEqual([1]);
+  });
+
+  it("ignores an operand or index whose value is a member read at the end", () => {
+    expect(
+      lines(
+        "if (load(n.type).id === id) {}",
+        "if (rows.filter((row) => row.type).length === 0) {}",
+        "if (n.type.trim().length === 0) {}",
+        "const row = rows[byType(n.type).index];",
+        "const first = rows[String(n.type).length];",
+        'if (load({ type: "a" }) === other) {}',
+      ),
+    ).toEqual([]);
+  });
+
+  it("does not take the code before or after an equality for its operand", () => {
+    expect(
+      lines(
+        "use(n.type)",
+        "a === b",
+        "use(n.type)",
+        "if (n.type) a === b;",
+        "if (a) { use(n.type) }",
+        "!a === b",
+        "const same = a === b ? n.type : other;",
+        "const both = use(n.type) && a === b || use(n.type);",
+        "render(n.type, a === b, n.type);",
+      ),
+    ).toEqual([]);
+  });
+
   it("ignores casts, calls and index accesses of other values", () => {
     expect(
       lines(
