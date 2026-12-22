@@ -562,6 +562,8 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   An object that only collects functions under their own names (`petApi = { listPets, createPet }`, the same behind `export
   default` or as the result of a function) calls none of them. Where the sources or the client do more with it than read a member by its
   name (`run(petApi)`, `{ ...petApi }`, `petApi[name]`), all of them count as called.
+  That does not go for functions written in the object (`{ listPets: () => ... }`): once the sources read one of them by its name, the
+  others count as called only by theirs, also where the sources hand the object on (`Object.values(petApi)`).
   Where some source reads a member that may be a client function by a key (`api[name]()`, or `api[name]` and a module or
   an object of the client handed on whole), a string with the name of a client function (`useApi("listPets")`) counts as
   its name, in every source. In a file that is no script (`.vue`, `.html`), so does a name in an attribute that holds
