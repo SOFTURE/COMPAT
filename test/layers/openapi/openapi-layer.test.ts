@@ -218,7 +218,14 @@ describe("openapi layer", () => {
       .split("\n")
       .map((line) => JSON.parse(line) as string[]);
     const changelog = calls.find((args) => args[0] === "changelog") ?? [];
-    expect(changelog.slice(0, 5)).toEqual(["changelog", "--flatten-allof", "--format", "json", "--"]);
+    expect(changelog.slice(0, 6)).toEqual([
+      "changelog",
+      "--flatten-allof",
+      "--flatten-params",
+      "--format",
+      "json",
+      "--",
+    ]);
   });
 
   it("reports an API added in the revision as safe", async () => {

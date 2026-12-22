@@ -162,3 +162,46 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))(
     });
   },
 );
+
+describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on spec shapes oasdiff plays down", () => {
+  type Schema = Record<string, unknown>;
+
+  /** The finding ids and classes between two specs that differ as given. */
+  async function compare(base: Schema, revision: Schema): Promise<string[]> {
+    const document = (parts: Schema) =>
+      JSON.stringify({ openapi: "3.0.3", info: { title: "t", version: "1" }, ...parts });
+    const shapes = createRepo([
+      { files: { "api.json": document(base) }, tag: "2.2.4" },
+      { files: { "api.json": document(revision) }, tag: "2.3.4" },
+    ]);
+    try {
+      const api = { name: "pets", source: { kind: "file", path: "api.json" } };
+      writeRepoFile(
+        shapes,
+        "c.json",
+        JSON.stringify({ layers: { openapi: { apis: [api], oasdiff: { path: oasdiff ?? "oasdiff" } } } }),
+      );
+      const run = createIo(shapes.dir);
+      await main(check("c.json", "--format", "json"), run.io);
+      const [layer] = JSON.parse(run.stdout()).layers;
+      expect(layer.status).toBe("ran");
+      return layer.findings.map((finding: { id: string; class: string }) => `${finding.id} ${finding.class}`);
+    } finally {
+      shapes.cleanup();
+    }
+  }
+
+  it("reports a changed parameter that is declared for the whole path", async () => {
+    const paths = (type: string) => ({
+      paths: {
+        "/pets/{petId}": {
+          parameters: [{ name: "petId", in: "path", required: true, schema: { type } }],
+          get: { responses: { "200": { description: "ok" } } },
+        },
+      },
+    });
+    expect(await compare(paths("string"), paths("integer"))).toEqual([
+      "request-parameter-type-changed breaking",
+    ]);
+  });
+});

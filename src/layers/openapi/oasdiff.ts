@@ -15,6 +15,8 @@ export const oasdiffChangeSchema = z.looseObject({
   operation: z.string().optional(),
   path: z.string().optional(),
   section: z.string().optional(),
+  /** Why oasdiff lowered the level: `all-of-not-flattened` when the change is inside an `allOf`. */
+  disclaimers: z.array(z.string()).optional(),
   baseSource: sourceSchema.optional(),
   revisionSource: sourceSchema.optional(),
 });
@@ -101,6 +103,8 @@ export async function runOasdiffChangelog(options: {
   const args = [
     "changelog",
     ...(options.args ?? []),
+    // Without it oasdiff ignores most changes of parameters declared for a whole path.
+    "--flatten-params",
     ...(options.isCrossVersion ? ["--auto-upgrade"] : []),
     "--format",
     "json",
