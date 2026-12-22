@@ -34,6 +34,8 @@ export type ClientRefUsage = {
   sourceIdentifiers?: Set<string>;
   /** The client's own sources; `undefined` when none are configured. */
   sources?: SourceFile[];
+  /** Packages this ref installs from a registry; `undefined` when its manifests do not tell. */
+  installedPackages?: ReadonlySet<string> | undefined;
   /** Branch sites in the client's own sources per enum branch target key; `undefined` without sources. */
   branches?: Map<string, { path: string; line: number }[]>;
   /** Set for a client deployed with the server: this ref only runs in tabs opened before the deploy. */
@@ -125,6 +127,7 @@ export function findAlwaysSent(
     memberPath,
     clientTypes: usage.model.types,
     clientLiteralTypes: usage.model.literalTypes,
+    installedPackages: usage.installedPackages,
   });
   return sites.ok ? ok({ by: "call-sites", sites: sites.value }) : sites;
 }

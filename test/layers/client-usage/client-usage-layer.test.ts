@@ -17,6 +17,9 @@ const MEDICATION_CLIENT = [
   "",
 ].join("\n");
 
+const SYNC = (specifier: string) =>
+  `import { User } from "${specifier}";\nexport const sync = (user: User) =>\n  addMedication({ daysOfWeek: user.days }, user.petId);\n`;
+
 let repo: TestRepo;
 
 beforeAll(() => {
@@ -61,6 +64,17 @@ beforeAll(() => {
       },
       tag: "app-7",
     },
+    {
+      files: {
+        "app/client.ts": `${MEDICATION_CLIENT}export interface User { days: DayOfWeek[] }\n`,
+        "app/screens/medications.ts": SYNC("firebase/auth"),
+        "package.json":
+          '{ "name": "@acme/app", "dependencies": { "firebase": "^11.0.0", "@acme/api": "*" } }',
+        "packages/api/package.json": '{ "name": "@acme/api" }',
+      },
+      tag: "app-8",
+    },
+    { files: { "app/screens/medications.ts": SYNC("@acme/api") }, tag: "app-9" },
   ]);
 });
 afterAll(() => repo.cleanup());
@@ -430,6 +444,15 @@ describe("client-usage layer with call sites (issue #75)", () => {
       path: "app/screens/medications.ts",
       line: 2,
     });
+  });
+
+  it("tells a type of an installed package from one of a package of the repository", async () => {
+    const refine = async (ref: string) =>
+      (await run({ refs: [ref], sources: ["app/screens/**/*.ts"] }, [notNullable])).revisions?.[0]?.finding;
+    const installed = await refine("app-8");
+    expect(installed?.class).toBe("breaking");
+    expect(installed?.message).toContain("cannot prove user.days non-null at app/screens/medications.ts:3");
+    expect((await refine("app-9"))?.class).toBe("safe");
   });
 
   it("leaves out the generated client a sources glob matches and says so (issue #82)", async () => {

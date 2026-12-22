@@ -437,6 +437,56 @@ const save = (form: Form) => client.postMedication({ daysOfWeek: form.days });`;
       );
     });
 
+    describe("a type of an installed package with the name of a client type", () => {
+      const email = { isOptional: false, isNullable: false, valueTypes: ["string"], line: 1 };
+      const clientTypes = new Map([["User", new Map([["email", email]])]]);
+      const installedPackages = new Set(["firebase", "@supabase/supabase-js", "@types/passport"]);
+      const prove = (head: string, installed: ReadonlySet<string> | undefined, ...others: SourceFile[]) => {
+        const text = `${head}\nconst sync = (user: User) => client.postMedication({ daysOfWeek: user.email });`;
+        const sources = [source(text), ...others];
+        return findSentLiterals({ ...QUERY, clientTypes, sources, installedPackages: installed });
+      };
+
+      it.each([
+        ['import { User } from "firebase/auth";'],
+        ['import { type User, createClient } from "@supabase/supabase-js";'],
+        ['import auth, { Account as User } from "firebase/auth";'],
+        ['import type User from "passport";'],
+      ])("stops after %s", (head) => {
+        expect(prove(head, installedPackages)).toEqual(stop("cannot prove user.email non-null", 2));
+      });
+
+      it.each([
+        ['import { User } from "./client";'],
+        ['import { User } from "@/api/client";'],
+        ['import { User } from "@acme/api-client";'],
+        ['import { User } from "api/client";'],
+        ['import { User as Account } from "firebase/auth";\nimport { User } from "../client";'],
+      ])("still proves the client's own type after %s", (head) => {
+        expect(prove(head, installedPackages).ok).toBe(true);
+      });
+
+      it("takes every bare import for a package when the manifests do not tell", () => {
+        expect(prove('import { User } from "@acme/api-client";', undefined).ok).toBe(false);
+        expect(prove('import { User } from "@/client";', undefined).ok).toBe(true);
+      });
+
+      it("stops when the type reaches the call through a type or an export of another file", () => {
+        const props = source(
+          'import { User } from "firebase/auth";\nexport interface Props { user: User; label: string }',
+          "app/props.ts",
+        );
+        const save = (value: string) =>
+          source(`const save = (p: Props) => client.postMedication({ daysOfWeek: ${value} });`);
+        const query = { ...QUERY, clientTypes, installedPackages };
+        expect(findSentLiterals({ ...query, sources: [props, save("p.user.email")] }).ok).toBe(false);
+        expect(findSentLiterals({ ...query, sources: [props, save("p.user")] }).ok).toBe(false);
+        expect(findSentLiterals({ ...query, sources: [props, save("p.label")] }).ok).toBe(true);
+        const passedOn = source('export type { User } from "firebase/auth";', "app/types.ts");
+        expect(prove('import { User } from "./types";', installedPackages, passedOn).ok).toBe(false);
+      });
+    });
+
     it("stops on the client function imported under another name", () => {
       const direct = source(`client.postMedication({ daysOfWeek: [] });`);
       const renamed = source(

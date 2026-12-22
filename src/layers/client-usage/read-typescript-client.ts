@@ -392,7 +392,7 @@ type TypeShape = {
 const ARRAY_TYPES = new Set(["Array", "ReadonlyArray"]);
 
 /** Stands for a type the reader does not read: no type has this name, so it proves nothing. */
-const UNREAD_TYPE = "?";
+export const UNREAD_TYPE = "?";
 
 /** The parts of a type at a top-level `|` or `&`; brackets and type arguments keep their own. */
 function splitType(tokens: Token[], separator: "|" | "&"): Token[][] {

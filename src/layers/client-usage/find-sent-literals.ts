@@ -1,5 +1,6 @@
 import { err, ok, type Result } from "../../result.js";
 import type { Token } from "../persisted-enums/tokenize.js";
+import { readExternalNames } from "./external-packages.js";
 import {
   isPunctuation,
   readDeclaredTypeNames,
@@ -10,6 +11,7 @@ import {
   type Scan,
   scan,
   type TypeMember,
+  UNREAD_TYPE,
 } from "./read-typescript-client.js";
 import { readZodTypes } from "./read-zod-types.js";
 
@@ -34,6 +36,8 @@ type SentQuery = {
   clientTypes: Map<string, Map<string, TypeMember>>;
   /** Enums and unions of literals of the generated client; the sources' own are added. */
   clientLiteralTypes: ReadonlySet<string>;
+  /** Packages installed from a registry; without them every import of a bare name counts as one. */
+  installedPackages?: ReadonlySet<string> | undefined;
 };
 
 /** `hidden`: words that also occur where the scan read no code, so a use of them may be missing from it. */
@@ -47,6 +51,8 @@ type Context = {
   types: Types;
   /** Enums and unions of literals: named types that never hold `null` or `undefined`; as `types`, without doubles. */
   literalTypes: Set<string>;
+  /** By file path, the names it imports from installed packages: never the type of that name known here. */
+  externalNames: Map<string, ReadonlySet<string>>;
   /** Names whose declarations are being read, as `<path>\0<name>`: two that lead to each other prove nothing. */
   visiting: Set<string>;
 };
@@ -91,19 +97,25 @@ function scanSources(sources: readonly SourceFile[]): File[] {
   return files;
 }
 
-type CachedContext = Pick<SentQuery, "clientTypes" | "clientLiteralTypes"> & { context: Context };
+type CachedContext = Pick<SentQuery, "clientTypes" | "clientLiteralTypes" | "installedPackages"> & {
+  context: Context;
+};
 
 /** The last context per sources: one client ref asks for many properties of the same generated client. */
 const contexts = new WeakMap<readonly SourceFile[], CachedContext>();
 
 function getContext(query: SentQuery): Context {
-  const { sources, clientTypes, clientLiteralTypes } = query;
+  const { sources, clientTypes, clientLiteralTypes, installedPackages } = query;
   const cached = contexts.get(sources);
-  if (cached?.clientTypes === clientTypes && cached.clientLiteralTypes === clientLiteralTypes) {
+  if (
+    cached?.clientTypes === clientTypes &&
+    cached.clientLiteralTypes === clientLiteralTypes &&
+    cached.installedPackages === installedPackages
+  ) {
     return cached.context;
   }
   const context = readContext(query);
-  contexts.set(sources, { clientTypes, clientLiteralTypes, context });
+  contexts.set(sources, { clientTypes, clientLiteralTypes, installedPackages, context });
   return context;
 }
 
@@ -111,19 +123,48 @@ function getContext(query: SentQuery): Context {
 function readContext(query: SentQuery): Context {
   const files = scanSources(query.sources);
   const types = new Map(query.clientTypes);
+  const externalNames = new Map<string, ReadonlySet<string>>();
+  const passedOn = new Set<string>();
   for (const file of files) {
-    for (const [name, members] of readTypes(file.s)) if (!types.has(name)) types.set(name, members);
+    const { imported, exported } = readExternalNames(file.s, query.installedPackages);
+    externalNames.set(file.path, imported);
+    for (const name of exported) passedOn.add(name);
+    for (const [name, members] of readTypes(file.s)) {
+      if (!types.has(name)) types.set(name, hideExternalTypes(members, imported));
+    }
   }
   for (const [name, members] of readZodTypes(files.map((file) => file.s))) {
     if (!types.has(name)) types.set(name, members);
   }
   const literalTypes = new Set(query.clientLiteralTypes);
   for (const file of files) for (const name of readLiteralTypes(file.s)) literalTypes.add(name);
-  for (const name of findAmbiguousTypeNames(files, query)) {
+  for (const name of [...findAmbiguousTypeNames(files, query), ...passedOn]) {
     types.delete(name);
     literalTypes.delete(name);
   }
-  return { files, types, literalTypes, visiting: new Set() };
+  return { files, types, literalTypes, externalNames, visiting: new Set() };
+}
+
+/** The members, with every type a package declares read as one nobody knows. */
+function hideExternalTypes(
+  members: Map<string, TypeMember>,
+  external: ReadonlySet<string>,
+): Map<string, TypeMember> {
+  return new Map(
+    [...members].map(([name, member]) => {
+      const isExternal = member.valueTypes.some((type) => external.has(type));
+      const { typeName, ...rest } = member;
+      const isNamed = typeName !== undefined && !external.has(typeName);
+      return [
+        name,
+        {
+          ...rest,
+          ...(isNamed ? { typeName } : {}),
+          ...(isExternal ? { valueTypes: [UNREAD_TYPE] } : {}),
+        },
+      ];
+    }),
+  );
 }
 
 /**
@@ -869,6 +910,7 @@ function readDeclarations(context: Context, file: File, name: string): Declarati
     if (isIdentifier(token, name) && isUntypedBinding(file, index))
       declarations.push({ isNonNullish: false });
   });
+  const external = context.externalNames.get(file.path) ?? new Set();
   const fromAnnotation = (start: number, end: number, isOptional: boolean): Declaration => {
     const shape = readTypeShape(tokens.slice(start, end));
     const declaration: Declaration = {
@@ -876,9 +918,10 @@ function readDeclarations(context: Context, file: File, name: string): Declarati
         !isOptional &&
         !shape.isNullable &&
         !shape.isUndefinable &&
+        !shape.valueTypes.some((type) => external.has(type)) &&
         isNonNullishType(context, shape.valueTypes),
     };
-    if (shape.typeName !== undefined) declaration.typeName = shape.typeName;
+    if (shape.typeName !== undefined && !external.has(shape.typeName)) declaration.typeName = shape.typeName;
     return declaration;
   };
   for (let index = 0; index < tokens.length; index++) {
