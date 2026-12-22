@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { globSchema } from "../../git/glob.js";
 import { FINDING_CLASSES } from "../../model/finding.js";
 
 export const DEPENDENCY_FINDING_IDS = [
@@ -24,13 +25,13 @@ export const NPM_SECTIONS = [
 
 export type NpmSection = (typeof NPM_SECTIONS)[number];
 
-const globs = z.array(z.string().min(1)).min(1);
+const globs = z.array(globSchema).min(1);
 
 /** Whether lockfiles next to the manifests are read; `false` compares the declared versions only. */
 const lockfiles = z.boolean().default(true);
 
 /** A package name or a glob over names (`SOFTURE.*`, `@softure-ai/*`); matched case-insensitively. */
-const namePattern = z.string().min(1);
+const namePattern = globSchema;
 
 export const dependencySourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("nuget"), files: globs.default(DEFAULT_NUGET_FILES), lockfiles }),

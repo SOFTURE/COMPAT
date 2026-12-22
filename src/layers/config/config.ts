@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { globSchema } from "../../git/glob.js";
 import { FINDING_CLASSES } from "../../model/finding.js";
 import { CONFIG_FINDING_IDS } from "./classify.js";
 import { COMMENT_STYLES } from "./comments.js";
@@ -12,7 +13,7 @@ export const DEFAULT_DOTENV_FILES = ["**/.env.{example,sample,template,dist}", "
 
 const sourceName = z.string().regex(/^[A-Za-z0-9._-]+$/, "use letters, digits, '.', '_' or '-'");
 
-const globs = z.array(z.string().min(1)).min(1);
+const globs = z.array(globSchema).min(1);
 
 /** A compiled pattern and the names of its named groups. */
 type CompiledPattern = { regex: RegExp; groups: ReadonlySet<string> };

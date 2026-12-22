@@ -86,6 +86,27 @@ const DEPLOY_REPO: Record<string, string> = {
 };
 
 describe("softure-compat init", () => {
+  it("reads a deploy file with a very long unbroken token in the time its size takes", async () => {
+    // Looking for a compose reference from every character of the token would take far longer than the test timeout.
+    const token = "a".repeat(1_000_000);
+    const repo = repoWith({
+      "APP/docker-compose.yml": "services:\n  api:\n    image: api\n",
+      "LOCAL/docker-compose.yml": "services:\n  db:\n    image: postgres\n",
+      ".github/workflows/deploy.yml": [
+        "jobs:",
+        "  deploy:",
+        "    steps:",
+        `      - run: echo ${token}`,
+        "      - run: docker compose -f APP/docker-compose.yml up -d",
+        "",
+      ].join("\n"),
+    });
+    const { exitCode, written, stderr } = await init(repo);
+    expect(exitCode).toBe(0);
+    expect(written?.layers.config?.sources).toEqual([{ kind: "compose", files: ["APP/docker-compose.yml"] }]);
+    expect(stderr).toContain("compose files the deploy does not use LOCAL/docker-compose.yml");
+  });
+
   it("writes every layer disabled with an example when nothing is detected, and the file is a valid config", async () => {
     const repo = repoWith({ "README.md": "# app\n" });
     const { exitCode, written, stderr } = await init(repo);

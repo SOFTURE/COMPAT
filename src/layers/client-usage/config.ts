@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { globSchema } from "../../git/glob.js";
 import { refListSchema } from "../../resolve/ref-list.js";
 
 export const CLIENT_USAGE_LAYER = "client-usage";
@@ -21,7 +22,7 @@ export const clientSchema = z.strictObject({
   refs: refListSchema,
   generatedClient: generatedClientSchema,
   /** Globs of the client's own code; when set, an operation counts as called only if its function is referenced there. */
-  sources: z.array(z.string().min(1)).min(1).optional(),
+  sources: z.array(globSchema).min(1).optional(),
   /** `"revision"` for a client deployed with the server: after the deploy only stale tabs run the `refs` builds. */
   deployedWith: z.literal("revision").optional(),
 });

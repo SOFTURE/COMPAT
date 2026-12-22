@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { globSchema } from "../../git/glob.js";
 
 export const RESULTS_KINDS = ["junit", "trx"] as const;
 
@@ -39,7 +40,7 @@ const portUrl = z
     "must be an http(s) URL; '{port}' is allowed",
   );
 
-const globs = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]);
+const globs = z.union([globSchema, z.array(globSchema).min(1)]);
 
 const startCommandSchema = z
   .strictObject({

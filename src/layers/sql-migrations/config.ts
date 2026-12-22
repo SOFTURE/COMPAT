@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { globSchema } from "../../git/glob.js";
 import { SQL_DIALECTS } from "../../sql/statements.js";
 import { ACCEPT_BASES } from "./classify.js";
 import { preconditionsSchema } from "./preconditions.js";
@@ -23,9 +24,7 @@ const filePath = z
   .refine(isRelative, "must be a relative path")
   .refine(hasNoParent, "must not contain '..'");
 
-const glob = z
-  .string()
-  .min(1)
+const glob = globSchema
   .refine(isRelative, "must be a relative glob")
   .refine(hasNoParent, "must not contain '..'");
 

@@ -1,13 +1,12 @@
 import { z } from "zod";
+import { globSchema } from "../../git/glob.js";
 import { SQL_DIALECTS } from "../../sql/statements.js";
 
 const isRelative = (path: string) => !path.startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(path);
 const hasNoParent = (path: string) => !path.split(/[\\/]/).includes("..");
 
 /** A repository-relative glob; a plain path is a glob that matches one file. */
-const glob = z
-  .string()
-  .min(1)
+const glob = globSchema
   .refine(isRelative, "must be a relative path or glob")
   .refine(hasNoParent, "must not contain '..'");
 

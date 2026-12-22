@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { globSchema } from "../../git/glob.js";
 
 export const OUTBOUND_LAYER = "outbound";
 
@@ -47,7 +48,7 @@ export const targetSourceSchema = z
   .strictObject({
     name,
     /** Files that declare outbound targets, read at the base and the revision. */
-    files: z.array(z.string().min(1)).min(1),
+    files: z.array(globSchema).min(1),
     /** Regex whose named groups `host` and `path` capture one target; at least one of them. */
     pattern: z.string().min(1),
     flags,
@@ -61,7 +62,7 @@ export const targetSourceSchema = z
      * Where `service` is looked up. Defaults to the files of the `config` layer's `compose` sources, so a local-dev
      * compose never counts as the deploy; to `DEFAULT_COMPOSE_FILES` only without one.
      */
-    composeFiles: z.array(z.string().min(1)).min(1).optional(),
+    composeFiles: z.array(globSchema).min(1).optional(),
   })
   .superRefine((source, context) => {
     // A flags issue is already reported; compiling with them would only repeat it.
@@ -99,7 +100,7 @@ export type TargetSource = z.infer<typeof targetSourceSchema>;
 
 export const outboundAcceptSchema = z.strictObject({
   /** A target or a glob over targets (`maps.googleapis.com/maps/api/**`). */
-  target: z.string().min(1),
+  target: globSchema,
   reason: z.string().min(1),
 });
 

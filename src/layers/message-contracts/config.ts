@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { globSchema } from "../../git/glob.js";
 import { COMMENT_STYLES } from "../config/comments.js";
 import { ENUM_STORAGES } from "../persisted-enums/compare-enums.js";
 import { ENUM_CHANGE_IDS } from "../persisted-enums/config.js";
@@ -26,7 +27,7 @@ export const MESSAGE_CONTRACT_FINDING_IDS = [...MESSAGE_CHANGE_IDS, ...ENUM_CHAN
 
 const sourceName = z.string().regex(/^[A-Za-z0-9._-]+$/, "use letters, digits, '.', '_' or '-'");
 
-const globs = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]);
+const globs = z.union([globSchema, z.array(globSchema).min(1)]);
 
 /** Compiles a queue pattern, or returns why it cannot be used. */
 export function compileQueuePattern(pattern: string, flags: string): { regex: RegExp } | { error: string } {

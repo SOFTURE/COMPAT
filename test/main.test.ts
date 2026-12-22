@@ -41,6 +41,28 @@ describe("main", () => {
     expect(run.stderr()).toContain("Usage:");
   });
 
+  it("returns 2 for a config whose glob has a brace that is never closed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "softure-compat-main-"));
+    try {
+      writeFileSync(
+        join(dir, "compat.config.json"),
+        JSON.stringify({
+          layers: {
+            seed: { sources: [{ name: "db", dialect: "postgres", files: ["db/{seed,data/*.sql"] }] },
+          },
+        }),
+      );
+      const run = createIo(dir);
+      expect(await main(["check", "--base", "a", "--revision", "b"], run.io)).toBe(2);
+      expect(run.stderr()).toContain(
+        "layers.seed.sources.0.files.0: is not a valid glob: a '{' is never closed",
+      );
+      expect(run.stdout()).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("asks for a base ref after reading the config when neither --base nor check.base sets it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "softure-compat-main-"));
     try {
