@@ -258,6 +258,14 @@ describe("behaviour layer", () => {
       expect(layer.notes).toContain("baseline: all 1 test(s) pass against the 2.2.4 stack, 1 skipped");
     });
 
+    it("does not take a failed test that a retry skipped for one that passed", async () => {
+      const failedThenSkipped = `if [ -e again ]; then ${junit(FAILED + SKIPPED)}; else touch again; ${junit(PASSED + SKIPPED.replace("<skipped/>", '<failure message="broke"/>'))}; fi; exit 1`;
+      const { exitCode, layer } = await check({ test: { ...TEST, run: failedThenSkipped }, retries: 1 });
+      expect(exitCode).toBe(1);
+      expect(layer.findings.map((finding: { subject: string }) => finding.subject)).toEqual(["A.later"]);
+      expect(layer.notes.join("\n")).not.toContain("passed on a retry");
+    });
+
     it("fails the layer when every test case was skipped", async () => {
       const { exitCode, layer } = await check({ test: { ...TEST, run: junit(SKIPPED + SKIPPED_TOO) } });
       expect(exitCode).toBe(1);

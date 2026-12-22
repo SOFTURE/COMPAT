@@ -396,7 +396,8 @@ async function runTests(
     } else {
       for (const name of [...failing.keys()]) {
         const rerun = byName.get(name);
-        if (rerun === undefined) continue; // Not run again: the first failure stands.
+        // Not run again, or skipped (an earlier step failed this time): the first failure stands.
+        if (rerun === undefined || rerun.outcome === "skipped") continue;
         if (rerun.outcome === "failed") failing.set(name, rerun);
         else {
           failing.delete(name);
