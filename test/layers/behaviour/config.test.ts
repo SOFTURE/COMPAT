@@ -55,6 +55,19 @@ describe("behaviour config", () => {
   });
 });
 
+describe("baseline", () => {
+  const test = { run: "npm test", results: { kind: "junit", path: "r.xml" } };
+
+  it("needs a stack that the layer starts", () => {
+    expect(behaviourConfigSchema.safeParse({ start: { run: "x" }, test, baseline: true }).success).toBe(true);
+    const parsed = behaviourConfigSchema.safeParse({ test, baseline: true });
+    expect(parsed.error?.issues[0]).toMatchObject({
+      path: ["baseline"],
+      message: expect.stringContaining("needs start"),
+    });
+  });
+});
+
 describe("matchesTestPattern", () => {
   it.each([
     ['Parser.reads "a\nb"', "Parser.*", true],

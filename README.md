@@ -1373,7 +1373,7 @@ materialized tree of its side.
 | `stop` | `{ side?, run, timeoutSeconds? }`, optional; `side` defaults to `revision`, timeout to 600 s. It always runs, also after a failed `start`, a test timeout or unreadable results; when the CLI is interrupted (SIGINT, SIGTERM) it, or a `stop` that already runs, gets up to 7 seconds before the CLI exits |
 | `collect` | `{ side?, run, timeoutSeconds? }`, optional: runs after a failed `start`, a failed test command or failing tests and **before** `stop`, so what only the running stack holds (container logs) survives the teardown; `side` defaults to the side `stop` runs at, timeout to 300 s. Its output is saved as a log; a failed `collect` is a note and does not fail the layer |
 | `retries` | 0 (default) to 5: the test command reruns while tests fail; a test that passes in any attempt passes, with a note |
-| `baseline` | `true` runs a whole cycle with every command at the test side first (base tests against the base stack); tests failing there are not reported |
+| `baseline` | `true` runs a whole cycle with every command at the test side first (base tests against the base stack); tests failing there are not reported. Needs `start`: a stack started outside the tool is the same one in both cycles |
 | `accept[]` | `{ test, reason }`; `test` is the full test name, `*` matches any run of characters |
 
 Every command runs through the shell with `COMPAT_SIDE`, `COMPAT_REF` and `COMPAT_COMMIT` of its own tree and

@@ -242,7 +242,11 @@ describe("behaviour layer", () => {
     });
 
     it("fails the layer in the baseline cycle by the same rule", async () => {
-      const { layer } = await check({ test: { ...TEST, run: `${junit(PASSED)}; exit 3` }, baseline: true });
+      const { layer } = await check({
+        start: START,
+        test: { ...TEST, run: `${junit(PASSED)}; exit 3` },
+        baseline: true,
+      });
       expect(layer.status).toBe("failed");
       expect(layer.error).toContain(
         "baseline: test command at base (2.2.4) exited 3 although no test case in results/*.xml failed, so the run is incomplete",
@@ -278,7 +282,11 @@ describe("behaviour layer", () => {
 
   describe("skipped test cases", () => {
     it("does not count them as tests that ran, in the check and in the baseline", async () => {
-      const { layer } = await check({ test: { ...TEST, run: junit(PASSED + SKIPPED) }, baseline: true });
+      const { layer } = await check({
+        start: START,
+        test: { ...TEST, run: junit(PASSED + SKIPPED) },
+        baseline: true,
+      });
       expect(layer.status).toBe("ran");
       expect(layer.notes).toContain(
         "1 test(s) from base (2.2.4) ran against the revision (2.3.4) stack, 0 failed, 1 skipped",
