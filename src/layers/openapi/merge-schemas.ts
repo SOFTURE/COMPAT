@@ -38,11 +38,21 @@ export function isConstraining(schema: Schema): boolean {
 }
 
 /** Whether a schema says which values are allowed at all; `maxLength` alone says nothing about `null`. */
-const isTyped = ({ type, enum: values }: Schema) => type !== undefined || values !== undefined;
+const isTyped = (schema: Schema) => schema.type !== undefined || listValues(schema) !== undefined;
+
+/** The values a schema lists; `const` (OpenAPI 3.1) lists one. */
+const listValues = ({ enum: values, const: value }: Schema): unknown[] | undefined =>
+  Array.isArray(values) ? values : value === undefined ? undefined : [value];
+
+/** Whether `null` is the only value a schema allows. */
+export function isNullOnly(schema: Schema): boolean {
+  const values = listValues(schema);
+  return schema.type === "null" || (values?.length === 1 && values[0] === null);
+}
 
 export function allowsNull(schema: Schema): boolean {
   if (schema.nullable === true || toList(schema.type).includes("null")) return true;
-  return schema.type === undefined && Array.isArray(schema.enum) && schema.enum.includes(null);
+  return schema.type === undefined && listValues(schema)?.includes(null) === true;
 }
 
 /** Merges schemas without `$ref`, `allOf`, `oneOf` and `anyOf`; `undefined` when two of them cannot be combined. */
@@ -66,11 +76,30 @@ export function mergeSchemas(schemas: Schema[]): MergedSchema | undefined {
     }
   }
   const { keywords } = merged;
-  if (keywords.type === undefined) {
+  if (schemas.some(isNullOnly)) {
+    if (keywords.type !== undefined && !merged.isNullable) return undefined;
+    keywords.type = "null";
+  } else if (keywords.type === undefined) {
     const type = inferType(merged);
     if (type !== undefined) keywords.type = type;
   }
-  return merged;
+  return { ...merged, keywords: normalizeContent(keywords) };
+}
+
+/** Whether a merged schema allows any value, apart from what it says about `null`. */
+export const isAnyValue = ({ keywords, properties, required, items, values }: MergedSchema): boolean =>
+  !isConstraining(keywords) && properties.size + required.size + items.length + values.length === 0;
+
+/** Bytes in a string: `contentMediaType` and `contentEncoding` (3.1) as the `format` that says the same (3.0). */
+function normalizeContent(keywords: Schema): Schema {
+  if (keywords.type !== "string") return keywords;
+  const { contentMediaType, contentEncoding, format, ...rest } = keywords;
+  const isFormat = (name: string) => format === undefined || format === name;
+  if (contentEncoding === "base64" && isFormat("byte"))
+    return { ...rest, format: "byte", ...(contentMediaType === undefined ? {} : { contentMediaType }) };
+  if (contentMediaType === "application/octet-stream" && contentEncoding === undefined && isFormat("binary"))
+    return { ...rest, format: "binary" };
+  return keywords;
 }
 
 /** `exclusiveMinimum: true` beside `minimum: 1` (OpenAPI 3.0) as `exclusiveMinimum: 1` (3.1). */
@@ -125,12 +154,14 @@ function addKeyword(merged: MergedSchema, keyword: string, value: unknown): bool
       return true;
     case "additionalProperties":
       // oasdiff does not compare whether an object is closed, and closed parts of one type exclude each other.
-      if (typeof value !== "boolean") values.push(value);
+      if (value !== false) values.push(value);
       return true;
     case "type":
       return addType(keywords, value);
     case "enum":
       return addEnum(keywords, value);
+    case "const":
+      return addEnum(keywords, [value]);
   }
   const known = keywords[keyword];
   if (known === undefined || isDocumentation(keyword)) keywords[keyword] = known ?? value;
@@ -170,7 +201,7 @@ function addEnum(keywords: Schema, value: unknown): boolean {
 }
 
 function inferType({ keywords, properties, required, items, values }: MergedSchema): string | undefined {
-  if (properties.size > 0 || required.size > 0 || values.length > 0) return "object";
+  if (properties.size > 0 || required.size > 0 || values.some((value) => value !== true)) return "object";
   if (items.length > 0) return "array";
   const listed = Array.isArray(keywords.enum) ? keywords.enum : [];
   return listed.length > 0 && listed.every((item) => typeof item === "string") ? "string" : undefined;

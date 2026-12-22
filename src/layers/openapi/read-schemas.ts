@@ -2,6 +2,7 @@ import { findHierarchies, type Member } from "./hierarchies.js";
 import {
   allowsNull,
   isConstraining,
+  isNullOnly,
   type MergedSchema,
   mergeSchemas,
   pickAnnotations,
@@ -69,7 +70,7 @@ const COMPOSITION = ["allOf", ...UNION];
 /** What a schema may say beside one reference to be only a nullable reference. */
 const WRAPPER_WORDS = new Set(["nullable", "title", "description"]);
 
-const isNullType = (schema: unknown) => isRecord(schema) && schema.type === "null";
+const isNullType = (schema: unknown) => isRecord(schema) && isNullOnly(schema);
 
 /** Reads the types of one document. */
 export function createSchemaReader(document: SchemaDocument): SchemaReader {
