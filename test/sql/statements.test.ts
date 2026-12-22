@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  createLineIndex,
   findClosingParen,
-  getLineAt,
   maskComments,
   maskLiterals,
   splitStatements,
@@ -174,6 +174,7 @@ describe("splitTopLevel", () => {
       "(\"x,y\", N'it''s, ok')",
     ]);
     expect(splitTopLevel("[a,b], c", "sqlserver")).toEqual(["[a,b]", "c"]);
+    expect(splitTopLevel("ARRAY['a', 'b']::text[], 2", "postgres")).toEqual(["ARRAY['a', 'b']::text[]", "2"]);
     expect(splitTopLevel("", "postgres")).toEqual([]);
   });
 });
@@ -189,9 +190,9 @@ describe("findClosingParen", () => {
   });
 });
 
-describe("getLineAt", () => {
+describe("createLineIndex", () => {
   it("counts lines from 1", () => {
-    expect(getLineAt("a\nb\nc", 0)).toBe(1);
-    expect(getLineAt("a\nb\nc", 4)).toBe(3);
+    expect(createLineIndex("a\nb\nc")(0)).toBe(1);
+    expect(createLineIndex("a\nb\nc")(4)).toBe(3);
   });
 });

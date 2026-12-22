@@ -203,11 +203,6 @@ export function createLineIndex(text: string): (offset: number) => number {
   };
 }
 
-/** 1-based line number of `offset` in `text`. */
-export function getLineAt(text: string, offset: number): number {
-  return createLineIndex(text)(offset);
-}
-
 /** Sorted offsets of `char` where it is code. */
 function getCodeOffsets(text: string, ranges: Range[], char: string): number[] {
   const offsets: number[] = [];
@@ -386,8 +381,8 @@ export function splitTsqlLines(statement: SqlStatement): SqlStatement[] {
 }
 
 /**
- * Splits `text` at `separator` where it is outside parentheses, strings, quoted identifiers,
- * comments and dollar quotes. Used for column lists, `VALUES` tuples and `ALTER TABLE` actions.
+ * Splits `text` at `separator` where it is outside parentheses, the brackets of a Postgres array, strings,
+ * quoted identifiers, comments and dollar quotes. Used for column lists, `VALUES` tuples and `ALTER TABLE` actions.
  */
 export function splitTopLevel(text: string, dialect: SqlDialect, separator = ","): string[] {
   const parts: string[] = [];
@@ -397,8 +392,8 @@ export function splitTopLevel(text: string, dialect: SqlDialect, separator = ","
     if (range.kind !== "code") continue;
     for (let index = range.start; index < range.end; index += 1) {
       const char = text[index];
-      if (char === "(") depth += 1;
-      else if (char === ")") depth -= 1;
+      if (char === "(" || char === "[") depth += 1;
+      else if (char === ")" || char === "]") depth -= 1;
       else if (char === separator && depth === 0) {
         parts.push(text.slice(start, index).trim());
         start = index + 1;

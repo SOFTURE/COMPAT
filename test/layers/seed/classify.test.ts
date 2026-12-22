@@ -12,6 +12,7 @@ function classify(
 ) {
   return classifySeedSource({
     sourceName: "db",
+    dialect,
     files: [
       {
         path: "db/seed.sql",
@@ -200,6 +201,49 @@ describe("classifySeedFile: rows", () => {
     ]);
   });
 
+  describe("with a guard on another column than the key", () => {
+    const role = (id: number, code: string, guard = `Code = N'${code}'`) =>
+      `IF NOT EXISTS (SELECT 1 FROM dbo.Roles WHERE ${guard})\n  INSERT INTO dbo.Roles (Id, Code, Kind) VALUES (${id}, '${code}', 1)\n`;
+    it("reports a row whose guard looks in another table as skipped", () => {
+      const other =
+        "IF NOT EXISTS (SELECT 1 FROM dbo.Users WHERE Code = 'b')\n  INSERT INTO dbo.Roles (Id, Code) VALUES (2, 'b')";
+      expect(summary(classify(role(1, "a"), role(1, "a") + other, "sqlserver"))).toEqual([
+        ["row-added-skipped", "needs-action", "db/seed.sql: dbo.Roles"],
+      ]);
+    });
+
+    const added = (guard?: string) =>
+      summary(classify(role(1, "a"), role(1, "a") + role(2, "b", guard), "sqlserver"));
+
+    it("reads a row whose value no base row has as added", () => {
+      expect(added()).toEqual([["row-added", "safe", "db/seed.sql: dbo.Roles"]]);
+      expect(added("Kind = 1 AND Code = 'b'")).toEqual([["row-added", "safe", "db/seed.sql: dbo.Roles"]]);
+    });
+
+    it.each(["Kind = 1", "Code = 'b' OR Kind = 1", "Code = 'c'"])(
+      "reports a row that WHERE %s may keep out as skipped",
+      (guard) => {
+        expect(added(guard)).toEqual([["row-added-skipped", "needs-action", "db/seed.sql: dbo.Roles"]]);
+      },
+    );
+  });
+
+  it("does not speak of duplicate keys for the rows of a T-SQL table variable", () => {
+    const seed = (rows: string) =>
+      `DECLARE @R TABLE (Id int, N nvarchar(9));\nINSERT INTO @R (Id, N) VALUES ${rows};\nMERGE dbo.R AS t USING @R AS s ON t.Id = s.Id\nWHEN NOT MATCHED THEN INSERT (Id, N) VALUES (s.Id, s.N);`;
+    const items = classify(seed("(1, 'a')"), seed("(1, 'a'), (2, 'b')"), "sqlserver");
+    expect(summary(items)).toEqual([["insert-unguarded", "needs-action", "db/seed.sql: @R"]]);
+    expect(items[0]?.finding.message).toBe(
+      "changes or adds 1 row(s) of @R (Id 2), a table only the seed's own session sees: check what the seed does with them in the tables it fills from it",
+    );
+  });
+
+  it("reads the key after an array value", () => {
+    const seed = (name: string) =>
+      `INSERT INTO t (tags, id, n) VALUES (ARRAY['a', 'b'], 1, '${name}') ON CONFLICT (id) DO UPDATE SET n = excluded.n;`;
+    expect(classify(seed("x"), seed("y"))[0]?.finding.message).toContain("changes 1 row(s) of t (id 1)");
+  });
+
   it("lists at most 5 keys and 5 evidence lines", () => {
     const tuples = Array.from({ length: 8 }, (_, index) => `(${index + 10}, 'T', 'b')`);
     const findings = classify(upsert("(1, 'A', 'a')"), upsert("(1, 'A', 'a')", ...tuples));
@@ -265,6 +309,7 @@ describe("classifySeedFile: other statements and files", () => {
       `INSERT INTO t (id, body) VALUES (1, '${body}') ON CONFLICT (id) DO UPDATE SET body = EXCLUDED.body;`;
     const findings = classifySeedSource({
       sourceName: "db",
+      dialect: "postgres",
       files: [
         { path: "db/seed.sql", base: readSeedStatements(row("a"), "postgres"), revision: null },
         { path: "db/seeds/01.sql", base: null, revision: readSeedStatements(row("b"), "postgres") },

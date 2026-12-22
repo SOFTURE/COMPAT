@@ -751,16 +751,19 @@ A table or column name may hold the placeholder of a migration tool: `${schema}`
 `$(Schema)` (sqlcmd). It is kept as written, so `accept` entries name it that way too. A statement of a kind the rules
 know whose name still cannot be read (`ALTER TABLE :schema.users ...`, `EXEC sp_rename @old, @new`) is `unreadable-sql`.
 
-Renaming a view, function, procedure, type, domain or schema is a `drop-object`: the old name is gone. When a later
-statement gives the old name back, it is `object-redefined`. `DROP EXTENSION`, `DETACH PARTITION` and a renamed
-sequence are `unreadable-sql`, because the script does not show whether an old build needs them.
+Renaming a view, function, procedure, aggregate, type, domain, foreign table or schema, or moving one to another
+schema, is a `drop-object`: the old name is gone. When a later statement gives the old name back, it is
+`object-redefined`. `DROP EXTENSION`, `DETACH PARTITION` and a renamed sequence are `unreadable-sql`, because the script
+does not show whether an old build needs them; so are a renamed column of a view and a renamed, dropped or altered
+attribute of a type.
 
 A view, function, type or other object that the new migrations create with a plain `CREATE` gives no finding when they
 change, rename or drop it later: no old build uses it. With `CREATE OR REPLACE` or behind a condition the object may be
 older, so its drop stays `drop-object`; so does the drop of another overload of a new Postgres function.
 
-Statements on a table created by the same set of new migrations are `safe`, unless the base's migrations already left
-that table behind (a guarded `CREATE TABLE` then changes nothing). So are dropping, renaming or changing the type of a
+Statements on a table created by the same set of new migrations (`CREATE TABLE` or `SELECT ... INTO`) are `safe`, unless
+the base's migrations already left that table behind (a guarded `CREATE TABLE` then changes nothing) or the new table
+takes the name of an older one. So are dropping, renaming or changing the type of a
 column that these migrations add, unless the column may be older (`ADD COLUMN IF NOT EXISTS`, an add behind a condition,
 or a name that an older column had); making it NOT NULL keeps its class. A column that these migrations add as NOT
 NULL with a default, and whose default they drop later (`DROP DEFAULT`, or `DROP CONSTRAINT` of the named default in

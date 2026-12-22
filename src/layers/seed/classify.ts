@@ -1,6 +1,14 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import type { Evidence, Finding, FindingClass } from "../../model/finding.js";
-import { IDENTIFIER_PATTERN, NAME_PATTERN, type SqlName, unquoteIdentifier } from "../../sql/identifiers.js";
+import {
+  IDENTIFIER_PATTERN,
+  isSessionName,
+  NAME_PATTERN,
+  parseName,
+  type SqlName,
+  unquoteIdentifier,
+} from "../../sql/identifiers.js";
+import { maskLiterals, type SqlDialect, splitTopLevel } from "../../sql/statements.js";
 import type { ConflictMode, SeedRow, SeedStatement } from "./seed-statements.js";
 
 export const SEED_LAYER = "seed";
@@ -50,6 +58,7 @@ export type SeedFile = {
 
 type ClassifySeedSourceOptions = {
   sourceName: string;
+  dialect: SqlDialect;
   /** Every seed file of the source at either ref. */
   files: SeedFile[];
   baseTree: TreeRef;
@@ -163,9 +172,10 @@ type RowMessageOptions = {
   byContent: boolean;
   /** Whether the seed deletes every row of the table and inserts its own again. */
   isRefilled: boolean;
+  dialect: SqlDialect;
 };
 
-function getRowMessage({ id, table, rows, byContent, isRefilled }: RowMessageOptions): string {
+function getRowMessage({ id, table, rows, byContent, isRefilled, dialect }: RowMessageOptions): string {
   const name = table.table.display;
   const keys = byContent
     ? `rows cannot be told apart by ${describeKeyColumns(table)}, so they are compared whole: ${describeKeys(rows)}`
@@ -187,6 +197,8 @@ function getRowMessage({ id, table, rows, byContent, isRefilled }: RowMessageOpt
     case "row-deleted":
       return `drops ${count} of ${name} (${keys}) from ${isRefilled ? "a seed that deletes every row and inserts its own again" : "a MERGE that deletes rows missing from its source"}: the deploy deletes them from production, and old builds may still need them`;
     default:
+      if (isSessionName(table.table, dialect))
+        return `changes or adds ${count} of ${name} (${keys}), a table only the seed's own session sees: check what the seed does with them in the tables it fills from it`;
       return `inserts ${count} into ${name} (${keys}) without a conflict guard: the seed runs on every deploy, so the insert fails on a duplicate key or adds the rows again`;
   }
 }
@@ -249,6 +261,49 @@ function isRowGuard(guard: string, keyColumns: string[]): boolean {
   return keyColumns.some((column) => names.includes(column.toUpperCase()));
 }
 
+/** `Code = 'b'` in a normalised guard condition. */
+const COMPARED_VALUE = new RegExp(`(${IDENTIFIER_PATTERN})\\s*=\\s*(N?'(?:[^']|'')*'|-?\\d+)`, "g");
+
+const GUARDED_TABLE = new RegExp(`\\bFROM\\s+(${NAME_PATTERN})`, "gi");
+
+/** The cells of a row by lowercase column name, `N'x'` as `'x'`. */
+function getCells(row: KeyedRow, dialect: SqlDialect): Map<string, string> {
+  const values = splitTopLevel(row.values, dialect);
+  return new Map(
+    row.columns.split(", ").map((column, index) => [column, toPlainLiteral(values[index] ?? "")]),
+  );
+}
+
+function toPlainLiteral(value: string): string {
+  return value.replace(/^N(?=')/, "");
+}
+
+/** The values that rows have, as `column=value`. */
+function collectCells(rows: KeyedRow[], dialect: SqlDialect): Set<string> {
+  return new Set(
+    rows.flatMap((row) => [...getCells(row, dialect)].map(([column, value]) => `${column}=${value}`)),
+  );
+}
+
+type NewValueOptions = { table: SqlName; baseCells: ReadonlySet<string>; dialect: SqlDialect };
+
+/**
+ * Whether the row's guard looks in the row's own table for a value of the row that no base row has in that column:
+ * then it lets the row into databases that hold the base rows.
+ */
+function looksForNewValue(row: KeyedRow, { table, baseCells, dialect }: NewValueOptions): boolean {
+  const guard = row.guard ?? "";
+  if (/\bOR\b/i.test(maskLiterals(guard, dialect))) return false;
+  const tables = [...guard.matchAll(GUARDED_TABLE)].map((match) => parseName(match[1] as string, dialect));
+  if (tables.length === 0 || tables.some(({ key }) => key !== table.key)) return false;
+  const cells = getCells(row, dialect);
+  return [...guard.matchAll(COMPARED_VALUE)].some((match) => {
+    const column = unquoteIdentifier(match[1] as string).toLowerCase();
+    const value = toPlainLiteral(match[2] as string);
+    return cells.get(column) === value && !baseCells.has(`${column}=${value}`);
+  });
+}
+
 /** A `DELETE` of the whole table, as normalised text. */
 const DELETE_ALL = new RegExp(`^DELETE\\s+(?:FROM\\s+)?(?:ONLY\\s+)?${NAME_PATTERN}$`, "i");
 
@@ -280,6 +335,12 @@ function compareRows(options: ClassifySeedSourceOptions, base: Located[], revisi
     const clearings: Location[] = revision.filter((item) => clearsTable(item, tableKey));
     const isRefilled = clearings.length > 0;
     const groups = new Map<SeedRuleId, RowGroup>();
+    let baseCells: Set<string> | undefined;
+    const isRowOfItsOwn = (row: KeyedRow): boolean => {
+      if (isRowGuard(row.guard ?? "", table.keyColumns)) return true;
+      baseCells ??= collectCells(before?.rows ?? [], options.dialect);
+      return looksForNewValue(row, { table: table.table, baseCells, dialect: options.dialect });
+    };
     const add = (id: SeedRuleId, row: KeyedRow, tree: TreeRef) => {
       const group = groups.get(id) ?? { id, rows: [], tree };
       group.rows.push(row);
@@ -298,7 +359,7 @@ function compareRows(options: ClassifySeedSourceOptions, base: Located[], revisi
       else if (
         !isRefilled &&
         row.guard !== null &&
-        (baseGuards.has(row.guard) || (before !== undefined && !isRowGuard(row.guard, table.keyColumns)))
+        (baseGuards.has(row.guard) || (before !== undefined && !isRowOfItsOwn(row)))
       )
         add("row-added-skipped", row, options.revisionTree);
       else add("row-added", row, options.revisionTree);
@@ -331,7 +392,7 @@ function compareRows(options: ClassifySeedSourceOptions, base: Located[], revisi
           id: group.id,
           object: table.table.display,
           path: (locations[0] as Location).path,
-          message: getRowMessage({ ...group, table, byContent, isRefilled }),
+          message: getRowMessage({ ...group, table, byContent, isRefilled, dialect: options.dialect }),
           evidence: buildEvidence(group.tree, locations),
           ...(LITERAL_RULES.has(group.id) ? { literals: getLiterals(group.rows) } : {}),
         }),

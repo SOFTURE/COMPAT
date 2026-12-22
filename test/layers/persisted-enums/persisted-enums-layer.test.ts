@@ -341,7 +341,11 @@ describe("persisted-enums layer with an enum that moved into the sources", () =>
   const BEFORE = "public enum Status { A, B, C }";
   const AFTER = "public enum Status { A, C }";
 
-  async function check(before: Record<string, string>, after: Record<string, string | null>, file?: string) {
+  async function check(
+    before: Record<string, string | Buffer>,
+    after: Record<string, string | null>,
+    file?: string,
+  ) {
     const other = createRepo([
       { files: before, tag: "v1" },
       { files: { "src/Domain/Status.cs": AFTER, ...after }, tag: "v2" },
@@ -395,6 +399,12 @@ describe("persisted-enums layer with an enum that moved into the sources", () =>
     expect(notes).toContain(
       'enum "Status" is declared at the base outside "sources" (A/Enums.cs, B/Enums.cs); its members are not compared',
     );
+  });
+
+  it("compares a UTF-16 file, which git takes for a binary one", async () => {
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(BEFORE, "utf16le")]);
+    const { findings } = await check({ "src/Domain/Status.cs": utf16 }, {});
+    expect(findings).toEqual([["enum-member-removed", "breaking", "Status.B"]]);
   });
 
   describe("while another enum of the name stays, with a pinned file", () => {

@@ -440,6 +440,68 @@ describe("classifyMigrations", () => {
     expect(summary(items).at(-1)).toBe(`drop-object breaking 0002: ${object}`);
   });
 
+  it("makes the drop and the changes of a table that SELECT INTO created safe", () => {
+    const sql = "SELECT * INTO dbo.Pets_Copy FROM dbo.Pets\nDROP TABLE dbo.Pets_Copy\nDROP TABLE dbo.Pets";
+    expect(summary(classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" }))).toEqual([
+      "create-table safe 0002: dbo.Pets_Copy",
+      "drop-table safe 0002: dbo.Pets_Copy",
+      "drop-table breaking 0002: dbo.Pets",
+    ]);
+  });
+
+  it("keeps changes breaking after a new table took the name of an older one", () => {
+    const sql = [
+      "SELECT * INTO dbo.Tmp_Pets FROM dbo.Pets",
+      "DROP TABLE dbo.Pets",
+      "EXEC sp_rename 'dbo.Tmp_Pets', 'Pets'",
+      "ALTER TABLE dbo.Pets DROP COLUMN Url",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" }))).toEqual([
+      "create-table safe 0002: dbo.Tmp_Pets",
+      "drop-table breaking 0002: dbo.Pets",
+      "rename-table safe 0002: dbo.Tmp_Pets",
+      "drop-column breaking 0002: dbo.Pets.Url",
+    ]);
+  });
+
+  it("does not read a variable that PL/pgSQL SELECT INTO fills as a table", () => {
+    const sql = "DO $$ DECLARE n int; BEGIN SELECT count(*) INTO n FROM pets; DROP TABLE n; END $$;";
+    expect(summary(classify([migration("0002", sql)]))).toEqual(["drop-table breaking 0002: n"]);
+  });
+
+  it("reads every branch of a PL/pgSQL CASE, but not the later handlers of an exception", () => {
+    const sql = [
+      "DO $$ BEGIN",
+      "  CASE WHEN true THEN DROP TABLE a;",
+      "  WHEN 1 > 2 THEN DROP TABLE b;",
+      "  ELSE DROP TABLE c; END CASE;",
+      "  CASE n WHEN 1 THEN NULL; WHEN 2 THEN DROP TABLE e; END CASE;",
+      "EXCEPTION WHEN undefined_table THEN NULL;",
+      "  WHEN others THEN DELETE FROM d;",
+      "END $$;",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql)]))).toEqual([
+      "drop-table breaking 0002: a",
+      "drop-table breaking 0002: b",
+      "drop-table breaking 0002: c",
+      "drop-table breaking 0002: e",
+    ]);
+  });
+
+  it("knows a new T-SQL table with a space in its name after a column rename", () => {
+    const sql =
+      "CREATE TABLE [Order Details] (Id int)\nEXEC sp_rename N'[Order Details].[Id]', N'Key', N'COLUMN'";
+    expect(summary(classify([migration("0002", sql, "sqlserver")], { dialect: "sqlserver" }))[1]).toBe(
+      "rename-column safe 0002: Order Details.Id",
+    );
+  });
+
+  it("gives no finding for moving a new view, or renaming its columns", () => {
+    const sql =
+      "CREATE VIEW v AS SELECT 1 AS a;\nALTER VIEW v RENAME COLUMN a TO b;\nALTER VIEW v SET SCHEMA app;\nDROP VIEW app.v;";
+    expect(classify([migration("0002", sql)])).toEqual([]);
+  });
+
   it("keeps a renamed value of an enum that takes an older enum's name breaking", () => {
     const sql = [
       "CREATE TYPE st_new AS ENUM ('a');",

@@ -3,6 +3,7 @@ import type { Evidence, Exposure, Finding, LayerResult, Side } from "../../model
 import { describeProcessError, getTailLines, runProcess } from "../../process/run-process.js";
 import { err, ok, type Result } from "../../result.js";
 import { defineLayer } from "../layer.js";
+import { getLineAt } from "../text.js";
 import { compareEnums, type EnumStorage, type MemberChange } from "./compare-enums.js";
 import {
   type AcceptEntry,
@@ -195,12 +196,6 @@ async function mapWithConcurrency<T, R>(
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return results;
-}
-
-function getLineAt(text: string, offset: number): number {
-  let line = 1;
-  for (let index = 0; index < offset; index++) if (text.charCodeAt(index) === 10) line++;
-  return line;
 }
 
 /** The simple enum name from a captured type: `Domain.NotificationType?` is `NotificationType`. */
@@ -438,7 +433,8 @@ async function listFilesWithEnums(
   const { commit } = options.tree;
   const result = await runProcess({
     command: "git",
-    args: ["grep", "-l", "-z", "-I", "-w", "-e", "enum", commit, "--"],
+    // git takes a UTF-16 file for a binary one (`-a` reads it): a zero byte follows or precedes every letter.
+    args: ["grep", "-l", "-z", "-a", "-w", "-e", "enum", "-e", "e[^z]n[^z]u[^z]m", commit, "--"],
     cwd: options.repoDir,
     env: options.env,
     timeoutMs: GIT_GREP_TIMEOUT_MS,

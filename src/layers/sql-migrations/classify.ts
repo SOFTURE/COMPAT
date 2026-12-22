@@ -1,6 +1,6 @@
 import type { RefTree } from "../../git/ref-tree.js";
 import type { Evidence, Finding } from "../../model/finding.js";
-import type { SqlName } from "../../sql/identifiers.js";
+import { isSessionName, type SqlName } from "../../sql/identifiers.js";
 import { type SqlDialect, type SqlStatement, splitStatements, splitTsqlLines } from "../../sql/statements.js";
 import {
   type AddedColumns,
@@ -16,7 +16,6 @@ import {
   type ExplicitIds,
   getDefinedObject,
   isSequenceMovedPast,
-  isSessionName,
   matchStatement,
   mergeExplicitIds,
   type ObjectRef,
@@ -354,6 +353,8 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
   }));
   const touched = new Set<string>();
   const created = new Set<string>();
+  /** Whether no older table is known to have, or to have had, the name. */
+  const isUnusedName = (key: string): boolean => !touched.has(key) && !options.baseTables.has(key);
   const classified: ClassifiedFinding[] = [];
   const merged = new Map<string, MergedInsert>();
   const addedColumns: AddedColumns = new Map();
@@ -374,11 +375,11 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
       const isNewTable = tableKey !== null && created.has(tableKey) && !ADDITIVE_RULES.has(match.rule);
       if (match.rule === "create-table" && tableKey !== null) {
         // Creating a table of the base only succeeds behind a guard (`IF NOT EXISTS`, `IF OBJECT_ID(...) IS NULL`).
-        const isNew = !touched.has(tableKey) && !options.baseTables.has(tableKey);
-        if (isNew && !options.treatsAllAsOld) created.add(tableKey);
+        if (isUnusedName(tableKey) && !options.treatsAllAsOld) created.add(tableKey);
       }
       if (match.rule === "rename-table" && match.renamedTo && tableKey !== null && created.has(tableKey)) {
-        created.add(match.renamedTo.key);
+        // A new table that takes the name of an older one is a table that old builds use.
+        if (isUnusedName(match.renamedTo.key)) created.add(match.renamedTo.key);
       }
       if (tableKey !== null) touched.add(tableKey);
       if (match.renamedTo) touched.add(match.renamedTo.key);

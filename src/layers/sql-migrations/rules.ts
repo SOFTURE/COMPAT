@@ -2,6 +2,7 @@ import type { FindingClass } from "../../model/finding.js";
 import { type DynamicSql, findDynamicSql, sketchDynamicSql } from "../../sql/dynamic-sql.js";
 import {
   IDENTIFIER_PATTERN,
+  isSessionName,
   NAME_PATTERN,
   parseName,
   type SqlName,
@@ -160,13 +161,18 @@ const NOT_A_NAME = "(?!IF\\s+EXISTS\\b|ONLY\\s)";
 const DROP_TABLE = pattern(
   `^DROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME}(?:\\s*,\\s*${NAME})*)`,
 );
-const OBJECT_KIND = "MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|PROC|TYPE|SEQUENCE|SCHEMA|DOMAIN|SYNONYM";
+const OBJECT_KIND =
+  "MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|PROC|ROUTINE|AGGREGATE|TYPE|SEQUENCE|SCHEMA|DOMAIN|SYNONYM|FOREIGN\\s+TABLE";
 const DROP_OBJECT = pattern(
   `^DROP\\s+(${OBJECT_KIND})\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(?=${NAME})(.*)$`,
 );
-/** Renames whose old name an old build may use; a sequence is left out, because its table finds it by id. */
+/** Renames and moves whose old name an old build may use; a sequence is left out, because its table finds it by id. */
 const OBJECT_RENAME = pattern(
-  `^ALTER\\s+(MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|TYPE|SCHEMA|DOMAIN)\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME})(\\s*\\(.*\\))?\\s+RENAME\\s+TO\\s+(${IDENT})`,
+  `^ALTER\\s+(MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|ROUTINE|AGGREGATE|TYPE|SCHEMA|DOMAIN|FOREIGN\\s+TABLE)\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME})(\\s*\\(.*\\))?\\s+(?:RENAME\\s+TO\\s+(${IDENT})|SET\\s+SCHEMA\\s+(${IDENT}))`,
+);
+/** Changes to a column of a view or an attribute of a composite type. */
+const PART_CHANGE = pattern(
+  `^ALTER\\s+(?:(MATERIALIZED\\s+VIEW|VIEW)\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME})\\s+RENAME\\s+(?!TO\\b)|(TYPE)\\s+(${NAME})\\s+(?:RENAME|DROP|ALTER)\\s+ATTRIBUTE\\b)`,
 );
 /** Statements that may harm an old build in a way no rule judges. */
 const UNJUDGED = pattern(
@@ -178,6 +184,9 @@ const LISTED_NAME = pattern(`^(?:ONLY\\s+)?${NOT_A_NAME}(${NAME})`);
 const UPDATE = pattern(`^UPDATE\\s+${TOP}(?:ONLY\\s+)?(${NAME})`);
 const DELETE = pattern(`^DELETE\\s+${TOP}(?:FROM\\s+)?(?:ONLY\\s+)?(${NAME})`);
 const MERGE = pattern(`^MERGE\\s+${TOP}(?:INTO\\s+)?(${NAME})`);
+/** `SELECT <list> INTO <table>`, matched on masked text: `INTO` stands before `FROM`, and not in another statement. */
+const SELECT_INTO = /^SELECT\b(?:(?!\b(?:FROM|INSERT|MERGE|OUTPUT|FETCH)\b).)*?\bINTO\b/is;
+const INTO_TABLE = pattern(`^\\s*(?:(?:TEMP|TEMPORARY|UNLOGGED|TABLE)\\s+)*(?!FROM\\b)(${NAME})`);
 const INSERT = pattern(`^INSERT\\s+(?:INTO\\s+)?(${NAME})\\s*`);
 const IDENTITY_INSERT = pattern(`^SET\\s+IDENTITY_INSERT\\s+(${NAME})\\s+(ON|OFF)\\b`);
 export const ALTER_TABLE = pattern(
@@ -211,6 +220,9 @@ const TSQL_STATEMENT_START =
   /^(?:BEGIN|SET|EXEC|EXECUTE|INSERT|UPDATE|DELETE|MERGE|ALTER|CREATE|DROP|TRUNCATE|SELECT|PRINT|THROW|RAISERROR|RETURN|DECLARE)\b/i;
 /** What may stand before a statement on the same line: the end of an `IF` block with `ELSE`, or the start of a transaction. */
 const TSQL_INLINE_OPENER = /^(?:END\s+ELSE|BEGIN\s+TRAN(?:SACTION)?)\s+/i;
+/** The condition of a PL/pgSQL exception handler: names of errors or `SQLSTATE '...'`. */
+const HANDLER_CONDITION =
+  /^\s*(?:[a-z_]\w*|SQLSTATE\s+'\w+')(?:\s+OR\s+(?:[a-z_]\w*|SQLSTATE\s+'\w+'))*\s*$/i;
 /** Statements of dynamic SQL that no rule reports, however the unknown parts read. */
 const HARMLESS_DYNAMIC_SQL =
   /^(?:SELECT|INSERT|CREATE|GRANT|REVOKE|DENY|COMMENT|ANALYZE|VACUUM|REINDEX|REFRESH|(?:ALTER|DROP)\s+(?:INDEX|STATISTICS|TRIGGER|POLICY|ROLE|DATABASE|DEFAULT\s+PRIVILEGES)|ALTER\s+TABLE\s.*\s(?:DROP\s+CONSTRAINT|VALIDATE\s+CONSTRAINT|OWNER\s+TO|ENABLE|DISABLE|SET\s*\())\b/is;
@@ -261,7 +273,7 @@ function blankParentheses(text: string): string {
   let blanked = "";
   for (const char of text) {
     if (char === ")") depth -= 1;
-    blanked += depth > 0 ? " " : char;
+    blanked += depth > 0 ? " ".repeat(char.length) : char;
     if (char === "(") depth += 1;
   }
   return blanked;
@@ -297,7 +309,8 @@ function matchAddition(table: SqlName, body: string, dialect: SqlDialect): RuleM
   const mayExist = /^(?:COLUMN\s+)?IF\s+NOT\s+EXISTS\b/i.test(body);
   const isRequired = /\bNOT\s+NULL\b|\bPRIMARY\s+KEY\b/i.test(definition);
   const hasValue =
-    /\bDEFAULT\b|\bIDENTITY\b|\bGENERATED\b/i.test(definition) ||
+    // `ON DELETE SET DEFAULT` of a foreign key gives no value to an insert.
+    /(?<!\bSET\s+)\bDEFAULT\b|\bIDENTITY\b|\bGENERATED\b/i.test(definition) ||
     // SQL Server fills these itself.
     (dialect === "sqlserver" && /^(?:rowversion|timestamp)\b/i.test(definition)) ||
     /^(?:small|big)?serial\d?\b/i.test(definition) ||
@@ -493,12 +506,17 @@ function matchDropColumn(table: SqlName, rest: string): RuleMatch[] {
   ];
 }
 
+/** A T-SQL name built from its unquoted parts. */
+function joinQuoted(parts: string[]): string {
+  return parts.map((part) => `[${part.replaceAll("]", "]]")}]`).join(".");
+}
+
 function matchSpRename(match: RegExpExecArray, dialect: SqlDialect): RuleMatch[] {
   const oldName = parseName(unescapeSqlString(match[1] as string), dialect);
   const newName = unescapeSqlString(match[2] as string);
   const objectType = match[3] === undefined ? "OBJECT" : unescapeSqlString(match[3]).toUpperCase();
   if (objectType === "COLUMN") {
-    const table = parseName(oldName.parts.slice(0, -1).join("."), dialect);
+    const table = parseName(joinQuoted(oldName.parts.slice(0, -1)), dialect);
     const object = oldName.display;
     return [
       {
@@ -523,10 +541,7 @@ function matchSpRename(match: RegExpExecArray, dialect: SqlDialect): RuleMatch[]
         oldName.display,
         `renames ${oldName.display} to ${newName}: old builds still use the old name`,
       ),
-      renamedTo: parseName(
-        [...oldName.parts.slice(0, -1), newName].map((part) => `[${part}]`).join("."),
-        dialect,
-      ),
+      renamedTo: parseName(joinQuoted([...oldName.parts.slice(0, -1), newName]), dialect),
     },
   ];
 }
@@ -730,23 +745,40 @@ function readListedNames(list: string, dialect: SqlDialect): ListedName[] {
   return names;
 }
 
-function matchObjectRename(match: RegExpExecArray, dialect: SqlDialect): RuleMatch {
+/** The object of an `OBJECT_RENAME` match and the name it has after the statement. */
+function readObjectRename(match: RegExpExecArray, dialect: SqlDialect) {
   const kind = getObjectKind(match[1] as string);
   const name = parseName(match[2] as string, dialect);
-  const target = unquoteIdentifier(match[4] as string);
-  const message = `renames ${kind} ${name.display} to ${target}: old builds still use the old name`;
+  const rest = match[3] ?? "";
+  const quote = (part: string) => `"${part.replaceAll('"', '""')}"`;
+  const target =
+    match[4] === undefined
+      ? parseName(`${match[5]}.${quote(name.parts.at(-1) ?? "")}`, dialect)
+      : parseName([...name.parts.slice(0, -1).map(quote), match[4]].join("."), dialect);
+  return { kind, name, rest, target, isMove: match[4] === undefined };
+}
+
+function matchObjectRename(match: RegExpExecArray, dialect: SqlDialect): RuleMatch {
+  const { kind, name, rest, target, isMove } = readObjectRename(match, dialect);
+  const action = isMove
+    ? `moves ${kind} ${name.display} to schema ${target.parts[0]}`
+    : `renames ${kind} ${name.display} to ${target.parts.at(-1)}`;
   return {
-    ...rule("drop-object", null, name.display, message),
-    droppedObject: getObjectRef({ kind, name, rest: match[3] ?? "", dialect }),
+    ...rule("drop-object", null, name.display, `${action}: old builds still use the old name`),
+    droppedObject: getObjectRef({ kind, name, rest, dialect }),
     isRename: true,
   };
 }
 
 function getObjectKind(raw: string): string {
-  return raw
-    .replace(/\s+/g, " ")
-    .toLowerCase()
-    .replace(/^proc$/, "procedure");
+  return (
+    raw
+      .replace(/\s+/g, " ")
+      .toLowerCase()
+      .replace(/^proc$/, "procedure")
+      // Postgres finds a function by either word.
+      .replace(/^routine$/, "function")
+  );
 }
 
 type ObjectRefOptions = { kind: string; name: SqlName; rest: string; dialect: SqlDialect };
@@ -775,10 +807,8 @@ export function getDefinedObject(
   }
   const renamed = dialect === "postgres" ? OBJECT_RENAME.exec(sql) : null;
   if (!renamed) return null;
-  const { parts } = parseName(renamed[2] as string, dialect);
-  const target = parseName([...parts.slice(0, -1).map((part) => `"${part}"`), renamed[4]].join("."), dialect);
-  const kind = getObjectKind(renamed[1] as string);
-  const object = getObjectRef({ kind, name: target, rest: renamed[3] ?? "", dialect });
+  const { kind, target, rest } = readObjectRename(renamed, dialect);
+  const object = getObjectRef({ kind, name: target, rest, dialect });
   return { object, name: target.parts.at(-1) ?? "", isNew: false, isRenamed: true };
 }
 
@@ -858,8 +888,8 @@ function getCteStatements(sql: string, dialect: SqlDialect): { sql: string; offs
 
 /**
  * Procedural wrappers whose inner statement is matched again: a T-SQL `IF <condition>`,
- * `WHILE <condition>`, `ELSE`, `BEGIN <statement>`, `BEGIN TRANSACTION <statement>`; in PL/pgSQL `IF ... THEN`, `ELSIF ... THEN`, `ELSE`, `BEGIN <statement>` and
- * `FOR ... LOOP`.
+ * `WHILE <condition>`, `ELSE`, `BEGIN <statement>`, `BEGIN TRANSACTION <statement>`; in PL/pgSQL `IF ... THEN`, `ELSIF ... THEN`, `ELSE`, `BEGIN <statement>`,
+ * `CASE ... WHEN ... THEN` and `FOR ... LOOP`.
  */
 function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; offset: number } | null {
   if (dialect === "sqlserver") {
@@ -872,6 +902,11 @@ function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; o
   } else {
     const opener = /^(?:IF|ELSIF|ELSEIF)\b.*?\bTHEN\b\s*/is.exec(sql);
     if (opener) return { sql: sql.slice(opener[0].length), offset: opener[0].length };
+    // `CASE ... WHEN ... THEN` and its later branches; `WHEN <name> THEN` may belong to an exception handler.
+    const branch = /^(?:CASE\b.*?\b)?WHEN\b(.*?)\bTHEN\b\s*/is.exec(sql);
+    if (branch && (/^CASE\b/i.test(sql) || !HANDLER_CONDITION.test(branch[1] as string))) {
+      return { sql: sql.slice(branch[0].length), offset: branch[0].length };
+    }
     const loop = /^(?:(?:FOR|FOREACH|WHILE)\b.*?\b)?LOOP\b\s*/is.exec(sql);
     if (loop) return { sql: sql.slice(loop[0].length), offset: loop[0].length };
   }
@@ -882,6 +917,13 @@ function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; o
   return wrapper ? { sql: sql.slice(wrapper[0].length), offset: wrapper[0].length } : null;
 }
 
+/** The table that `SELECT ... INTO <table>` creates (group 1); in PL/pgSQL `INTO` fills a variable instead. */
+function matchSelectInto(sql: string, dialect: SqlDialect, context: MatchContext): RegExpExecArray | null {
+  if (!/^SELECT\b/i.test(sql) || (dialect === "postgres" && context.isNested)) return null;
+  const into = SELECT_INTO.exec(blankParentheses(maskLiterals(sql, dialect)));
+  return into && INTO_TABLE.exec(sql.slice(into[0].length));
+}
+
 /** A statement nobody read: dynamic SQL that does not show itself, or one nested too deep. */
 export const UNREADABLE_SQL: RuleMatch = rule(
   "unreadable-sql",
@@ -889,15 +931,6 @@ export const UNREADABLE_SQL: RuleMatch = rule(
   "dynamic SQL",
   "runs SQL built at run time that the script does not show: check by hand what it does to the schema and the data",
 );
-
-/**
- * Whether only the migration's own session sees the table or object: a `#temp` name or an `@variable` of
- * T-SQL, or a name in the Postgres schema `pg_temp`.
- */
-export function isSessionName(name: SqlName | null, dialect: SqlDialect): boolean {
-  if (dialect === "postgres") return name?.parts.at(-2)?.toLowerCase() === "pg_temp";
-  return /^[#@]/.test(name?.parts.at(-1) ?? "");
-}
 
 /**
  * The text of dynamic SQL, matched again. A text built at run time is matched as far as its literals
@@ -950,7 +983,7 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
     const name = unquoteIdentifier(schema[1] as string);
     return [rule("create-schema", null, name, `creates schema ${name}; old builds do not use it`)];
   }
-  const table = CREATE_TABLE.exec(sql);
+  const table = CREATE_TABLE.exec(sql) ?? matchSelectInto(sql, dialect, context);
   if (table) {
     const name = parseName(table[1] as string, dialect);
     return [
@@ -1005,6 +1038,14 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
       const { display } = parseName(unjudged[5] as string, dialect);
       const message = `${action} ${display}: check by hand that no old build uses it`;
       return [rule("unreadable-sql", null, display, message)];
+    }
+    const partChange = PART_CHANGE.exec(sql);
+    if (partChange) {
+      const kind = getObjectKind((partChange[1] ?? partChange[3]) as string);
+      const name = parseName((partChange[2] ?? partChange[4]) as string, dialect);
+      const message = `changes a column or attribute of ${kind} ${name.display}: check by hand that no old build uses it`;
+      const changedObject = getObjectRef({ kind, name, rest: "", dialect });
+      return [{ ...rule("unreadable-sql", null, name.display, message), changedObject }];
     }
     const reset = matchSequenceReset(sql, dialect);
     if (reset !== null) return [reset];

@@ -55,3 +55,12 @@ export function unescapeSqlString(literal: string): string {
     .replace(/'$/, "");
   return body.replace(/''/g, "'");
 }
+
+/**
+ * Whether only the script's own session sees the table or object: a `#temp` name or an `@variable` of
+ * T-SQL, or a name in the Postgres schema `pg_temp`.
+ */
+export function isSessionName(name: SqlName | null, dialect: SqlDialect): boolean {
+  if (dialect === "postgres") return name?.parts.at(-2)?.toLowerCase() === "pg_temp";
+  return /^[#@]/.test(name?.parts.at(-1) ?? "");
+}
