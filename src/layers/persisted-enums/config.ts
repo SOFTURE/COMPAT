@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { globSchema } from "../../git/glob.js";
 import { ENUM_STORAGES, MEMBER_CHANGE_IDS } from "./compare-enums.js";
 
 export const ENUM_CHANGE_IDS = [...MEMBER_CHANGE_IDS, "enum-added", "enum-removed"] as const;
@@ -18,7 +19,7 @@ const relativePath = z
   .refine((path) => !path.startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(path), "must be a relative path")
   .refine((path) => !path.split(/[\\/]/).includes(".."), "must not contain '..'");
 
-const globs = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]);
+const globs = z.union([globSchema, z.array(globSchema).min(1)]);
 
 const storage = z.enum(ENUM_STORAGES);
 

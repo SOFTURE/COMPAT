@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { globSchema } from "../../git/glob.js";
 import { refListSchema } from "../../resolve/ref-list.js";
 import { getTemplateParts } from "../text.js";
 
@@ -14,7 +15,7 @@ export type ErrorCodeFindingId = keyof typeof ERROR_CODE_FINDING_CLASSES;
 
 const name = z.string().regex(/^[A-Za-z0-9._-]+$/, "use letters, digits, '.', '_' or '-'");
 
-const globs = z.array(z.string().min(1)).min(1);
+const globs = z.array(globSchema).min(1);
 
 const FLAGS = /^[imsu]*$/;
 
@@ -137,7 +138,7 @@ export type ErrorCodeClient = z.infer<typeof errorCodeClientSchema>;
 
 export const errorCodeAcceptSchema = z.strictObject({
   /** A code or a glob over codes (`Shop.*`). */
-  code: z.string().min(1),
+  code: globSchema,
   /** Without it the entry accepts the code for every client. */
   client: name.optional(),
   reason: z.string().min(1),
@@ -150,13 +151,14 @@ const oneOrMore = <T extends z.ZodType>(item: T) =>
   z.preprocess((value) => (typeof value === "string" ? [value] : value), z.array(item).min(1));
 
 /** `METHOD /path/glob`; the method may be `*`. */
-const operationGlob = z
-  .string()
-  .regex(/^(\*|[A-Za-z]+) \/\S*$/, 'use "METHOD /path/glob", for example "* /api/shop/**"');
+const operationGlob = globSchema.regex(
+  /^(\*|[A-Za-z]+) \/\S*$/,
+  'use "METHOD /path/glob", for example "* /api/shop/**"',
+);
 
 export const returnedBySchema = z.strictObject({
   /** Codes or globs over codes (`Shop.*`) that only these operations return. */
-  codes: oneOrMore(z.string().min(1)),
+  codes: oneOrMore(globSchema),
   /** Name of the `openapi` API, as `client-usage` clients name it. */
   api: z.string().min(1),
   operations: oneOrMore(operationGlob),

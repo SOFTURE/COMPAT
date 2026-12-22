@@ -22,7 +22,8 @@ const ANSIBLE_SEGMENT = /^(?:ansible|roles|playbooks?)$/i;
 const WORKFLOW_FILE = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 const YAML_FILE = /\.ya?ml$/i;
 const ASSERT_TASK = /^[ \t]*-?[ \t]*(?:ansible\.builtin\.)?assert:/m;
-const COMPOSE_REFERENCE = /[\w.{}$/-]*(?:docker-compose|compose)(?:\.[\w-]+)?\.ya?ml/g;
+/** The lookbehind starts a match only where a path starts, so a long unbroken token is scanned once. */
+const COMPOSE_REFERENCE = /(?<![\w.{}$/-])[\w.{}$/-]*(?:docker-compose|compose)(?:\.[\w-]+)?\.ya?ml/g;
 const PROJECT_SRC = /project_src:[ \t]*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s#]+))/g;
 const ENVIRONMENT =
   /^[ \t]*environment:[ \t]*(?:\r?\n[ \t]*name:[ \t]*)?["']?([A-Za-z0-9_.-]+)["']?[ \t]*$/gm;

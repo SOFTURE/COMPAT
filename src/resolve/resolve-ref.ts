@@ -80,7 +80,17 @@ async function resolveLatestTag(
 ): Promise<Result<ResolvedRef | NothingFound>> {
   const result = await runProcess({
     command: "git",
-    args: ["tag", "--list", "--sort=-v:refname", ...(glob === undefined ? [] : [glob])],
+    // `versionsort.suffix=-` puts a prerelease (`v2.0.0-rc1`) before its release, which plain version order
+    // puts after it; `--end-of-options` keeps a glob that starts with `-` a pattern.
+    args: [
+      "-c",
+      "versionsort.suffix=-",
+      "tag",
+      "--list",
+      "--sort=-v:refname",
+      "--end-of-options",
+      ...(glob === undefined ? [] : [glob]),
+    ],
     cwd: repoDir,
     timeoutMs: GIT_TIMEOUT_MS,
   });

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadConfig, parseConfig } from "../../src/config/config.js";
+import { LAYERS } from "../../src/layers/registry.js";
 import { createStubLayer } from "../helpers/stub-layer.js";
 
 const layers = [createStubLayer("stub"), createStubLayer("other")];
@@ -123,5 +124,71 @@ describe("parseConfig check defaults", () => {
     const result = parseCheck(check);
     expect(result.ok).toBe(false);
     expect(!result.ok && result.error).toContain(message);
+  });
+});
+
+describe("parseConfig with a glob whose brace is never closed", () => {
+  const BAD = "src/{a,b/**";
+  const refs = { tags: "mobile-*" };
+  it.each([
+    ["seed", { sources: [{ name: "db", dialect: "postgres", files: [BAD] }] }, "sources.0.files.0"],
+    [
+      "sql-migrations",
+      { sources: [{ name: "db", dialect: "postgres", kind: "folder", path: "drizzle", include: [BAD] }] },
+      "sources.0.include.0",
+    ],
+    [
+      "persisted-enums",
+      { sources: BAD, enums: [{ kind: "named", name: "Status", storage: "string" }] },
+      "sources",
+    ],
+    [
+      "client-usage",
+      {
+        clients: [
+          {
+            name: "mobile",
+            api: "api",
+            refs,
+            generatedClient: { kind: "typescript", path: "client.ts" },
+            sources: [BAD],
+          },
+        ],
+      },
+      "clients.0.sources.0",
+    ],
+    [
+      "error-codes",
+      {
+        codes: [{ name: "api", files: [BAD], pattern: '"(?<code>\\w+)"' }],
+        clients: [{ name: "mobile", refs, files: ["api.ts"], pattern: '"(?<code>\\w+)"' }],
+      },
+      "codes.0.files.0",
+    ],
+    ["config", { sources: [{ kind: "compose", files: [BAD] }] }, "sources.0.files.0"],
+    ["dependencies", { sources: [{ kind: "npm", files: [BAD] }] }, "sources.0.files.0"],
+    ["dependencies", { watch: [{ name: "pkg-{a,b", class: "needs-action" }] }, "watch.0.name"],
+    [
+      "outbound",
+      { targets: [{ name: "http", files: [BAD], pattern: "(?<host>https://[\\w.-]+)" }] },
+      "targets.0.files.0",
+    ],
+    [
+      "message-contracts",
+      { sources: [{ name: "contracts", language: "csharp", files: BAD }] },
+      "sources.0.files",
+    ],
+    ["behaviour", { test: { run: "npm test", results: { kind: "junit", path: BAD } } }, "test.results.path"],
+  ])("rejects it in the %s layer when the config is parsed", (layer, config, path) => {
+    const parsed = parseConfig({ layers: { [layer]: config } }, LAYERS, "compat.config.json");
+    expect(parsed).toEqual({
+      ok: false,
+      error: expect.stringContaining(`layers.${layer}.${path}: is not a valid glob: a '{' is never closed`),
+    });
+  });
+
+  it("accepts the same configs once the brace is closed", () => {
+    const config = { sources: [{ name: "db", dialect: "postgres", files: ["src/{a,b}/**"] }] };
+    expect(parseConfig({ layers: { seed: config } }, LAYERS, "compat.config.json").ok).toBe(true);
   });
 });

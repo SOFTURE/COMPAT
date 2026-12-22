@@ -123,7 +123,7 @@ git ref, `--base` and `--revision` take a resolver:
 | --- | --- |
 | `github-deployment:<environment>` | the commit of the newest GitHub deployment to that environment whose newest status is `success` (superseded deployments are `inactive` and skipped) |
 | `github-workflow:<file>` | the head commit of the newest successful run of that workflow, e.g. `github-workflow:deploy-prod.yml` |
-| `latest-tag[:<glob>]` | the newest tag matching the glob (all tags without one), in version order, e.g. `latest-tag:v2.*` |
+| `latest-tag[:<glob>]` | the newest tag matching the glob (all tags without one), in version order, e.g. `latest-tag:v2.*`; a prerelease (`v2.0.0-rc1`) comes before its release (`v2.0.0`) |
 
 The GitHub resolvers read the token from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`; the repository from
 `GITHUB_REPOSITORY`, then the `origin` remote; the API from `GITHUB_API_URL` (default `https://api.github.com`). A
@@ -258,7 +258,7 @@ its `verdict` stays the gate's view. Accepted findings never fail the gate.
 file `--config` names. Unknown keys are errors, so a
 typo never silently disables a check. Every layer is optional; a configured layer runs unless it has
 `"enabled": false`. All paths and globs are relative to the repository root; globs support `**`, `*`, `?` and
-`{a,b}`.
+`{a,b}`, and a glob whose `{` is never closed is an invalid config (exit code `2`).
 
 The optional `check` section holds the defaults of `check`: `base`, `revision` (a git ref or a
 [resolver](#finding-the-production-ref)) and `failOn`. Each command-line flag overrides its key, so `softure-compat

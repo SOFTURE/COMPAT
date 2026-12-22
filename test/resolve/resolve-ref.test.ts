@@ -162,6 +162,12 @@ describe("latest-tag", () => {
     expect(await result).toEqual({ ok: true, value: { ref: "v2.0.0", resolver: "latest-tag:v*" } });
   });
 
+  it("reads a glob that starts with a dash as a pattern, not as a git option", async () => {
+    const { result } = resolve("latest-tag:--format=%(objectname)", {});
+    const resolved = await result;
+    expect(!resolved.ok && resolved.error).toContain('no tag matches "--format=%(objectname)"');
+  });
+
   it("orders 1.2.10 after 1.2.9", async () => {
     const { result } = resolve("latest-tag:v1.*", {});
     expect(await result).toMatchObject({ ok: true, value: { ref: "v1.2.10" } });
@@ -178,6 +184,30 @@ describe("latest-tag", () => {
     expect(!resolved.ok && resolved.error).toBe(
       `cannot resolve latest-tag:release-*: no tag matches "release-*" in ${repo.dir}; fetch tags (actions/checkout with fetch-depth: 0)`,
     );
+  });
+});
+
+describe("latest-tag with prerelease tags", () => {
+  let tagged: TestRepo;
+  const latest = (value: string) =>
+    resolveRefSpec(parseRefSpec(value), { repoDir: tagged.dir, env: GITHUB_ENV });
+
+  beforeAll(() => {
+    tagged = createRepo([
+      { files: { "a.txt": "1" }, tag: "v3.0.0-rc1" },
+      { files: { "a.txt": "2" }, tag: "v3.0.0-rc2" },
+      { files: { "a.txt": "3" }, tag: "v3.0.0" },
+      { files: { "a.txt": "4" }, tag: "v3.1.0-rc1" },
+    ]);
+  });
+  afterAll(() => tagged.cleanup());
+
+  it("orders a release after its prereleases", async () => {
+    expect(await latest("latest-tag:v3.0.*")).toMatchObject({ ok: true, value: { ref: "v3.0.0" } });
+  });
+
+  it("picks a prerelease when it is the newest version", async () => {
+    expect(await latest("latest-tag")).toMatchObject({ ok: true, value: { ref: "v3.1.0-rc1" } });
   });
 });
 

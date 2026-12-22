@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchesGlob } from "../../src/git/glob.js";
+import { globSchema, matchesGlob } from "../../src/git/glob.js";
 
 describe("matchesGlob", () => {
   it.each([
@@ -17,5 +17,24 @@ describe("matchesGlob", () => {
     ["axb.sql", "a.b.sql", false],
   ])("%s against %s is %s", (path, glob, expected) => {
     expect(matchesGlob(path, glob)).toBe(expected);
+  });
+});
+
+describe("globSchema", () => {
+  it.each(["**/*.cs", "src/{a,b}/**", "a}b", "docs/{api,{v1,v2}}/*.yaml"])("accepts %s", (glob) => {
+    expect(globSchema.safeParse(glob).success).toBe(true);
+  });
+
+  it.each(["src/{a,b/**", "{", "docs/{api,{v1,v2}/*.yaml"])(
+    "rejects %s, whose brace is never closed",
+    (glob) => {
+      const parsed = globSchema.safeParse(glob);
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues[0]?.message).toBe("is not a valid glob: a '{' is never closed");
+    },
+  );
+
+  it("rejects an empty glob", () => {
+    expect(globSchema.safeParse("").success).toBe(false);
   });
 });

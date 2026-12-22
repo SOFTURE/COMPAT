@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /**
  * Converts a repository-relative glob into a regular expression.
  * Supports `**` (any number of path segments), `*` (within one segment), `?` and `{a,b}`.
@@ -42,3 +44,16 @@ export function globToRegExp(glob: string): RegExp {
 export function matchesGlob(path: string, glob: string): boolean {
   return globToRegExp(glob).test(path);
 }
+
+/** Whether the glob compiles; a `{` that is never closed does not. */
+function isGlob(glob: string): boolean {
+  try {
+    globToRegExp(glob);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A glob in a config: rejected when the config is parsed, so a typo is a config error and not a failed layer. */
+export const globSchema = z.string().min(1).refine(isGlob, "is not a valid glob: a '{' is never closed");
