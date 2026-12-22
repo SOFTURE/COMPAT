@@ -105,7 +105,7 @@ export async function readMaxIds({
 
 /**
  * Settles explicit-id inserts with production `max(id)`: at or above the first inserted id the
- * insert collides (`breaking`); below it the rows fit, and the finding is `safe` when the migration
+ * insert collides (`breaking`), unless a guard skips or updates existing rows; below it the rows fit, and the finding is `safe` when the migration
  * also moves the identity sequence past them. A table the command did not list stays as it was.
  */
 export function applyPreconditions(classified: ClassifiedFinding[], maxIds: MaxIds): void {
@@ -121,6 +121,10 @@ export function applyPreconditions(classified: ClassifiedFinding[], maxIds: MaxI
       continue;
     }
     const max = maxIds.get(insert.table.key) ?? null;
+    if (max !== null && max >= first && insert.ids.isGuarded) {
+      finding.message = `${finding.message}; production max(${column}) = ${max} >= ${first}, so production may have these rows; the insert skips or updates them (${LABEL})`;
+      continue;
+    }
     if (max !== null && max >= first) {
       finding.class = "breaking";
       finding.message = `${finding.message}; production max(${column}) = ${max} >= ${first}, the insert collides (${LABEL})`;

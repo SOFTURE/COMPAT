@@ -773,7 +773,9 @@ done <<< "$COMPAT_TABLES"
 
 A max below the first inserted id adds `production max(Id) = 417 < 418 (preconditions command)` and turns the
 finding `safe` when the migration also moves the identity sequence (otherwise it stays `needs-action` for the
-sequence half); a max at or above it turns the finding `breaking` (the insert collides). A table missing from the
+sequence half); a max at or above it turns the finding `breaking` (the insert collides). It stays `needs-action` when
+the insert skips or updates a row that has its id: `ON CONFLICT` without a column list or on the id column, or an
+earlier `IF NOT EXISTS (...)` in the migration that reads the whole table or looks for one of its ids. A table missing from the
 output keeps its class with a note; a failing command adds a note and changes nothing. `timeoutSeconds` defaults
 to 60.
 

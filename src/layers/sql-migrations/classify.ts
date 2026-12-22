@@ -10,6 +10,7 @@ import {
   trackDefaultChange,
 } from "./added-columns.js";
 import { type DefaultChange, matchDefaultChanges } from "./column-defaults.js";
+import { type ExistenceChecks, trackExistenceCheck } from "./insert-guards.js";
 import {
   describeExplicitIds,
   type ExplicitIds,
@@ -115,6 +116,7 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
   const located: LocatedMatch[] = [];
   /** Lowercase words of the T-SQL statements that may decide whether a later one runs. */
   const checkedWords = new Set<string>();
+  const existenceChecks: ExistenceChecks = new Map();
   /** Whether a column is added only where it is missing: Postgres needs a `DO` block, T-SQL an `IF` that names it. */
   const isGuarded = (column: string, depth: number): boolean =>
     dialect === "postgres" ? depth > 0 : getWords(column).every((word) => checkedWords.has(word));
@@ -134,8 +136,10 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     if (dialect === "sqlserver" && TSQL_CHECK.test(statement.sql)) {
       for (const word of getWords(statement.sql)) checkedWords.add(word);
     }
+    trackExistenceCheck(existenceChecks, statement.sql, dialect);
     for (const match of matchStatement(statement.sql, dialect, {
       identityInsertTables,
+      existenceChecks,
       isNested: depth > 0,
     })) {
       if (match.kind === "identity-insert") {

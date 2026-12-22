@@ -17,6 +17,7 @@ import {
   splitTopLevel,
   TSQL_UPDATE_STATISTICS,
 } from "../../sql/statements.js";
+import { type ExistenceChecks, isGuardedInsert } from "./insert-guards.js";
 
 export const RULE_CLASSES = {
   "create-schema": "safe",
@@ -87,6 +88,8 @@ export type ExplicitIds = {
   rows: number | null;
   /** Lowest and highest id when every id is an integer literal, otherwise `null`. */
   range: { first: number; last: number } | null;
+  /** Set when every insert skips or updates a row that already has one of its ids. */
+  isGuarded?: boolean;
 };
 
 export type StatementMatch =
@@ -119,6 +122,8 @@ export type SequenceNext = { kind: "after-max" } | { kind: "value"; value: numbe
 type MatchContext = {
   /** Keys (`SqlName.key`) of tables under `SET IDENTITY_INSERT ... ON` earlier in the same migration. */
   identityInsertTables: ReadonlySet<string>;
+  /** What `IF NOT EXISTS (...)` statements earlier in the same migration look for. */
+  existenceChecks?: ExistenceChecks;
   /** Whether the statement comes from inside another one (a `DO` body); only there Postgres `EXECUTE` runs text. */
   isNested?: boolean;
 };
@@ -525,10 +530,15 @@ function matchInsert({ sql, match, dialect, context }: MatchInsertOptions): Rule
     .trim()
     .replace(/^OVERRIDING\s+(?:SYSTEM|USER)\s+VALUE\s+/i, "");
   const values = idIndex === -1 ? null : readValues(source, idIndex, dialect);
+  const idColumn = idIndex === -1 ? null : (columns[idIndex] as string);
+  const checks = context.existenceChecks ?? new Map();
+  const isGuarded =
+    idColumn !== null && isGuardedInsert({ table, idColumn, ids: values ?? [], source, checks, dialect });
   const explicitIds: ExplicitIds = {
-    column: idIndex === -1 ? null : (columns[idIndex] as string),
+    column: idColumn,
     rows: values === null ? null : values.length,
     range: values === null ? null : getIntegerRange(values),
+    ...(isGuarded ? { isGuarded } : {}),
   };
   return [
     {
@@ -560,6 +570,7 @@ export function mergeExplicitIds(a: ExplicitIds, b: ExplicitIds): ExplicitIds {
       a.range === null || b.range === null
         ? null
         : { first: Math.min(a.range.first, b.range.first), last: Math.max(a.range.last, b.range.last) },
+    ...(a.isGuarded && b.isGuarded ? { isGuarded: true } : {}),
   };
 }
 
