@@ -8,6 +8,8 @@ import {
   startBackgroundProcess,
 } from "../../process/background-process.js";
 import { describeFetchError, pollUrl } from "../../process/http-poll.js";
+import { onInterrupt } from "../../process/interrupt.js";
+import type { Redact } from "../../process/redact.js";
 import { describeProcessError, getTailLines, runProcess } from "../../process/run-process.js";
 import { err, ok, type Result } from "../../result.js";
 import { type BehaviourConfig, PORT_PLACEHOLDER } from "./config.js";
@@ -38,6 +40,8 @@ type StackRunOptions = {
   logDir: string;
   env: NodeJS.ProcessEnv;
   log(message: string): void;
+  /** Applied to everything written to a log file. */
+  redact: Redact;
 };
 
 export type TestSummary = {
@@ -79,6 +83,13 @@ export async function runStackCycle(options: StackRunOptions): Promise<StackRunO
   let tests: Result<TestSummary, StackFailure> | undefined;
   let collected: Result<string, string> | undefined;
   let stopError: StackFailure | undefined;
+  // `stop` runs once: at the end of the cycle, or earlier when the CLI is interrupted while the stack is up.
+  let stopping: Promise<StackFailure | undefined> | undefined;
+  const stopOnce = () => {
+    stopping ??= stopStack(options, context);
+    return stopping;
+  };
+  const forgetInterrupt = options.config.stop === undefined ? () => {} : onInterrupt(stopOnce);
   try {
     const startedAt = Date.now();
     const started = await startStack(options, context);
@@ -88,7 +99,8 @@ export async function runStackCycle(options: StackRunOptions): Promise<StackRunO
     tests = verified.ok ? await runTests(options, context) : verified;
     if (!tests.ok || tests.value.failed.length > 0) collected = await collect(options, context);
   } finally {
-    stopError = await stopStack(options, context);
+    stopError = await stopOnce();
+    forgetInterrupt();
     await context.app.process?.stop();
     await saveBackgroundOutput(options, context);
   }
@@ -126,7 +138,7 @@ async function writeLog(
   const path = join(options.logDir, name);
   try {
     await mkdir(options.logDir, { recursive: true });
-    await writeFile(path, content, "utf8");
+    await writeFile(path, options.redact(content), "utf8");
     return path;
   } catch (error) {
     options.log(`cannot write the command log ${path} (${(error as NodeJS.ErrnoException).code ?? error})`);

@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { main } from "../../src/main.js";
+import { runInterruptCleanups } from "../../src/process/interrupt.js";
+import { killAllProcessGroups } from "../../src/process/run-process.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
 import { isProcessAlive } from "../helpers/process-state.js";
 import { passTime, restoreClock, useSteerableClock, waitForLine } from "../helpers/steerable-clock.js";
@@ -264,6 +266,45 @@ describe("behaviour layer", () => {
         error: "test command at base (2.2.4): the result files hold no test case that ran (2 skipped)",
       });
     });
+  });
+
+  it("redacts the GitHub token a failing command printed, in the report and in its log file", async () => {
+    const token = "ghs_0123456789abcdef";
+    const { layer } = await check(
+      { start: { run: 'echo "+ login -p $GH_TOKEN" >&2; exit 1' }, test: TEST },
+      { env: { GH_TOKEN: token } },
+    );
+    const log = join(scratch, "logs", "behaviour", "check-start-revision.log");
+    expect(layer.status).toBe("failed");
+    expect(layer.outputs).toEqual([
+      { command: "start command at revision (2.3.4) exited 1", tail: "+ login -p ***", log },
+    ]);
+    expect(readFileSync(log, "utf8")).toBe(
+      '$ echo "+ login -p $GH_TOKEN" >&2; exit 1\n\n# stdout\n\n\n# stderr\n+ login -p ***\n',
+    );
+  });
+
+  it("runs stop once when the check is interrupted while the tests run", async () => {
+    const started = join(scratch, "test-started");
+    const stopped = join(scratch, "stopped");
+    const checking = check(
+      {
+        test: {
+          ...TEST,
+          run: `node -e "require('fs').writeFileSync(process.env.TEST_STARTED, 'running\\n'); setTimeout(() => {}, 600000)"`,
+        },
+        stop: { run: `node -e "require('fs').appendFileSync(process.env.STOPPED, 'stopped\\n')"` },
+      },
+      { env: { TEST_STARTED: started, STOPPED: stopped } },
+    );
+    await waitForLine(started, "running");
+    // What the CLI does on SIGINT or SIGTERM, without ending this process.
+    killAllProcessGroups();
+    expect(await runInterruptCleanups(60_000)).toBe(true);
+    expect(readFileSync(stopped, "utf8")).toBe("stopped\n");
+    const { layer } = await checking;
+    expect(layer.status).toBe("failed");
+    expect(readFileSync(stopped, "utf8")).toBe("stopped\n");
   });
 
   it("keeps every line of a failed start in its log and names it in the baseline failure", async () => {

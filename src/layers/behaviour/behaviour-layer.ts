@@ -44,6 +44,7 @@ export const behaviourLayer = defineLayer({
     };
     // Kept after the run (in the cache or --log-dir); the temp dir only when the caller keeps no logs.
     const logDir = context.logDir ?? join(context.tempDir, "logs");
+    const redact = context.redact ?? ((text: string) => text);
 
     const testSide = config.test.side;
     // Without `start` and `stop` the stack runs outside the tool; it is still the other side's.
@@ -72,6 +73,7 @@ export const behaviourLayer = defineLayer({
         logDir,
         env: context.env,
         log: (message) => context.log(`baseline: ${message}`),
+        redact,
       });
       notes.push(...baseline.notes.map((note) => `baseline: ${note}`));
       notes.push(...describeCollected(baseline, "baseline: "));
@@ -98,6 +100,7 @@ export const behaviourLayer = defineLayer({
       logDir,
       env: context.env,
       log: context.log,
+      redact,
     });
     notes.push(...cycle.notes);
     notes.push(...describeCollected(cycle, ""));

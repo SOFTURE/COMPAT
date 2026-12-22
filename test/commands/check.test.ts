@@ -2,9 +2,10 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type CheckOptions, runCheck } from "../../src/commands/check.js";
+import { defineLayer } from "../../src/layers/layer.js";
 import { createFakeGitHub, GITHUB_ENV } from "../helpers/fake-github.js";
 import { createRepo, type TestRepo, writeRepoFile } from "../helpers/git-repo.js";
-import { createIo, createStubLayer } from "../helpers/stub-layer.js";
+import { createFinding, createIo, createStubLayer } from "../helpers/stub-layer.js";
 
 let repo: TestRepo;
 const options = (overrides: Partial<CheckOptions> = {}): CheckOptions => ({
@@ -111,6 +112,41 @@ describe("runCheck", () => {
     expect(await runCheck(options(), run.io)).toBe(1);
     expect(run.stdout()).toContain("- **stub** failed: unexpected error: kaboom");
     expect(await runCheck(options({ allowIncomplete: true }), createIo(repo.dir, [throwing]).io)).toBe(0);
+  });
+
+  it("redacts the GitHub token values wherever a layer put them, in the report and in its log lines", async () => {
+    const token = "ghs_0123456789abcdef";
+    const other = "github_pat_0123456789";
+    const leaking = createStubLayer("stub", () => ({
+      layer: "stub",
+      status: "failed",
+      error: `setup command exited 1: + login -p ${token}`,
+      findings: [createFinding("safe", { message: `header Authorization: Bearer ${other}` })],
+      notes: [`ran with ${token}`, "short values such as 1234567 stay"],
+      outputs: [{ command: "start command", tail: `+ curl -H ${token}\nHTTP 401` }],
+    }));
+    const logging = defineLayer({
+      ...leaking,
+      async run(context) {
+        context.log(`calling the API with ${token}`);
+        return leaking.run(context);
+      },
+    });
+    for (const format of ["md", "json"] as const) {
+      const run = createIo(repo.dir, [logging]);
+      const io = {
+        ...run.io,
+        env: { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: other, SHORT: "1234567" },
+      };
+      expect(await runCheck(options({ format }), io)).toBe(1);
+      expect(run.stdout()).not.toContain(token);
+      expect(run.stdout()).not.toContain(other);
+      expect(run.stdout()).toContain("+ login -p ***");
+      expect(run.stdout()).toContain("Bearer ***");
+      expect(run.stdout()).toContain("short values such as 1234567 stay");
+      expect(run.stderr()).toContain("[stub] calling the API with ***\n");
+      expect(run.stderr()).not.toContain(token);
+    }
   });
 
   it("gives each layer a temporary directory and removes it after the run", async () => {
