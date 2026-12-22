@@ -57,9 +57,9 @@ describe("the action's report comment", () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   /** Runs the comment step as the runner does and returns what it wrote to the pull request. */
-  function comment(report: string, comments: Comment[] = []): Write[] {
+  function comment(report: string | null, comments: Comment[] = []): Write[] {
     const log = join(dir, "gh.log");
-    writeFileSync(join(dir, "report.md"), report);
+    writeFileSync(join(dir, "report.md"), report ?? "");
     writeFileSync(join(dir, "comments.json"), JSON.stringify(comments));
     writeFileSync(join(dir, "step.sh"), getStepScript("Comment the report on the pull request"));
     execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir, "step.sh")], {
@@ -68,7 +68,7 @@ describe("the action's report comment", () => {
         ...process.env,
         PATH: `${dir}:${process.env.PATH}`,
         RUNNER_TEMP: dir,
-        REPORT: join(dir, "report.md"),
+        REPORT: report === null ? "" : join(dir, "report.md"),
         PR_NUMBER: "7",
         COMMENT_KEY: "default",
         RUN_URL: "https://example.com/run/1",
@@ -97,6 +97,17 @@ describe("the action's report comment", () => {
         method: "POST",
         path: "repos/acme/shop/issues/7/comments",
         body: `${MARKER}\n# Backward compatibility\n\n<sub>[softure-compat run](https://example.com/run/1)</sub>\n`,
+      },
+    ]);
+  });
+
+  it.skipIf(!hasJq)("replaces an older report when the check could not run, and posts nothing new", () => {
+    expect(comment(null)).toEqual([]);
+    expect(comment(null, [bySomeone(5, "Bot", "NONE")])).toEqual([
+      {
+        method: "PATCH",
+        path: "repos/acme/shop/issues/comments/5",
+        body: `${MARKER}\n## Backward compatibility\n\nThe check could not run on the latest push; see the [job log](https://example.com/run/1).\n`,
       },
     ]);
   });

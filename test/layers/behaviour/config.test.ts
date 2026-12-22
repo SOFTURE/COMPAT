@@ -57,6 +57,7 @@ describe("behaviour config", () => {
 
 describe("matchesTestPattern", () => {
   it.each([
+    ['Parser.reads "a\nb"', "Parser.*", true],
     ["Api.PetsTests.Returns_count", "Api.PetsTests.Returns_count", true],
     ["Api.PetsTests.Returns_count", "Api.PetsTests.*", true],
     ["Api.PetsTests.Returns_count", "*Returns*", true],

@@ -149,7 +149,7 @@ runs:
         if-no-files-found: ignore
 
     - name: Comment the report on the pull request
-      if: inputs.comment == 'true' && steps.check.outputs.report != '' && github.event.pull_request
+      if: inputs.comment == 'true' && github.event.pull_request && (steps.check.outputs.report != '' || steps.check.outputs.exit-code == '2')
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -164,7 +164,9 @@ runs:
         LIMIT=60000
         {
           echo "${MARKER}"
-          if [ "$(wc -c < "${REPORT}")" -gt "${LIMIT}" ]; then
+          if [ -z "${REPORT}" ]; then
+            printf '## Backward compatibility\n\nThe check could not run on the latest push; see the [job log](%s).\n' "${RUN_URL}"
+          elif [ "$(wc -c < "${REPORT}")" -gt "${LIMIT}" ]; then
             CUT="${RUNNER_TEMP}/softure-compat-comment-cut.md"
             # Cut on a line boundary so a multi-byte character is never split.
             head -c "${LIMIT}" "${REPORT}" | sed '$d' > "${CUT}"
@@ -193,7 +195,8 @@ runs:
           gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" -F "body=@${BODY}" > /dev/null \
             && echo "Updated the report comment on pull request #${PR_NUMBER}." \
             || echo "::warning::softure-compat: cannot update the report comment on pull request #${PR_NUMBER} (it needs pull-requests: write); the report is in the job summary."
-        else
+        elif [ -n "${REPORT}" ]; then
+          # Without a report only an older comment changes, so it does not go on showing the verdict of another push.
           gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -F "body=@${BODY}" > /dev/null \
             && echo "Commented the report on pull request #${PR_NUMBER}." \
             || echo "::warning::softure-compat: cannot comment on pull request #${PR_NUMBER} (it needs pull-requests: write); the report is in the job summary."
