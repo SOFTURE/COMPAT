@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,7 @@ import {
   isOpenapiDocument,
 } from "../../../src/layers/openapi/serve-spec.js";
 import { resolveSpec } from "../../../src/layers/openapi/spec-source.js";
+import { findFreePort } from "../../../src/process/background-process.js";
 import { createRepo, type TestRepo } from "../../helpers/git-repo.js";
 import { FAKE_OASDIFF } from "../../helpers/oasdiff.js";
 import { isProcessAlive } from "../../helpers/process-state.js";
@@ -170,6 +172,73 @@ describe("serve spec source", () => {
     });
     expect(isProcessAlive(Number(await readFile(pidFile, "utf8")))).toBe(false);
   }, 15_000);
+});
+
+describe("serve spec source on a fixed port", () => {
+  const takePort = async () => {
+    const port = await findFreePort();
+    if (!port.ok) throw new Error(port.error);
+    return port.value;
+  };
+  const fixed = (port: number, overrides: Partial<ServeSource> = {}) =>
+    serve({
+      url: `http://127.0.0.1:${port}/swagger/v1/swagger.json`,
+      env: { APP_PORT: String(port) },
+      ...overrides,
+    });
+
+  it("fails when something already accepts connections on the address of a URL without {port}", async () => {
+    const port = await takePort();
+    const other = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end('{"openapi":"3.0.3","info":{"title":"another app","version":"9"},"paths":{}}');
+    });
+    await new Promise<void>((done) => other.listen(port, "127.0.0.1", done));
+    try {
+      expect(await resolveAt(revision, fixed(port))).toEqual({
+        ok: false,
+        error:
+          `serve source at revision (v2): 127.0.0.1:${port} already accepts connections before the app starts, so ` +
+          `http://127.0.0.1:${port}/swagger/v1/swagger.json would be answered by another process; stop it, or use ` +
+          "{port} in url so the app gets a free port",
+      });
+    } finally {
+      other.closeAllConnections();
+      await new Promise((done) => other.close(done));
+    }
+  });
+
+  it("gives base and revision their own spec when both are resolved at once on one fixed port", async () => {
+    const port = await takePort();
+    const [atBase, atRevision] = await Promise.all([
+      resolveSpec({ source: fixed(port), tree: base, tempDir: tempRoot, apiName: "fixed", env: process.env }),
+      resolveSpec({
+        source: fixed(port),
+        tree: revision,
+        tempDir: tempRoot,
+        apiName: "fixed",
+        env: process.env,
+      }),
+    ]);
+    if (!atBase.ok || atBase.value.status !== "found") throw new Error(JSON.stringify(atBase));
+    if (!atRevision.ok || atRevision.value.status !== "found") throw new Error(JSON.stringify(atRevision));
+    expect(await readFile(atBase.value.file, "utf8")).toBe(BASE_SPEC);
+    expect(await readFile(atRevision.value.file, "utf8")).toBe(REVISION_SPEC);
+  });
+});
+
+describe("serve spec source whose app is gone", () => {
+  it("fails when the started app has exited by the time the spec answered", async () => {
+    // The shell of `run` is the app; the process it leaves behind answers only after that shell is gone.
+    const result = await resolveAt(
+      base,
+      serve({ run: `node "${SERVE_APP}" & wait`, env: { APP_PORT: "{port}", APP_OUTLIVE_PARENT: "1" } }),
+    );
+    if (result.ok) throw new Error("expected a failure");
+    expect(result.error).toMatch(
+      /^serve source at base \(v1\): app (was stopped by SIGTERM|exited \d+) by the time http:\/\/127\.0\.0\.1:\{port\}\/swagger\/v1\/swagger\.json answered, so the spec came from another process; app output: listening on \d+$/,
+    );
+  });
 });
 
 describe("serve helpers", () => {

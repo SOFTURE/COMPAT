@@ -4,6 +4,8 @@
 // APP_API_KEY: the spec needs an X-Internal-Api-Key header with this value, otherwise 401.
 // APP_IGNORE_TERM=1: SIGTERM is ignored. APP_PID_FILE: the process id is written there.
 // APP_START_DELAY_MS: how long the app "boots" before it listens. APP_EXIT_CODE: exit at once with it.
+// APP_OUTLIVE_PARENT=1: when the spec is requested, the process that started this one (the shell of `run`) is
+// stopped, and the spec is sent once that process is gone, like an answer from something that is not the app.
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 
@@ -16,6 +18,22 @@ if (process.env.APP_PID_FILE) writeFileSync(process.env.APP_PID_FILE, String(pro
 const port = Number(process.env.APP_PORT);
 const spec = readFileSync(process.env.APP_SPEC ?? "api/spec.json", "utf8");
 const key = process.env.APP_API_KEY;
+const parent = process.ppid;
+
+function isParentGone() {
+  try {
+    process.kill(parent, 0);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** Calls `send` once the parent is gone; the parent's own parent sees it exit before that. */
+function sendAfterParent(send) {
+  if (isParentGone()) send();
+  else setTimeout(() => sendAfterParent(send), 10);
+}
 const server = createServer((request, response) => {
   if (request.url === "/hc") {
     response.writeHead(200);
@@ -28,8 +46,16 @@ const server = createServer((request, response) => {
       response.end();
       return;
     }
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(spec);
+    const send = () => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(spec);
+    };
+    if (process.env.APP_OUTLIVE_PARENT === "1") {
+      process.kill(parent, "SIGTERM");
+      sendAfterParent(send);
+    } else {
+      send();
+    }
     return;
   }
   response.writeHead(404);

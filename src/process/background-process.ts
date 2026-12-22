@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { err, ok, type Result } from "../result.js";
 import {
   killGroup,
@@ -148,5 +148,22 @@ function askForPort(): Promise<Result<number>> {
       const port = typeof address === "object" && address !== null ? address.port : 0;
       server.close(() => resolve(ok(port)));
     });
+  });
+}
+
+/** How long a connection attempt may stay unanswered before the address counts as not accepting. */
+const CONNECT_PROBE_TIMEOUT_MS = 1_000;
+
+/** Whether something accepts TCP connections on `host:port` right now. */
+export function isAcceptingConnections(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port });
+    const finish = (isAccepting: boolean) => {
+      socket.destroy();
+      resolve(isAccepting);
+    };
+    socket.setTimeout(CONNECT_PROBE_TIMEOUT_MS, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
   });
 }
