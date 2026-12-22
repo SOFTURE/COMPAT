@@ -1,3 +1,4 @@
+import { createBodyEnums } from "./body-enums.js";
 import type { OasdiffChange } from "./oasdiff.js";
 import { type AddedType, type Both, createTypePairs, restoreNames } from "./pair-types.js";
 import { createSchemaReader } from "./read-schemas.js";
@@ -6,8 +7,6 @@ import { findTarget, getRefName, isRecord, type Schema, type SchemaDocument } fr
 /** Both specs as documents in which oasdiff compares every type a value can have, and how to read its answer. */
 export type AlignedSpecs = {
   documents: Both<SchemaDocument>;
-  /** Puts the names of the specs back into a text about the documents. */
-  restoreNames(text: string): string;
   /**
    * What a text about a type that is new in a union says: `new-key` when a type the base already had is announced by
    * another key, `new-type` for an ordinary extension, `undefined` when oasdiff's own rating counts.
@@ -17,8 +16,8 @@ export type AlignedSpecs = {
   isRead(operation: string, path: string, direction: string): boolean;
   /** Base types that only one spec names as such, so their derived types are not compared. */
   unmatched: string[];
-  /** New values of an enum that is the whole body of a response; oasdiff has a check only for properties. */
-  addedBodyValues: OasdiffChange[];
+  /** A change of the documents as a change of the specs, or `undefined` for one that says nothing about them. */
+  readChange(change: OasdiffChange): OasdiffChange | undefined;
 };
 
 const METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace", "query"];
@@ -66,7 +65,7 @@ export function alignSpecs(base: SchemaDocument, revision: SchemaDocument): Alig
   /** The schemas of the request or the response of an operation, by its label. */
   const roots = new Map<string, unknown[]>();
   const notRead = new Set<string>();
-  const addedBodyValues: OasdiffChange[] = [];
+  const bodyEnums = createBodyEnums(documents);
 
   /** An object that stands in place or behind a reference to `components`; `undefined` when it cannot be read. */
   const resolve = (side: 0 | 1, value: unknown): Schema | undefined => {
@@ -137,8 +136,11 @@ export function alignSpecs(base: SchemaDocument, revision: SchemaDocument): Alig
     );
   const rewriteResponse: Rewrite = (pair, label) => {
     const headers = pair.map((value) => (isRecord(value?.headers) ? value.headers : undefined)) as Pair;
+    const content = rewriteContent([pair[0]?.content, pair[1]?.content], label).map(
+      (value, side) => value && bodyEnums.repeatValues(value, types.components[side as 0 | 1]),
+    ) as Pair;
     return replaceMembers(pair, {
-      content: rewriteContent([pair[0]?.content, pair[1]?.content], label),
+      content,
       headers: rewriteMap(headers, label, rewriteSchemaOwner),
       links: [undefined, undefined],
     });
@@ -156,32 +158,6 @@ export function alignSpecs(base: SchemaDocument, revision: SchemaDocument): Alig
       }),
     );
   };
-
-  /** The values a body lists when it is an enum; `null` among them says that it is nullable, which oasdiff compares. */
-  const listBodyValues = (side: 0 | 1, body: unknown): unknown[] => {
-    const type = types.components[side][getRefName(isRecord(body) ? body.schema : undefined) ?? ""];
-    return isRecord(type) && Array.isArray(type.enum) ? type.enum.filter((value) => value !== null) : [];
-  };
-
-  const findAddedBodyValues = ([base, revision]: Pair, operation: string, path: string): OasdiffChange[] =>
-    Object.keys(base ?? {}).flatMap((status) => {
-      const [from, to] = [base, revision].map((responses) => {
-        const response = responses?.[status];
-        return isRecord(response) ? toRecord(response.content) : {};
-      }) as Both<Schema>;
-      return pairEntries(from, to, withoutParameters).flatMap(([baseKey, revisionKey]) => {
-        const known = listBodyValues(0, from[baseKey ?? ""]);
-        const added = listBodyValues(1, to[revisionKey ?? ""]).filter((value) => !known.includes(value));
-        if (known.length === 0) return [];
-        return added.map((value) => ({
-          id: "response-body-enum-value-added",
-          text: `added the new \`${value}\` enum value to the response body for the response status \`${status}\``,
-          level: 3,
-          operation,
-          path,
-        }));
-      });
-    });
 
   const rewriteOperation = (items: Pair, pair: Pair, label: string): Both<unknown> => {
     const parameters = pair.map((operation, side) =>
@@ -224,9 +200,6 @@ export function alignSpecs(base: SchemaDocument, revision: SchemaDocument): Alig
         const operations = items.map((item) => (isRecord(item?.[method]) ? item[method] : undefined)) as Pair;
         if (operations[0] === undefined && operations[1] === undefined) continue;
         members[method] = rewriteOperation(items, operations, `${method} ${label}`);
-        const responses = (members[method] as Pair).map((item) => toRecord(item?.responses)) as Both<Schema>;
-        const path = `${prefix}${keys[0] ?? ""}`;
-        addedBodyValues.push(...findAddedBodyValues(responses, method.toUpperCase(), path));
       }
       const rewritten = replaceMembers(items, { ...members, parameters: [undefined, undefined] });
       for (const side of [0, 1] as const) {
@@ -260,8 +233,10 @@ export function alignSpecs(base: SchemaDocument, revision: SchemaDocument): Alig
   return {
     documents: rewritten,
     unmatched: [...types.unmatched],
-    addedBodyValues,
-    restoreNames: (text) => restoreNames(text, types.names),
+    readChange(change) {
+      const read = bodyEnums.readChange(change);
+      return read && { ...read, text: restoreNames(read.text, types.names) };
+    },
     classifyAdded(text) {
       const names = ADDED_TYPES.exec(text)?.[1]?.split(", ") ?? [];
       const kinds = names.map((name) => types.added.get(getRefName({ $ref: name }) ?? ""));

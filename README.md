@@ -338,7 +338,10 @@ oasdiff also reads its own `.oasdiff.yaml` from the working directory and follow
 oasdiff check ids (for example `endpoint-added`, `request-property-became-not-nullable`); see the [oasdiff
 checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md). One is the tool's own, because
 oasdiff has no check for it: `response-body-enum-value-added` (`breaking`), a new value of an enum that is the whole body
-of a response.
+of a response. oasdiff compares such a body as a property named `whole-body`, so its arguments and its severity for
+`response-property-enum-value-added` count for it too. A line of an `--err-ignore` file reads ``GET /status added the new
+`Paid` enum value to the `whole-body` response property for the response status `200` ``, and ends with
+`(media type: application/json)` when the response has several media types.
 
 ```json
 {
