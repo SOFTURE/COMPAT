@@ -355,7 +355,7 @@ Spec sources:
   your working tree). It runs through the shell with that checkout as the working directory and must write `output`,
   relative to the checkout. The environment carries `COMPAT_SIDE` (`base` or `revision`), `COMPAT_REF` and
   `COMPAT_COMMIT`. A committed copy of `output` is deleted before the command runs, so a stale file never passes for a
-  fresh export. The default timeout is 600 seconds (maximum 7200). Use it for specs generated from code (NSwag,
+  fresh export. Every API needs its own `output`, because all exports of a side are written into one checkout. The default timeout is 600 seconds (maximum 7200). Use it for specs generated from code (NSwag,
   Swashbuckle, FastEndpoints), and make sure the command works on a clean checkout (restore dependencies inside it).
 - `{ "kind": "url", "base": "https://dev.example.com/swagger.json", "revision": "https://..." }`: fetched over
   HTTP(S), for example from a DEV environment.

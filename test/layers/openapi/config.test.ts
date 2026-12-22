@@ -34,6 +34,18 @@ describe("openapi config", () => {
     expect(firstIssue({ apis: [] })).toMatch(/^apis: Too small/);
   });
 
+  it.each([
+    [{ kind: "command", run: "x", output: "./openapi.json" }, false],
+    [{ kind: "file", path: "openapi.json" }, false],
+    [{ kind: "command", run: "x", output: "admin.json" }, true],
+    [{ kind: "file", path: "admin.json" }, true],
+  ])("rejects an output file that another API also uses: %o", (other, isValid) => {
+    const own = api({ kind: "command", run: "x", output: "openapi.json" });
+    const parsed = parse({ apis: [own, { ...api(other), name: "admin" }] });
+    expect(parsed.success).toBe(isValid);
+    if (!isValid) expect(parsed.error?.issues[0]?.message).toContain("needs its own output file");
+  });
+
   it("rejects a nested typo", () => {
     expect(firstIssue({ apis: [api({ kind: "file", path: "a.json" }, { acept: [] })] })).toBe(
       'apis.0: Unrecognized key: "acept"',
