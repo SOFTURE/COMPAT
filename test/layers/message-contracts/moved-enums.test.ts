@@ -72,6 +72,69 @@ describe("enums behind a property whose type reads the same", () => {
     ]);
   });
 
+  describe("under another name in the revision", () => {
+    const billing = (members: string) => status(members, "Acme.Billing");
+    const billed = (namespace: string) =>
+      `using ${namespace};\nnamespace Acme.Bills;\npublic record Billed(Status? State, List<Status> All);`;
+    const gone = [removed, "needs-action enum-removed Acme.Billing.Status"];
+    const merge = (members: string, storage: Storage = "string") =>
+      compare(
+        [status("New, Paid"), placed("Status"), billing("New, Paid"), billed("Acme.Billing")],
+        [status(members, "Acme.Shared"), placed("Status", "Acme.Shared"), billed("Acme.Shared")],
+        storage,
+      );
+
+    it("compares the members of two enums that became one", () => {
+      expect(merge("New, Paid")).toEqual(gone);
+      expect(merge("New, Paid", "int")).toEqual(gone);
+      expect(merge("New")).toEqual([
+        removed,
+        "breaking enum-member-removed Acme.Shared.Status.Paid",
+        "needs-action enum-removed Acme.Billing.Status",
+      ]);
+      expect(merge("Paid, New", "int")).toContain("breaking enum-member-renumbered Acme.Shared.Status.Paid");
+    });
+
+    it.each<[string, string[]]>([
+      ["New, Paid", []],
+      ["New", ["breaking enum-member-removed Acme.Billing.Status.Paid"]],
+      ["New, Paid, Late", ["rollback-risk enum-member-added Acme.Billing.Status.Late"]],
+    ])("compares the members of an enum that one message gets for its own: %s", (members, expected) => {
+      const base = [status("New, Paid"), placed("Status"), billed("Acme.Enums")];
+      const revision = [status("New, Paid"), placed("Status"), billing(members), billed("Acme.Billing")];
+      expect(compare(base, revision)).toEqual(expected);
+    });
+
+    it("compares the members of a renamed enum, and those of another enum it is replaced by", () => {
+      const next = (members: string) => [
+        status(members).replace("Status", "OrderStatus"),
+        placed("Dictionary<string, OrderStatus>"),
+      ];
+      const base = [status("New, Paid"), placed("Dictionary<string, Status>")];
+      expect(compare(base, next("New, Paid"))).toEqual([removed]);
+      expect(compare(base, next("Low, High")).filter((change) => change.startsWith("breaking"))).not.toEqual(
+        [],
+      );
+    });
+
+    it("keeps the change between enums that the wire writes in another way", () => {
+      const renamed = status("New, Paid").replace("Status", "OrderStatus");
+      const before = index([status("New, Paid"), placed("Status")], "string");
+      const after = index([renamed, placed("OrderStatus")], "int");
+      expect(compareContracts(before, after).map(({ id }) => id)).toContain("message-property-type-changed");
+    });
+
+    it("keeps a real change of the type", () => {
+      const changed = "breaking message-property-type-changed Acme.Orders.Placed.State";
+      const renamed = status("New, Paid").replace("Status", "OrderStatus");
+      for (const type of ["string", "int", "List<OrderStatus>"])
+        expect(compare([status("New, Paid"), placed("Status")], [renamed, placed(type)])).toContain(changed);
+      expect(compare([status("New, Paid"), placed("Status")], [renamed, placed("OrderStatus?")])).toContain(
+        "rollback-risk message-property-nullability-changed Acme.Orders.Placed.State",
+      );
+    });
+  });
+
   it("does not compare two enums of one name that no message connects", () => {
     const base = [status("New, Paid"), "namespace N; public record Keep(int X);", placed("Status")];
     const revision = [

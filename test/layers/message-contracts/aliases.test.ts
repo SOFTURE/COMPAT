@@ -37,10 +37,10 @@ const compare = (base: string, revision: string, declared = DECLARED) =>
   );
 
 /** An alias, the type it stands for, and another type to point it at. */
-const KINDS: Record<string, { target: string; other: string }> = {
+const KINDS: Record<string, { target: string; other: string; isSameOnTheWire?: true }> = {
   "a declared type": { target: "Acme.Shipping.Address", other: "Acme.Billing.Address" },
   "a declared type with global::": { target: "global::Acme.Shipping.Address", other: "Acme.Billing.Address" },
-  "an enum": { target: "Acme.Shipping.Kind", other: "Acme.Billing.Kind" },
+  "an enum": { target: "Acme.Shipping.Kind", other: "Acme.Billing.Kind", isSameOnTheWire: true },
   "a type of .NET": { target: "System.Guid", other: "System.String" },
   "a type of a package": { target: "Vendor.Money", other: "Other.Money" },
   "a keyword": { target: "int", other: "long" },
@@ -79,15 +79,19 @@ const CASES = Object.entries(KINDS).flatMap(([kind, types]) =>
 );
 
 describe("an alias with a name of its own", () => {
-  it.each(CASES)("of $kind in $place, $where, reads as its target", ({ target, other, write, direct }) => {
-    const plain = `namespace Acme.Orders;\n${write(target)}`;
-    const aliased = `${direct(target)}\n${write("Alias")}`;
-    expect(compare(plain, aliased)).toEqual([]);
-    expect(compare(aliased, plain)).toEqual([]);
-    expect(compare(aliased, `${direct(other)}\n${write("Alias")}`)).toEqual([
-      "breaking message-property-type-changed Acme.Orders.Placed.Value",
-    ]);
-  });
+  it.each(CASES)(
+    "of $kind in $place, $where, reads as its target",
+    ({ target, other, isSameOnTheWire, write, direct }) => {
+      const plain = `namespace Acme.Orders;\n${write(target)}`;
+      const aliased = `${direct(target)}\n${write("Alias")}`;
+      expect(compare(plain, aliased)).toEqual([]);
+      expect(compare(aliased, plain)).toEqual([]);
+      // Two enums with the same members, of which the wire holds nothing else.
+      expect(compare(aliased, `${direct(other)}\n${write("Alias")}`)).toEqual(
+        isSameOnTheWire ? [] : ["breaking message-property-type-changed Acme.Orders.Placed.Value"],
+      );
+    },
+  );
 
   it("is no change when a second type of the name makes it necessary", () => {
     expect(

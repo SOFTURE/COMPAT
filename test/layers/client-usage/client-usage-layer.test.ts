@@ -32,7 +32,7 @@ beforeAll(() => {
     },
     {
       files: {
-        "app/client.ts": `${CLIENT}export const getPet = (id: string) => { const url = "api/pets/" + id; return fetch(url); };\n`,
+        "app/client.ts": `${CLIENT}export const getPet = (id: string) => { const url = PETS + "/" + id; return fetch(url); };\n`,
       },
       tag: "app-4",
     },
@@ -101,6 +101,12 @@ beforeAll(() => {
         "app/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
         "app/relative.ts": 'export const listOwners = () => axios.get("api/owners");\n',
         "app/unread.ts": `export * from "./relative";\n${CLIENT}`,
+        "app/hidden.ts":
+          'import { URLS } from "./urls";\nexport const getOwner = (id: string) => axios.get(URLS.owners + "/" + id);\n',
+        "app/unknown.ts": `export * from "./hidden";\n${CLIENT}`,
+        "app/http.ts":
+          'export const send = (path: string) => { const url = BASE + "/" + path; return fetch(url); };\n',
+        "app/helper.ts": `export * from "./http";\n${CLIENT}`,
         "package.json": '{ "name": "@acme/app", "dependencies": { "axios": "^1.0.0" } }',
       },
       tag: "app-10",
@@ -159,7 +165,7 @@ describe("a client that passes on the exports of another file", () => {
     async (name) => expect(await getClasses(`app/${name}.ts`)).toEqual(["breaking", "safe"]),
   );
 
-  it.each(["typed", "fetch", "configured", "user"])(
+  it.each(["typed", "fetch", "configured", "user", "helper"])(
     "refines as before when the other file requests nothing: app/%s.ts",
     async (name) => {
       const outcome = await read(`app/${name}.ts`);
@@ -167,9 +173,12 @@ describe("a client that passes on the exports of another file", () => {
     },
   );
 
-  it("keeps every class when the other file is not there", async () => {
-    expect(await getClasses("app/gone.ts")).toEqual(["breaking", "breaking"]);
-    expect((await read("app/gone.ts")).calls).toEqual([expect.objectContaining({ isIncomplete: true })]);
+  it.each([
+    ["is not there", "app/gone.ts"],
+    ["makes a request that shows no path", "app/unknown.ts"],
+  ])("keeps every class when the other file %s", async (_, path) => {
+    expect(await getClasses(path)).toEqual(["breaking", "breaking"]);
+    expect((await read(path)).calls).toEqual([expect.objectContaining({ isIncomplete: true })]);
   });
 
   it("reads the other file as a client when the configuration names it", async () => {
@@ -357,7 +366,7 @@ describe("client-usage layer", () => {
     ],
     [
       { refs: ["app-4"] },
-      'client "mobile": app-4: 1 request URL(s) in app/client.ts could not be read, first "api/pets/" at line 2; their operations would count as not called',
+      'client "mobile": app-4: 1 request URL(s) in app/client.ts could not be read, first "/" at line 2; their operations would count as not called',
     ],
     [{ sources: ["web/**/*.ts"] }, 'client "mobile": app-1: sources web/**/*.ts match no file'],
     [

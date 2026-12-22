@@ -27,6 +27,20 @@ export function normalizePath(path: string): string {
   return `/${segments.join("/")}`;
 }
 
+/**
+ * A path from its first `/`, in whatever characters the spec writes it (`/odata/Products({key})`): a string that is no
+ * path adds an operation nobody asks about, one that is left out would read as "not called".
+ */
+const PATH_LITERAL = /^\/(?![/*\s])[^\n]+$/;
+/** What stands in front of a path: a host (`https://api.test`, `//${host}`) or template holes (`${host}:${port}`). */
+export const LEADING_BASE =
+  /^(?:(?:(?:[a-z][a-z\d+.-]*|\$\{\}|\{=\}):)?\/\/[^\s/?#]+|(?:\$\{\}|\{=\})(?:[:.]?(?:\$\{\}|\{=\}|\d))*)(?=\/)/i;
+/** The path a text holds, without the host or the template holes in front, or `undefined` when it is not a path. */
+export function readPath(text: string): string | undefined {
+  const path = text.replace(LEADING_BASE, "");
+  return path.length > 1 && PATH_LITERAL.test(path) ? path : undefined;
+}
+
 /** `POST /api/pets/{petId}` → `{ method: "post", path: "/api/pets/{}" }`, or `undefined` for other subjects. */
 export function parseOperation(subject: string): { method: HttpMethod; path: string } | undefined {
   const match = /^([A-Z]+) (\/\S*)$/.exec(subject);

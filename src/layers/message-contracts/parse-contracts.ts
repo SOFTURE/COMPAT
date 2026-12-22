@@ -746,9 +746,13 @@ function readOnlyLiteral(list: Token[], open: number): string | null {
   return list[open]?.text === "(" && isLiteral(argument) && list[at + 1]?.text === ")" ? argument.text : null;
 }
 
+const DEFAULT_PREFIX = "urn:message:";
+const NOT_PREFIXED = " (without the default prefix)";
+
 /**
  * The URN of `[MessageUrn("x")]` and `[MessageUrn("x", useDefaultPrefix: false)]`, whose arguments open at `open`,
- * without the default prefix `urn:message:`; `null` when the arguments are no literals.
+ * without the default prefix `urn:message:`. One that has no such prefix (`useDefaultPrefix: false`) says so, since it is
+ * another URN than the same text behind the prefix. `null` when the arguments are no literals.
  */
 function readUrn(list: Token[], open: number): string | null {
   const close = list.findIndex(
@@ -756,16 +760,20 @@ function readUrn(list: Token[], open: number): string | null {
   );
   if (list[open]?.text !== "(" || close === -1) return null;
   const urns: string[] = [];
+  let isPrefixed = true;
   for (let at = open + 1; at < close; at += 2) {
     if (list[at]?.kind === "identifier" && list[at + 1]?.text === ":") at += 2;
     const argument = list[at];
     const isFlag = argument?.kind === "identifier" && ["true", "false"].includes(argument.text);
-    if (isLiteral(argument)) urns.push(argument.text);
-    else if (!isFlag) return null;
+    if (isFlag) isPrefixed = argument.text === "true";
+    else if (isLiteral(argument)) urns.push(argument.text);
+    else return null;
     if (at + 1 !== close && list[at + 1]?.text !== ",") return null;
   }
   const [urn, ...more] = urns;
-  return urn === undefined || more.length > 0 ? null : urn.replace(/^urn:message:/, "");
+  if (urn === undefined || more.length > 0) return null;
+  if (!isPrefixed && !urn.startsWith(DEFAULT_PREFIX)) return `${urn}${NOT_PREFIXED}`;
+  return urn.startsWith(DEFAULT_PREFIX) ? urn.slice(DEFAULT_PREFIX.length) : urn;
 }
 
 /**

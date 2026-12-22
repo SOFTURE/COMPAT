@@ -32,7 +32,7 @@ const PROPERTY_RULES: Record<string, "required" | "not-nullable"> = {
 
 const MAX_EVIDENCE = 10;
 
-/** A file whose exports the generated client passes on; one that is not there has no operations to tell. */
+/** A file whose exports the generated client passes on; without operations it may request any. */
 export type PassedOnFile = { path: string; operations?: ClientOperation[] };
 
 /** What one client ref calls, read from its generated client. */
@@ -150,10 +150,13 @@ function findOperations(
 ): ClientOperation[] {
   const isOfMethod = (operation: ClientOperation) => operation.method === "*" || operation.method === method;
   const isOfPath = (operation: ClientOperation) => isSamePath(operation.pathPattern ?? operation.path, path);
-  const isWritten = operations.some((operation) => isOfMethod(operation) && isOfPath(operation));
+  // A path that is only possible says nothing about how the client writes the others.
+  const isWritten = operations.some(
+    (operation) => !operation.isPossible && isOfMethod(operation) && isOfPath(operation),
+  );
   return operations.filter(
     (operation) =>
-      isOfMethod(operation) && (isWritten ? isOfPath(operation) : fillsParameter(operation.path, path)),
+      isOfMethod(operation) && (isOfPath(operation) || (!isWritten && fillsParameter(operation.path, path))),
   );
 }
 

@@ -1,7 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
-import { isDocumentation } from "./merge-schemas.js";
+import {
+  isAnyValue,
+  isConstraining,
+  isDocumentation,
+  pickAnnotations,
+  toVersion30Bounds,
+} from "./merge-schemas.js";
 import type { Branch, SchemaReader, TypeShape, TypeUse } from "./read-schemas.js";
-import { getRefName, SCHEMA_REF, type Schema } from "./schema-document.js";
+import { getRefName, isRecord, SCHEMA_REF, type Schema } from "./schema-document.js";
 
 /** A type that is new in a union: one the base did not have, or one the base announced by another key. */
 export type AddedType = "new-type" | "new-key";
@@ -51,6 +57,20 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
   const known = new Map<string, Both<unknown>>();
   let lastId = 0;
 
+  /** Two specs of version 3.1 already have the notation of the merged schemas, and keep oasdiff's check ids for it. */
+  const writeBounds = readers.some(({ isVersion30 }) => isVersion30)
+    ? toVersion30Bounds
+    : (keywords: Schema) => keywords;
+
+  /**
+   * Whether a type leaves open what it says about `null`: a type of any value allows it in 3.1. Between two 3.0 specs a
+   * `nullable: true` that is gone is what the generator meant to say (`object?` in C#), unless the schema is `true`.
+   */
+  const isNullOpen = ({ merged, union }: TypeShape) =>
+    union === undefined &&
+    isAnyValue(merged) &&
+    (!readers.every(({ isVersion30 }) => isVersion30) || Object.hasOwn(merged.keywords, "x-any-value"));
+
   const read = (side: 0 | 1, use: TypeUse | undefined) =>
     use === undefined ? undefined : readers[side].read(use);
   const pairLists = (base: unknown[] = [], revision: unknown[] = []) =>
@@ -64,7 +84,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
     const key = `${base ? readers[0].getKey(base) : ""} ${revision ? readers[1].getKey(revision) : ""}`;
     const existing = known.get(key);
     if (existing !== undefined) return existing;
-    const shapes: Both<TypeShape | undefined> = [read(0, base), read(1, revision)];
+    const shapes = alignNotation([read(0, base), read(1, revision)]);
     const [from, to] = shapes;
     if (base !== undefined && revision !== undefined && from !== undefined && to !== undefined) {
       const other = pairOwn(base, revision, from, to) ?? pairDifferentTypes(base, revision, from, to);
@@ -90,6 +110,44 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
       if (contents[side] !== undefined) components[side][name] = contents[side];
     }
     return result;
+  }
+
+  /** One spec lists types or values in a union, the other in `type` or `enum`: both are compared as such a list. */
+  function alignNotation(shapes: Both<TypeShape | undefined>): Both<TypeShape | undefined> {
+    const [from, to] = shapes;
+    if (from === undefined || to === undefined || !from.union === !to.union) return shapes;
+    return [toList(0, from), toList(1, to)];
+  }
+
+  /** A union of nothing but types (`string`, `integer`) or of values of one type as one schema; any other as it is. */
+  function toList(side: 0 | 1, shape: TypeShape): TypeShape {
+    if (shape.union === undefined || shape.base !== undefined) return shape;
+    const types: string[] = [];
+    const values: unknown[] = [];
+    let listing = 0;
+    for (const { use } of shape.union.branches) {
+      const merged = read(side, use)?.merged;
+      if (merged === undefined || merged.isNullable) return shape;
+      const { type, enum: listed, ...rest } = merged.keywords;
+      const isMore = Object.keys(rest).some((keyword) => !isDocumentation(keyword));
+      const parts = [merged.properties.size, merged.required.size, merged.items.length, merged.values.length];
+      if (typeof type !== "string" || isMore || parts.some((count) => count > 0)) return shape;
+      types.push(type);
+      if (Array.isArray(listed)) {
+        values.push(...listed);
+        listing += 1;
+      }
+    }
+    const kinds = new Set(types);
+    // A value that two types of a `oneOf` allow is not allowed at all.
+    const isList =
+      listing === 0 && kinds.size === types.length && !(kinds.has("integer") && kinds.has("number"));
+    const isEnum = listing === types.length && kinds.size === 1 && new Set(values).size === values.length;
+    if (!isList && !isEnum) return shape;
+    const type = kinds.size === 1 ? types[0] : types;
+    const { union: _union, merged, ...others } = shape;
+    const keywords = { ...merged.keywords, type, ...(isEnum ? { enum: values } : {}) };
+    return { ...others, merged: { ...merged, keywords } };
   }
 
   /** A base type whose derived types only one spec names is compared by what it has itself. */
@@ -144,6 +202,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
 
   function writeAsIs(use: TypeUse | undefined): unknown {
     const schemas = use?.parts.map(({ schema }) => schema);
+    if (use?.isNullable) return { nullable: true, allOf: schemas };
     return schemas?.length === 1 ? schemas[0] : schemas && { allOf: schemas };
   }
 
@@ -160,11 +219,15 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
     }
     const items = pairLists(from?.merged.items, to?.merged.items);
     const values = pairLists(from?.merged.values, to?.merged.values);
+    const isOpen = [from, to].map((shape) => shape !== undefined && isNullOpen(shape));
     return [from, to].map((shape, side) => {
       if (shape === undefined) return undefined;
-      const { keywords, isNullable, required } = shape.merged;
+      const { keywords, required } = shape.merged;
+      // A type of any value says about `null` what the other one says.
+      const nullSource = isOpen[side] ? (isOpen[1 - side] ? undefined : [from, to][1 - side]) : shape;
+      const isNullable = nullSource?.merged.isNullable === true;
       return {
-        ...keywords,
+        ...writeBounds(keywords),
         ...(isNullable ? { nullable: true } : {}),
         ...(required.size > 0 ? { required: [...required] } : {}),
         ...(properties[side as 0 | 1].length > 0
@@ -184,6 +247,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
         shape.union?.branches ?? [
           {
             use: { ...use, isWithoutNull: true },
+            listed: use,
             isListed: true,
             ...(shape.name === undefined ? {} : { name: shape.name }),
           },
@@ -200,6 +264,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
       const type = getType(side, shape);
       const propertyName = shape.union?.propertyName;
       return {
+        ...pickAnnotations(shape.merged.keywords),
         ...(type === undefined || type === MIXED ? {} : { type }),
         ...(shape.merged.isNullable ? { nullable: true } : {}),
         [keyword]: lists[side],
@@ -267,7 +332,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
   function getKind(branch: Branch, from: Branch[], lost: Branch[]): AddedType | undefined {
     const hasSameName = (other: Branch) => branch.name !== undefined && branch.name === other.name;
     const isMoved = lost.some(
-      (other) => other.key !== undefined && (hasSameName(other) || isSameType(other.use, branch.use)),
+      (other) => other.key !== undefined && (hasSameName(other) || isSameBranch(other, branch)),
     );
     if (branch.key !== undefined && isMoved) return "new-key";
     // A type that the base names already got one more key.
@@ -300,7 +365,10 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
     // A base type that is one of its own values, whatever it is called now.
     const isBaseType = ({ name }: Branch, side: 0 | 1) => name !== undefined && name === baseTypes[side];
     match((base, revision) => isKeyless(base, revision) && isBaseType(base, 0) && isBaseType(revision, 1));
-    match((base, revision) => isKeyless(base, revision) && isSameType(base.use, revision.use));
+    match(
+      (base, revision) =>
+        isKeyless(base, revision) && hasSameKey(base, revision) && isSameBranch(base, revision),
+    );
     const [inline, others] = [from, to].map((branches) =>
       branches.filter((item) => item.name === undefined && !matches.has(item) && !matched.has(item)),
     );
@@ -308,6 +376,26 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
     if (inline?.length === 1 && others?.length === 1)
       match((base, revision) => base === inline[0] && revision === others[0]);
     return matches;
+  }
+
+  /** Whether two types of a union say the same, also when only what stands beside the union changed. */
+  const isSameBranch = (base: Branch, revision: Branch) =>
+    isSameType(base.listed, revision.listed) || isSameType(base.use, revision.use);
+
+  /** Whether the discriminator may announce both types by the same value; without one there is nothing to compare. */
+  function hasSameKey(base: Branch, revision: Branch): boolean {
+    const [from, to] = [getKey(0, base), getKey(1, revision)];
+    return from === undefined || to === undefined || from === to;
+  }
+
+  /** The value that announces a type: its key, else the only value of the property itself, else the name of the type. */
+  function getKey(side: 0 | 1, { use, name, key, propertyName }: Branch): string | undefined {
+    if (key !== undefined || propertyName === undefined) return key;
+    const property = read(side, use)?.merged.properties.get(propertyName);
+    const { enum: values } = (property && read(side, readers[side].toUse(property))?.merged.keywords) ?? {};
+    const listed = Array.isArray(values) ? values.map(String) : [];
+    if (listed.length === 0 || (name !== undefined && listed.includes(name))) return name;
+    return listed.length === 1 ? listed[0] : undefined;
   }
 
   /** Whether two types say the same, whatever their names and descriptions are. */
@@ -325,7 +413,7 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
         : isSameType(readers[0].toUse(a), readers[1].toUse(b), assumed);
     return (
       isSameList(from.merged.items, to.merged.items) &&
-      isSameList(from.merged.values, to.merged.values) &&
+      isSameList(pickLimiting(from.merged.values), pickLimiting(to.merged.values)) &&
       [...from.merged.properties].every(([name, parts]) =>
         isSameList(parts, to.merged.properties.get(name)),
       ) &&
@@ -336,13 +424,18 @@ export function createTypePairs(readers: Both<SchemaReader>): TypePairs {
     );
   }
 
+  /** The schemas of map values that say anything; a map of any value is the same as an object that is not closed. */
+  const pickLimiting = (values: unknown[]) =>
+    values.filter((value) => value !== true && !(isRecord(value) && !isConstraining(value)));
+
   /** What a type says apart from the types it uses. */
-  function getFacts({ merged, union }: TypeShape): unknown {
+  function getFacts(shape: TypeShape): unknown {
+    const { merged, union } = shape;
     return {
       keywords: Object.fromEntries(
         Object.entries(merged.keywords).filter(([keyword]) => !isDocumentation(keyword)),
       ),
-      isNullable: merged.isNullable,
+      isNullable: merged.isNullable && !isNullOpen(shape),
       required: [...merged.required].sort(),
       properties: [...merged.properties.keys()].sort(),
       types: union?.branches.length,

@@ -307,13 +307,16 @@ left out only when every schema of that request or response could be resolved; t
 contradict each other and references to other files stay as they are written, and their breaks stay `breaking`.
 
 Types that a base type names in `discriminator.mapping` (inheritance as .NET generators write it) are compared as if
-the base type listed them in a `oneOf`, also where an endpoint uses a class in the middle of the hierarchy. What counts
+the base type listed them in a `oneOf`, also where an endpoint uses a class in the middle of the hierarchy, and a `oneOf`
+of such types without a discriminator of its own takes the keys of their base type. What counts
 for a client is the discriminator key, not the schema name: a type that got another name under the same key, or a class of
 its own where two unions shared one, is no break, its other changes are reported, and the same type under another key is
 `breaking`. A type that is new under such a base type in a response is `needs-action`; in a `oneOf` that the spec writes
 itself it keeps the level oasdiff gives it (`breaking`), and so does a type that takes the place of the whole union. A type
 in a `oneOf` without a key is taken for a renamed one only when its content is the same; one that also changed counts as
-removed and added (`breaking`), because nothing in the spec connects the two.
+removed and added (`breaking`), because nothing in the spec connects the two. When the union has a discriminator without
+a mapping, the name of the type is its key, as OpenAPI defines it, unless the property lists other values itself; another
+name is then `breaking` too.
 
 A client can also use a base type itself, unless it is abstract, and then a required property that moved to or from its
 derived classes is a break. The tool takes the base type for a value of its own when the mapping names it, when the
@@ -327,12 +330,15 @@ Parameters declared for a whole path count for each of its operations (`--flatte
 
 Not compared, because oasdiff does not: `servers`, `callbacks`, `style` and `explode`, a parameter described by
 `content`, the header name of an `apiKey` scheme, `additionalProperties` that becomes `false`, an operation that loses
-its own `security: []` under a global requirement, and the removal of an operation whose `x-sunset` date has passed or
-that is marked `x-stability-level: alpha`.
+its own `security: []` under a global requirement, the type and the enum values of response headers, limits on the items
+of an array parameter, the items of an array that becomes one of several types, and the removal of an operation whose
+`x-sunset` date has passed or that is marked `x-stability-level: alpha`.
 
 oasdiff also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are
 oasdiff check ids (for example `endpoint-added`, `request-property-became-not-nullable`); see the [oasdiff
-checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md).
+checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md). One is the tool's own, because
+oasdiff has no check for it: `response-body-enum-value-added` (`breaking`), a new value of an enum that is the whole body
+of a response.
 
 ```json
 {
@@ -625,15 +631,25 @@ colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole 
 A hole that no parameter of a function fills (`` `/api/${VERSION}/pets` ``) also stands for a literal segment.
 A client that never writes a path with its parameter may write a value there: `/api/settings/theme` then counts for
 `/api/settings/{key}`, and `/api/v1/pets` for `/api/v{version}/pets`.
+Paths are compared from their end, so a client may leave out or add a prefix, but not write another one for a proxy to
+replace: `/backend/pets` does not count for `/api/pets` (keep `/backend` in the base URL).
 A file whose exports the generated client passes on (`export * from "./pets"`, also by an alias or by an import that it
 exports) is not read as a client of its own, unless the configuration names it: an operation that code in it may request
-is never "not called" and keeps its class, and the message and a note name the file. When the file is not there, that
-goes for every operation. `export type` and the types in the file count for nothing.
+is never "not called" and keeps its class, and the message and a note name the file. When the file is not there, or a request in it
+shows no path, that goes for every operation. `export type` and the types in the file count for nothing.
 It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent,
-yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
-`axios.get("api/pets")`, or `api.get("pets")` of a client made with axios, ky or got) the reader could not turn into an operation, or `sources` that match no file fail the layer
-and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
-characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read, or may be
+yields no operation, a request whose URL shows no path at all (`axios.get(PETS + "/" + id)` with `PETS` of another file), or
+`sources` that match no file fail the layer and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
+characters it holds (`/odata/Products({key})`).
+A request that shows its path only in part neither fails the layer nor counts as "not called": the path texts that it
+reaches in the file, with whatever stands behind them, are paths it may call, and a finding of such an operation keeps
+its class. That goes for a base in a constant, a variable, a member of an object or a field of a class
+(`` `${this.url}/${id}` ``, `PETS + "/" + id`, `url += "/" + id`), for a base class or a factory that gets the path
+(`super("/api/pets")`), for a path that code puts together (`[base, "pets", id].join("/")`, also after
+`parts.push("pets")`, `concat`, `new URL("pets", base)`, `urlJoin(base, "pets")`, a `pathname` that is set), for a relative
+path (`api.get("pets")`), and for what a function of the client gets and passes to a request (`send("pets")`), there
+whatever the method. Such a path proves nothing: a body sent with it does not make a finding `safe`. A query string, a
+slash that code looks for or cleans up (`path.startsWith("/")`, `url.replace(/\/+$/, "")`) and other text are no path. A path whose HTTP method cannot be read, or may be
 one of several (`method = id ? "PUT" : "POST"`, another request in the same function), counts as called with every
 method. A function that only returns a path (`getListPetsUrl` of an orval fetch client) gives it to the functions that
 request it, and counts with every method where `sources` name it; the path in a cache key (`getListPetsQueryKey`) is no
@@ -1399,8 +1415,8 @@ failed, the layer fails without consumer findings and names the consumer source,
 
 What counts: every public, non-static `class`, `record`, `record struct`, `struct` and `interface` (nested ones too),
 identified by its message URN: the one its full name gives (`Acme.Orders:Outer+Placed` for `Acme.Orders.Outer+Placed`,
-generic arity as `` `1 ``) or its `[MessageUrn]`, with or without `useDefaultPrefix` and a leading `urn:message:`. So a
-type that moves to another namespace with `[MessageUrn("Acme.Orders:Placed")]` keeps its identity. Its wire
+generic arity as `` `1 ``) or its `[MessageUrn]`, whose text gets `urn:message:` in front unless it holds it or
+`useDefaultPrefix` is `false`. So a type that moves to another namespace with `[MessageUrn("Acme.Orders:Placed")]` keeps its identity. Its wire
 properties are the public instance properties with a public getter and the positional parameters of a record; fields,
 static and computed (`=>`) properties, methods and `[JsonIgnore]` members are not. `[JsonPropertyName]` sets the wire
 name; names are compared case-insensitively. Properties of base types declared in the sources are inherited, but for a
@@ -1427,12 +1443,12 @@ as the other ref tells which one it is. Public enums follow the [`persisted-enum
 | `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it; not when the message still derives from it through another type of the sources, and not for `IEquatable<T>`, `IComparable`, `ICloneable`, `IFormattable`, `IDisposable` and `IAsyncDisposable` of .NET |
 | `message-property-added` | `safe` when nullable (`T?`) or initialized (`= null!` and `= default` do not count); `rollback-risk` otherwise; `breaking` when `required` or `[JsonRequired]` |
 | `message-property-removed` | `breaking`; `needs-action` when only a base type of several meanings (see below) may still have it |
-| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters, and a namespace that is written or that a `using` gives, are normalized first; also when the type of that name became an object where it was an enum, or the other way round) |
+| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters, and a namespace that is written or that a `using` gives, are normalized first; also when the type of that name became an object where it was an enum, or the other way round); not for one enum in place of another, whose members are compared |
 | `message-property-nullability-changed` | `rollback-risk`: only `?` changed, on the property or on a reference type inside it (`List<string>` to `List<string?>`; `List<int>` to `List<int?>` is a type change); the message says what a null does to a value type (fails to deserialize or reads as a default), to a reference type (deserializes, then throws where code dereferences it) or, for a type declared outside the sources, both |
 | `message-property-required` | `breaking`: an existing property became `required` or `[JsonRequired]` |
 | `queue-added` | `rollback-risk`: after a rollback nothing consumes it; drain or delete it |
 | `queue-removed` | `needs-action`: drain it before the deploy |
-| `enum-member-added`, `enum-member-removed`, `enum-member-renamed`, `enum-member-renumbered`, `enum-member-unresolved`, `enum-added`, `enum-removed` | as in `persisted-enums`; one that moved to another namespace or out of a type, and that a property still names, is `enum-removed` and `enum-added`, and its members are compared all the same |
+| `enum-member-added`, `enum-member-removed`, `enum-member-renamed`, `enum-member-renumbered`, `enum-member-unresolved`, `enum-added`, `enum-removed` | as in `persisted-enums`; one that a property names in another way in the revision (moved, renamed, merged with another enum or split from it) is `enum-removed`, if it is gone, and `enum-added`, if the other is new, and its members are compared all the same |
 
 A new message is checked for deploy order in the revision's C# code. A project (the nearest folder with a `.csproj`)
 publishes it through `Publish<T>`, `Send<T>`, `Publish(new T ...)`, `Send(new T ...)` or `IRequestClient<T>`, and

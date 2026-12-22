@@ -145,6 +145,10 @@ export function replaceTypeNames(type: string, replace: (written: WrittenName) =
   });
 }
 
+/** Writes every whole name of a type with what `replace` gives, in their order. */
+export const replaceWholeNames = (type: string, replace: (written: string) => string) =>
+  type.replace(WHOLE_NAME, (written) => replace(written));
+
 /** The names of two types of one form, by their place: `Acme.Status` and `Other.Status` of `List<...>` of them. */
 export function pairTypeNames(type: string, other: string): [string, string][] {
   const others = other.match(WHOLE_NAME) ?? [];

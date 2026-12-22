@@ -15,7 +15,15 @@ import {
   readCalleeName,
   skipGenericBackwards,
 } from "./declarations.js";
-import { CONSTANT_HOLE, HTTP_METHODS, type HttpMethod, normalizePath } from "./paths.js";
+import {
+  CONSTANT_HOLE,
+  HTTP_METHODS,
+  type HttpMethod,
+  LEADING_BASE,
+  normalizePath,
+  readPath,
+} from "./paths.js";
+import { createPathGuesser, findExpression, JOINS } from "./possible-paths.js";
 import { type RequestBody, readRequestBody } from "./request-body.js";
 import {
   type Container,
@@ -46,6 +54,11 @@ export type ClientOperation = {
    * of their own. It stands for a request of unknown method where the client's own code names it.
    */
   isPathOnly?: true;
+  /**
+   * The request does not show this path plainly (see `createPathGuesser`), so the operation keeps the class of a finding
+   * and proves nothing.
+   */
+  isPossible?: true;
 };
 
 export type TypeMember = {
@@ -96,14 +109,6 @@ export type ClientModel = {
 export const ANY_CALLER = "*";
 
 const DECLARES_VARIABLE = new Set(["const", "let", "var"]);
-/**
- * A path from its first `/`, in whatever characters the spec writes it (`/odata/Products({key})`): a string that is no
- * path adds an operation nobody asks about, one that is left out would read as "not called".
- */
-const PATH_LITERAL = /^\/(?![/*\s])[^\n]+$/;
-/** What stands in front of a path: a host (`https://api.test`, `//${host}`) or template holes (`${host}:${port}`). */
-const LEADING_BASE =
-  /^(?:(?:(?:[a-z][a-z\d+.-]*|\$\{\}|\{=\}):)?\/\/[^\s/?#]+|(?:\$\{\}|\{=\})(?:[:.]?(?:\$\{\}|\{=\}|\d))*)(?=\/)/i;
 /** Variables and keys that hold a request URL: `const url = ...`, `let url_ = ...`, `{ url: ... }`. */
 const URL_NAME = /^(url|uri|path|endpoint)_?$/i;
 /** Variables that hold the base URL of a client, whose own path is no operation. */
@@ -306,6 +311,9 @@ function isParameterHole(s: Scan, index: number, expression: readonly Token[]): 
       // Nothing declared in a block that ends before the expression reaches it.
       cursor = Math.min(cursor, s.match[cursor] ?? cursor);
       if (cursor < 0) return false;
+      // The members of a class declare nothing for each other.
+      const around = s.block[cursor] ?? -1;
+      if (around >= 0 && isClassBody(s, around)) cursor = around;
       continue;
     }
     if (isPunctuation(token, "(")) {
@@ -436,11 +444,6 @@ function readPathText(token: Token | undefined): string | undefined {
   return token?.kind === "string" ? readPath(token.text) : undefined;
 }
 
-function readPath(text: string): string | undefined {
-  const path = text.replace(LEADING_BASE, "");
-  return path.length > 1 && PATH_LITERAL.test(path) ? path : undefined;
-}
-
 /**
  * The method for a path literal from the code around it: the call it is an argument of
  * (`fetch("/x", { method })`), then its own block, then the block enclosing that one. A block with another path in it
@@ -493,6 +496,9 @@ type OperationRead = {
   operations: ClientOperation[];
   /** Indexes of the string tokens the operations were read from. */
   read: Set<number>;
+  unreadUrls: UnreadUrl[];
+  /** Whether one of them stands in a request of its own, not in a function that gets its path. */
+  isIncomplete: boolean;
   /** Indexes of the name tokens of the functions the operations were read from. */
   declared: Set<number>;
   /** These functions: inside one its name is a parameter (`createPet = (createPet: CreatePet) => ...`) or a recursion. */
@@ -505,6 +511,8 @@ function readOperations(s: Scan): OperationRead {
   const read = new Set<number>();
   const declared = new Set<number>();
   const functions = new Map<number, Declaration>();
+  /** Strings with a path of holes only: `/${id}` behind a base that stands elsewhere. */
+  const bare: number[] = [];
   // Literals inside a concatenation already read are not operations of their own.
   let consumedUntil = 0;
   for (let index = 0; index < s.tokens.length; index++) {
@@ -521,6 +529,7 @@ function readOperations(s: Scan): OperationRead {
     const written = joined.path === undefined ? joined.alternatives : [joined.path, ...joined.alternatives];
     const [path, ...others] = new Set(written.map(normalizePath));
     if (path === undefined) continue;
+    if ([path, ...others].some((item) => /^(?:\/\{=?\})+$/.test(item))) bare.push(index);
     consumedUntil = joined.end;
     for (let part = index; part < joined.end; part++) read.add(part);
     const keyed = readPathsKeyMethods(s, index);
@@ -543,9 +552,208 @@ function readOperations(s: Scan): OperationRead {
         returned.push({ path: item, line: token.line, declaration, role });
   }
   operations.push(...readReturnedPaths(s, returned, { operations, declared, functions }));
+  const unread = addPossibleOperations(s, { operations, read, declared, functions, bare });
+  s.tokens.forEach(({ kind, text }, index) => {
+    // A key of the openapi-typescript `paths`.
+    const isKey = isPunctuation(s.tokens[index + 1], ":") && isPunctuation(s.tokens[index + 2], "{");
+    if (kind === "string" && isKey && text.startsWith("/") && !read.has(index)) unread.set(index, false);
+  });
   operations.sort((a, b) => a.line - b.line);
-  return { operations: operations.map(toPlainPath), read, declared, functions };
+  const unreadUrls = [...unread.keys()]
+    .sort((a, b) => a - b)
+    .map((index) => {
+      const { text, line } = s.tokens[index] as Token;
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a hole is written as in the text of the token.
+      return { text: text.replaceAll(CONSTANT_HOLE, "${}"), line };
+    });
+  const isIncomplete = [...unread.values()].includes(false);
+  return { operations: operations.map(toPlainPath), read, unreadUrls, isIncomplete, declared, functions };
 }
+
+/** A call and the argument that may be its URL; `isHelper` for one that hands it to another call. */
+type UrlCall = { open: number; start: number; end: number; isHelper: boolean };
+
+/**
+ * Calls that request the URL they get, `fetch(`, `api(` and `http.get(`, that hand it to one that does (`send(path)`), or
+ * that get a path put together (`send([BASE, "pets"].join("/"))`).
+ */
+function findUrlCalls(s: Scan, clients: ReadonlySet<string>): UrlCall[] {
+  const calls = new Map<string, UrlCall[]>();
+  const builds = new Set<number>();
+  s.tokens.forEach((token, open) => {
+    const name = isPunctuation(token, "(") ? readCalleeName(s, open) : undefined;
+    const close = s.match[open] ?? -1;
+    if (name === undefined || CONTROL_WORDS.has(name) || close <= open + 1 || isStoreCall(s, open)) return;
+    const callee =
+      countClosedAngles(s.tokens[open - 1]) > 0 ? skipGenericBackwards(s.tokens, open - 1) : open;
+    if (isDeclarationName(s, callee - 1)) return;
+    if (name === "URL" || (name === "join" ? isJoin(s, open - 1) : JOINS.test(name)))
+      builds.add(s.paren[open] ?? -1);
+    let start = open + 1;
+    let end = findListEnd(s, start, close);
+    // `request("GET", url)`
+    if (end === start + 1 && end < close && toMethod(s.tokens[start]?.text) !== undefined) {
+      start = end + 1;
+      end = findListEnd(s, start, close);
+    }
+    const isRequest = REQUEST_NAME.test(name) || clients.has(name) || toMethod(name) !== undefined;
+    const known = calls.get(name) ?? [];
+    known.push({ open, start, end, isHelper: !isRequest });
+    calls.set(name, known);
+  });
+  const found = new Set(
+    [...calls.values()].flat().filter(({ open, isHelper }) => !isHelper || builds.has(open)),
+  );
+  // A set goes on with what is added to it, so the calls of a helper of a helper are found too.
+  for (const { open, start, end } of found) {
+    if (!isParameterHole(s, start, s.tokens.slice(start, end))) continue;
+    const helper = findDeclaration(s, open)?.name;
+    for (const call of calls.get(helper ?? "") ?? []) found.add(call);
+    calls.delete(helper ?? "");
+  }
+  return [...found];
+}
+
+/** Things with a `get` or a `delete` that request nothing: `queryCache.get(key)`, `url.searchParams.delete("page")`. */
+const STORE_NAME = /(?:cache|storage|store|map|params|headers|cookies|registry)$/i;
+
+const isStoreCall = (s: Scan, open: number) =>
+  isPunctuation(s.tokens[open - 2], ".") && STORE_NAME.test(s.tokens[open - 3]?.text ?? "");
+
+/** Methods whose slashes are only looked for or cleaned up: `path.startsWith("/")`, `url.replace(/\/+/g, "/")`. */
+const SEARCHES = /^(?:startsWith|endsWith|includes|indexOf|lastIndexOf|split|replace|replaceAll)$/;
+
+/** Whether the string holds slashes, a scheme at most in front, and is an argument of one of `SEARCHES`. */
+const isSearched = (s: Scan, index: number) =>
+  /^[\w+.:$-]*\/+$/.test((s.tokens[index] as Token).text) &&
+  SEARCHES.test(readCalleeName(s, s.paren[index] ?? -1) ?? "");
+
+/**
+ * Strings with a `/` that no operation was read from although they stand where a request URL does: assigned to a URL
+ * variable or key (`const url = ...`, `url: ...`), or passed to a request (`axios.get("api/pets")`).
+ */
+function findUnreadStrings(s: Scan, read: ReadonlySet<number>, calls: readonly UrlCall[]): Set<number> {
+  const found = new Set<number>();
+  const add = (index: number) => {
+    const token = s.tokens[index] as Token;
+    if (token.kind === "string" && token.text.includes("/") && !read.has(index) && !isSearched(s, index))
+      found.add(index);
+  };
+  for (const { open, start, end, isHelper } of calls) {
+    if (isHelper) continue;
+    for (const index of findRequestStrings(s, open)) add(index);
+    for (let index = start; index < end; index++) if (isJoin(s, index)) add(index + 2);
+  }
+  let assignedUntil = 0;
+  s.tokens.forEach((token, index) => {
+    if (index < assignedUntil || token.kind !== "identifier" || !URL_NAME.test(token.text)) return;
+    const operator = s.tokens[index + 1];
+    const isAssigned = isPunctuation(operator, "=") && !isPunctuation(s.tokens[index + 2], "=");
+    if (!isAssigned && !isPunctuation(operator, ":")) return;
+    assignedUntil = findExpressionEnd(s, index + 2);
+    for (let value = index + 2; value < assignedUntil; value++) add(value);
+  });
+  return found;
+}
+
+/** `join("/")` at `index`. */
+const isJoin = (s: Scan, index: number) =>
+  s.tokens[index]?.text === "join" &&
+  isPunctuation(s.tokens[index + 1], "(") &&
+  s.tokens[index + 2]?.text === "/";
+
+/**
+ * Adds an operation that `isPossible` for every path that a request may ask for without showing it (see
+ * `createPathGuesser`), and gives the strings of requests that show no path at all, each with whether a caller of the
+ * function around it writes the path.
+ */
+function addPossibleOperations(
+  s: Scan,
+  {
+    operations,
+    read,
+    declared,
+    functions,
+    bare,
+  }: Omit<OperationRead, "unreadUrls" | "isIncomplete"> & { bare: number[] },
+): Map<number, boolean> {
+  const clients = findHttpClients(s);
+  const calls = findUrlCalls(s, clients);
+  const guess = createPathGuesser({
+    s,
+    isParameter: (index, expression) => isParameterHole(s, index, expression),
+    read,
+    bases: [
+      ...operations.flatMap(({ method, path }) => (method === "*" ? path : [])),
+      ...s.tokens.flatMap((token, index) =>
+        token.kind === "string" && isBaseUrl(s, index) ? (readPathText(token) ?? []) : [],
+      ),
+    ].filter((path) => /[a-z]/i.test(path)),
+  });
+  const seen = new Set<string>();
+  const add = (index: number, paths: readonly string[], method?: "*") => {
+    if (paths.length === 0) return;
+    const declaration = findDeclaration(s, index);
+    const { body: _, ...request } = readRequest(s, index, declaration);
+    for (const path of paths.map((written) => normalizePath(`/${written}`))) {
+      const operation: ClientOperation = { ...request, path, isPossible: true, ...(method && { method }) };
+      const key = JSON.stringify([operation.method, path, declaration?.nameIndex]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      operations.push(operation);
+    }
+    if (declaration === undefined) return;
+    declared.add(declaration.nameIndex);
+    functions.set(declaration.nameIndex, declaration);
+  };
+  /** Functions that get a path this file does not show, and what they hand on to which function. */
+  const unknown = new Set<string>();
+  const handedOn: { from: string; to: string }[] = [];
+  for (const { open, isHelper, start, end } of calls) {
+    if (isPunctuation(s.tokens[start], "{")) continue;
+    const isRequest = isClientRequest(s, open, clients);
+    const { paths, handedIn, isUnknown } = guess(start, end, { isRequest, isHelper });
+    add(start, paths, isHelper ? "*" : undefined);
+    const to = readCalleeName(s, open) ?? "";
+    if (isUnknown) unknown.add(to);
+    if (handedIn !== undefined) handedOn.push({ from: findDeclaration(s, open)?.name ?? "", to });
+  }
+  for (const name of unknown) for (const { from, to } of handedOn) if (from === name) unknown.add(to);
+  const places = new Set(bare);
+  s.tokens.forEach((token, index) => {
+    if (token.kind !== "identifier") return;
+    const isAdded = isPunctuation(s.tokens[index + 1], "+") && isPunctuation(s.tokens[index + 2], "=");
+    if (isAdded && s.tokens[index + 3]?.text === "/") places.add(index + 3);
+    const isKey = URL_NAME.test(token.text) && isPunctuation(s.tokens[index + 1], ":");
+    if (isKey && isPunctuation(s.tokens[(s.block[index] ?? -1) - 1], "(")) places.add(index + 2);
+  });
+  const unread = findUnreadStrings(s, read, calls);
+  const unreadable = new Map<number, boolean>();
+  for (const index of [...places, ...unread]) {
+    const { start, end } = findExpression(s, index);
+    const { paths, isUnknown, handedIn } = guess(start, end);
+    add(start, paths);
+    const isSlash = !isJoin(s, index - 2);
+    const isShown =
+      handedIn === undefined || !isSlash || getsPaths(s, findDeclaration(s, index)?.name ?? "", unknown);
+    if (unread.has(index) && (isUnknown || !isShown)) unreadable.set(index, handedIn === "path");
+  }
+  return unreadable;
+}
+
+/** Whether the file calls the function, does nothing else with it, and shows what it gets. */
+function getsPaths(s: Scan, name: string, unknown: ReadonlySet<string>): boolean {
+  const uses = s.tokens.flatMap((token, at) =>
+    token.kind === "identifier" && token.text === name && !isDeclarationName(s, at) && !isExported(s, at)
+      ? [["(", "<"].some((sign) => isPunctuation(s.tokens[at + 1], sign))]
+      : [],
+  );
+  return uses.length > 0 && !uses.includes(false) && !unknown.has(name);
+}
+
+/** Whether the name at `index` only leaves the file: `export { request }`, `export default request`. */
+const isExported = (s: Scan, index: number) =>
+  isModuleListName(s, index) || s.tokens[index - 1]?.text === "default";
 
 /** The operation with its constant holes as parameters in `path`, and as they are in `pathPattern`. */
 function toPlainPath(operation: ClientOperation): ClientOperation {
@@ -628,7 +836,7 @@ const MAX_RETURNED_THROUGH = 4;
 function readReturnedPaths(
   s: Scan,
   returned: readonly ReturnedPath[],
-  { operations, declared, functions }: Omit<OperationRead, "read">,
+  { operations, declared, functions }: Pick<OperationRead, "operations" | "declared" | "functions">,
 ): ClientOperation[] {
   const found: ClientOperation[] = [];
   const keys = returned.filter(({ role }) => role === "key");
@@ -895,45 +1103,6 @@ function findWrappers(s: Scan, referenced: ReadonlySet<string>): Map<string, Set
   return wrappers;
 }
 
-/**
- * Strings with a `/` that no operation was read from although they stand where a request URL does: assigned to a URL
- * variable or key (`const url = ...`, `url: ...`), passed to a request (`axios.get("api/pets")`), or a key of the
- * openapi-typescript `paths`. Such a string is a request the reader missed, so the caller must not treat its operation
- * as "not called".
- */
-function findUnreadUrls(s: Scan, read: Set<number>): UnreadUrl[] {
-  const found = new Set<number>();
-  const add = (index: number) => {
-    const token = s.tokens[index] as Token;
-    if (token.kind === "string" && token.text.includes("/") && !read.has(index)) found.add(index);
-  };
-  const clients = findHttpClients(s);
-  let assignedUntil = 0;
-  for (let index = 0; index < s.tokens.length; index++) {
-    const token = s.tokens[index] as Token;
-    if (token.kind === "string") {
-      const isKey = isPunctuation(s.tokens[index + 1], ":") && isPunctuation(s.tokens[index + 2], "{");
-      if (isKey && token.text.startsWith("/")) add(index);
-    } else if (isPunctuation(token, "(")) {
-      for (const argument of findRequestStrings(s, index)) add(argument);
-      if (isRelativeRequest(s, index, clients)) found.add(index + 1);
-    } else if (index >= assignedUntil && token.kind === "identifier" && URL_NAME.test(token.text)) {
-      const operator = s.tokens[index + 1];
-      const isAssigned = isPunctuation(operator, "=") && !isPunctuation(s.tokens[index + 2], "=");
-      if (!isAssigned && !isPunctuation(operator, ":")) continue;
-      assignedUntil = findExpressionEnd(s, index + 2);
-      for (let value = index + 2; value < assignedUntil; value++) add(value);
-    }
-  }
-  return (
-    [...found]
-      .sort((a, b) => a - b)
-      .map((index) => s.tokens[index] as Token)
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: a hole is written as in the text of the token.
-      .map(({ text, line }) => ({ text: text.replaceAll(CONSTANT_HOLE, "${}"), line }))
-  );
-}
-
 /** Libraries whose `get("pets")` requests a path below the base URL of the client. */
 const HTTP_LIBRARIES = ["axios", "ky", "got"];
 
@@ -952,11 +1121,9 @@ function findHttpClients(s: Scan): Set<string> {
   return clients;
 }
 
-/** `api.get("pets")` of an HTTP client: a path of one segment, which nothing but the call tells from a name. */
-function isRelativeRequest(s: Scan, open: number, clients: ReadonlySet<string>): boolean {
-  const url = s.tokens[open + 1];
-  if (url?.kind !== "string" || !/^[\w-]+$/.test(url.text) || toMethod(readCalleeName(s, open)) === undefined)
-    return false;
+/** Whether the call at `open` is one of a method of an HTTP client: `api.get<Pet>(`. */
+function isClientRequest(s: Scan, open: number, clients: ReadonlySet<string>): boolean {
+  if (toMethod(readCalleeName(s, open)) === undefined) return false;
   const callee = countClosedAngles(s.tokens[open - 1]) > 0 ? skipGenericBackwards(s.tokens, open - 1) : open;
   return isPunctuation(s.tokens[callee - 2], ".") && clients.has(s.tokens[callee - 3]?.text ?? "");
 }
@@ -1289,8 +1456,10 @@ export function readTypescriptClient(text: string): ClientModel {
   const read = readOperations(s);
   if (doubtLine !== undefined) {
     return {
-      operations: read.operations.map(({ method, path, line }) => ({ method, path, line })),
-      unreadUrls: findUnreadUrls(s, read.read),
+      operations: read.operations.map(
+        ({ functionName: _, member: __, body: ___, ...operation }) => operation,
+      ),
+      unreadUrls: read.unreadUrls,
       types: new Map(),
       literalTypes: new Set(),
       typeValues: new Map(),
@@ -1303,7 +1472,7 @@ export function readTypescriptClient(text: string): ClientModel {
   const literalTypes = readLiteralTypes(s);
   return {
     operations: read.operations,
-    unreadUrls: findUnreadUrls(s, read.read),
+    unreadUrls: read.unreadUrls,
     types: readTypes(s),
     literalTypes,
     typeValues: readTypeValues(s, {
@@ -1344,15 +1513,16 @@ function withoutTypes(s: Scan): Scan {
   return scanTokens(kept);
 }
 
-/** The scan of a file whose exports a client passes on, and every operation that some code in it may request. */
-export function readPassedOnFile(text: string): { s: Scan; operations: ClientOperation[] } {
+/**
+ * The scan of a file whose exports a client passes on, and every operation that some code in it may request; no
+ * operations when a request in it shows no path, so that it may be any. A function that gets its path makes none by itself.
+ */
+export function readPassedOnFile(text: string): { s: Scan; operations: ClientOperation[] | undefined } {
   const { s, doubtLine } = scanSource(text);
-  const code = markConstantHoles(doubtLine === undefined ? withoutTypes(s) : s);
-  const { operations, read } = readOperations(code);
-  const unread = findUnreadUrls(code, read).map(
-    ({ text: url, line }): ClientOperation => ({ method: "*", path: normalizePath(`/${url}`), line }),
+  const { operations, isIncomplete } = readOperations(
+    markConstantHoles(doubtLine === undefined ? withoutTypes(s) : s),
   );
-  return { s, operations: [...operations, ...unread] };
+  return { s, operations: isIncomplete ? undefined : operations };
 }
 
 const WORD = /(?<![\w$\u00c0-\uffff])[A-Za-z_$\u00c0-\uffff][\w$\u00c0-\uffff]*/g;

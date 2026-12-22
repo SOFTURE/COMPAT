@@ -138,7 +138,7 @@ export async function runOasdiffChangelog(options: {
   return ok(parsed.data);
 }
 
-/** The document of a YAML spec as JSON. oasdiff writes it in its newest notation and drops `nullable` beside a reference. */
+/** The document of a YAML spec as JSON, in the newest notation of OpenAPI. */
 export async function convertToJson(options: {
   oasdiff: Oasdiff;
   file: string;

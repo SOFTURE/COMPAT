@@ -243,6 +243,7 @@ export function tokenize(
   /** Moves `index` to the `}` closing a template hole, or to the end of the text. */
   function skipHole(): void {
     let depth = 0;
+    const start = index;
     while (index < text.length) {
       const current = text[index] as string;
       const following = text[index + 1];
@@ -263,11 +264,32 @@ export function tokenize(
         advance(end === -1 ? text.length - index : end + 2 - index);
         continue;
       }
+      if (current === "/" && isRegexInHole(start)) {
+        skipRegex();
+        continue;
+      }
       if (current === "}" && depth === 0) return;
       if (current === "{") depth++;
       if (current === "}") depth--;
       advance(1);
     }
+  }
+
+  /** Whether the `/` at `index` starts a regular expression in the hole that starts at `start`: `url.replace(/\/$/, "")`. */
+  function isRegexInHole(start: number): boolean {
+    let before = index - 1;
+    while (before >= start && /\s/.test(text[before] as string)) before--;
+    if (before < start) return true;
+    return REGEX_AFTER_PUNCTUATION.has(text[before] as string) && !endsOperand(before);
+  }
+
+  /** Whether the sign at `at` ends an operand, so a `/` behind it divides: `total! / 20`, `index++ / 2`. */
+  function endsOperand(at: number): boolean {
+    if (/[+-]/.test(text[at] ?? "")) return text[at - 1] === text[at];
+    // `return !/a/.test(text)`
+    if (text[at] !== "!") return false;
+    const [word] = /[\w$]*$/.exec(text.slice(Math.max(0, at - 20), at)) as RegExpExecArray;
+    return word === "" ? [")", "]"].includes(text[at - 1] ?? "") : !REGEX_AFTER_KEYWORDS.has(word);
   }
 
   /** Whether the quote at `index` follows a word or a `}` directly, as in `Don't` and `{name}'s` of JSX text. */
@@ -279,6 +301,8 @@ export function tokenize(
 
   function isRegexStart(previous: Token | undefined): boolean {
     if (previous === undefined) return true;
+    if (["!", "+", "-"].includes(previous.text) && endsOperand(text.lastIndexOf(previous.text, index)))
+      return false;
     if (previous.kind === "punctuation") return REGEX_AFTER_PUNCTUATION.has(previous.text);
     return previous.kind === "identifier" && REGEX_AFTER_KEYWORDS.has(previous.text);
   }

@@ -18,20 +18,41 @@ const DOCUMENTATION =
   /^(?:title|description|examples?|default|externalDocs|xml|deprecated|\$comment|\$id|\$schema|\$anchor|x-.*)$/;
 const LOWEST = new Set(["maximum", "exclusiveMaximum", "maxLength", "maxItems", "maxProperties"]);
 const HIGHEST = new Set(["minimum", "exclusiveMinimum", "minLength", "minItems", "minProperties"]);
-const FLAGS = new Set(["readOnly", "writeOnly", "uniqueItems"]);
+const DIRECTIONS = ["readOnly", "writeOnly"];
+const FLAGS = new Set([...DIRECTIONS, "uniqueItems"]);
 
 export const isDocumentation = (keyword: string) => DOCUMENTATION.test(keyword);
 
 const toList = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
 
-/** Whether a schema says anything about the value, beyond documentation and that it may be `null`. */
+/** Whether a keyword says something about the place that uses a value (`default`, `readOnly`), not about the value. */
+const isAnnotation = (keyword: string) => DIRECTIONS.includes(keyword) || isDocumentation(keyword);
+
+/** The keywords of a schema that stay with the place when its value is one of several types. */
+export const pickAnnotations = (keywords: Schema): Schema =>
+  Object.fromEntries(Object.entries(keywords).filter(([keyword]) => isAnnotation(keyword)));
+
+/** Whether a schema says anything about the value, beyond annotations and that it may be `null`. */
 export function isConstraining(schema: Schema): boolean {
-  return Object.keys(schema).some((keyword) => keyword !== "nullable" && !isDocumentation(keyword));
+  return Object.keys(schema).some((keyword) => keyword !== "nullable" && !isAnnotation(keyword));
+}
+
+/** Whether a schema says which values are allowed at all; `maxLength` alone says nothing about `null`. */
+const isTyped = (schema: Schema) => schema.type !== undefined || listValues(schema) !== undefined;
+
+/** The values a schema lists; `const` (OpenAPI 3.1) lists one. */
+const listValues = ({ enum: values, const: value }: Schema): unknown[] | undefined =>
+  Array.isArray(values) ? values : value === undefined ? undefined : [value];
+
+/** Whether `null` is the only value a schema allows. */
+export function isNullOnly(schema: Schema): boolean {
+  const values = listValues(schema);
+  return schema.type === "null" || (values?.length === 1 && values[0] === null);
 }
 
 export function allowsNull(schema: Schema): boolean {
   if (schema.nullable === true || toList(schema.type).includes("null")) return true;
-  return schema.type === undefined && Array.isArray(schema.enum) && schema.enum.includes(null);
+  return schema.type === undefined && listValues(schema)?.includes(null) === true;
 }
 
 /** Merges schemas without `$ref`, `allOf`, `oneOf` and `anyOf`; `undefined` when two of them cannot be combined. */
@@ -45,21 +66,43 @@ export function mergeSchemas(schemas: Schema[]): MergedSchema | undefined {
     values: [],
   };
   const [outer] = schemas;
-  const constraining = schemas.filter(isConstraining);
+  const typed = schemas.filter(isTyped);
   // A generator writes a nullable reference as `nullable: true` beside the `allOf`; between the others all must allow it.
   merged.isNullable =
-    (outer !== undefined && allowsNull(outer)) || (constraining.length > 0 && constraining.every(allowsNull));
+    (outer !== undefined && allowsNull(outer)) || (typed.length > 0 && typed.every(allowsNull));
   for (const schema of schemas) {
     for (const [keyword, value] of Object.entries(normalizeBounds(schema))) {
       if (!addKeyword(merged, keyword, value)) return undefined;
     }
   }
   const { keywords } = merged;
-  if (keywords.type === undefined) {
+  if (schemas.some(isNullOnly)) {
+    if (keywords.type !== undefined && !merged.isNullable) return undefined;
+    keywords.type = "null";
+  } else if (keywords.type === undefined) {
     const type = inferType(merged);
     if (type !== undefined) keywords.type = type;
   }
-  return merged;
+  return { ...merged, keywords: normalizeContent(keywords) };
+}
+
+/** `true` as a schema: a value of any type, `null` too, which `{}` leaves open in OpenAPI 3.0. */
+export const ANY_VALUE: Schema = { "x-any-value": true };
+
+/** Whether a merged schema allows any value, apart from what it says about `null`. */
+export const isAnyValue = ({ keywords, properties, required, items, values }: MergedSchema): boolean =>
+  !isConstraining(keywords) && properties.size + required.size + items.length + values.length === 0;
+
+/** Bytes in a string: `contentMediaType` and `contentEncoding` (3.1) as the `format` that says the same (3.0). */
+function normalizeContent(keywords: Schema): Schema {
+  if (keywords.type !== "string") return keywords;
+  const { contentMediaType, contentEncoding, format, ...rest } = keywords;
+  const isFormat = (name: string) => format === undefined || format === name;
+  if (contentEncoding === "base64" && isFormat("byte"))
+    return { ...rest, format: "byte", ...(contentMediaType === undefined ? {} : { contentMediaType }) };
+  if (contentMediaType === "application/octet-stream" && contentEncoding === undefined && isFormat("binary"))
+    return { ...rest, format: "binary" };
+  return keywords;
 }
 
 /** `exclusiveMinimum: true` beside `minimum: 1` (OpenAPI 3.0) as `exclusiveMinimum: 1` (3.1). */
@@ -72,6 +115,25 @@ function normalizeBounds(schema: Schema): Schema {
     if (typeof schema[flag] !== "boolean") continue;
     const { [flag]: isExclusive, [bound]: limit, ...rest } = result;
     result = limit === undefined ? rest : { ...rest, [isExclusive === true ? flag : bound]: limit };
+  }
+  return result;
+}
+
+/**
+ * The bounds of a merged schema as OpenAPI 3.0 writes them, `exclusiveMinimum: true` beside `minimum: 1`, the reverse of
+ * `normalizeBounds`: oasdiff then tells a bound that moved from one that only includes its limit now.
+ */
+export function toVersion30Bounds(keywords: Schema): Schema {
+  const result = { ...keywords };
+  for (const [flag, bound, isCloser] of [
+    ["exclusiveMinimum", "minimum", (limit: number, other: number) => limit >= other],
+    ["exclusiveMaximum", "maximum", (limit: number, other: number) => limit <= other],
+  ] as const) {
+    const { [flag]: limit, [bound]: other } = keywords;
+    if (typeof limit !== "number") continue;
+    delete result[flag];
+    if (typeof other !== "number" || isCloser(limit, other))
+      Object.assign(result, { [bound]: limit, [flag]: true });
   }
   return result;
 }
@@ -95,12 +157,14 @@ function addKeyword(merged: MergedSchema, keyword: string, value: unknown): bool
       return true;
     case "additionalProperties":
       // oasdiff does not compare whether an object is closed, and closed parts of one type exclude each other.
-      if (typeof value !== "boolean") values.push(value);
+      if (value !== false) values.push(value);
       return true;
     case "type":
       return addType(keywords, value);
     case "enum":
       return addEnum(keywords, value);
+    case "const":
+      return addEnum(keywords, [value]);
   }
   const known = keywords[keyword];
   if (known === undefined || isDocumentation(keyword)) keywords[keyword] = known ?? value;
@@ -140,8 +204,10 @@ function addEnum(keywords: Schema, value: unknown): boolean {
 }
 
 function inferType({ keywords, properties, required, items, values }: MergedSchema): string | undefined {
-  if (properties.size > 0 || required.size > 0 || values.length > 0) return "object";
+  if (properties.size > 0 || required.size > 0 || values.some((value) => value !== true)) return "object";
   if (items.length > 0) return "array";
-  const listed = Array.isArray(keywords.enum) ? keywords.enum : [];
-  return listed.length > 0 && listed.every((item) => typeof item === "string") ? "string" : undefined;
+  const listed: unknown[] = Array.isArray(keywords.enum) ? keywords.enum : [];
+  if (listed.length === 0) return undefined;
+  if (listed.every(Number.isInteger)) return "integer";
+  return ["string", "number", "boolean"].find((type) => listed.every((item) => typeof item === type));
 }

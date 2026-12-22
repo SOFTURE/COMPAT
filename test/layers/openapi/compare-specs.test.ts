@@ -59,6 +59,23 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("compareSpecs with real oasdiff"
     expect(await readdir(dir)).toEqual(before);
   });
 
+  it("removes the copy it converts from YAML", async () => {
+    for (const [name, id] of [
+      ["base.json", "string"],
+      ["revision.json", "integer"],
+    ] as const) {
+      const { openapi, ...rest } = spec(id);
+      const entries = Object.entries(rest).map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`);
+      await writeFile(at(name), `openapi: ${openapi}\n${entries.join("")}`);
+    }
+    const before = await readdir(dir);
+    const compared = await compare();
+    expect(compared.ok && compared.value.changes.map(({ id }) => id)).toEqual([
+      "response-property-type-changed",
+    ]);
+    expect(await readdir(dir)).toEqual(before);
+  });
+
   it("keeps the breaks of the written specs when the second comparison fails", async () => {
     const wrapper = `#!/bin/sh\ncase "$*" in *.softure-compat-*) echo "no such key" >&2; exit 102;; esac\nexec "${oasdiff}" "$@"\n`;
     await writeFile(at("oasdiff.sh"), wrapper, { mode: 0o755 });

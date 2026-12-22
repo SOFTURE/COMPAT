@@ -7,6 +7,7 @@ import { isLoweredBreaking } from "./classify.js";
 import { convertToJson, type OasdiffChange, runOasdiffChangelog } from "./oasdiff.js";
 import type { AddedType, Both } from "./pair-types.js";
 import { parseSchemaDocument, type SchemaDocument } from "./schema-document.js";
+import { findSpecDeclaration } from "./spec-document.js";
 
 type Changelog = Parameters<typeof runOasdiffChangelog>[0];
 
@@ -18,7 +19,6 @@ type SpecComparison = {
 };
 
 const BREAKING_LEVEL = 3;
-const NULLABILITY_CHANGE = /-became-(?:not-)?nullable$/;
 const TYPE_ADDED = /^response-.*(?:one|any)-of-added$/;
 /** The types in the path of a change: `oneOf[#/components/schemas/Dog]/allOf[subschema #2]/`. */
 const COMPOSITION_SEGMENT = /(?:oneOf|anyOf|allOf)\[[^\]]*\]\//g;
@@ -43,11 +43,11 @@ export async function compareSpecs(changelog: Changelog): Promise<Result<SpecCom
       notes: [`types were compared by their schema names only (${aligned.error})`],
     });
   }
-  const { specs, changes: found, isNullabilityLost } = aligned.value;
+  const { specs, changes: found } = aligned.value;
   const kinds = new Map<OasdiffChange, AddedType>();
   const writtenByPlace = groupByPlace(written.value);
   const changes: OasdiffChange[] = [];
-  const shown = found
+  const shown = [...found, ...specs.addedBodyValues]
     .filter((change) => change.operation !== undefined)
     .map((change) => {
       const kind = TYPE_ADDED.test(change.id) ? specs.classifyAdded(change.text) : undefined;
@@ -75,8 +75,7 @@ export async function compareSpecs(changelog: Changelog): Promise<Result<SpecCom
   const kept = written.value.filter((change) => {
     if (change.operation === undefined) return true;
     if (!isBreaking(change) || places.has(getPlace(change))) return false;
-    const isRead = specs.isRead(change.operation, change.path ?? "", getDirection(change));
-    return !isRead || (isNullabilityLost && NULLABILITY_CHANGE.test(change.id));
+    return !specs.isRead(change.operation, change.path ?? "", getDirection(change));
   });
   const { unmatched } = specs;
   return ok({
@@ -115,12 +114,7 @@ const dedupeByText = (changes: OasdiffChange[]) => [
   ...new Map(changes.map((change) => [change.text, change])).values(),
 ];
 
-type AlignedComparison = {
-  specs: AlignedSpecs;
-  changes: OasdiffChange[];
-  /** Whether a spec lost what it says about `null` beside a reference on the way to JSON. */
-  isNullabilityLost: boolean;
-};
+type AlignedComparison = { specs: AlignedSpecs; changes: OasdiffChange[] };
 
 async function compareAligned(changelog: Changelog): Promise<Result<AlignedComparison>> {
   const [base, revision] = await Promise.all([
@@ -129,38 +123,59 @@ async function compareAligned(changelog: Changelog): Promise<Result<AlignedCompa
   ]);
   if (!base.ok) return base;
   if (!revision.ok) return revision;
-  const specs = alignSpecs(base.value.document, revision.value.document);
+  const specs = alignSpecs(base.value, revision.value);
   // Both documents are written in one notation, whatever version the specs declare.
   const changes = await runOnCopies({ ...changelog, isCrossVersion: false }, specs.documents);
-  if (!changes.ok) return changes;
-  const isNullabilityLost = base.value.isConverted || revision.value.isConverted;
-  return ok({ specs, changes: changes.value, isNullabilityLost });
+  return changes.ok ? ok({ specs, changes: changes.value }) : changes;
 }
 
-async function readDocument(
-  { oasdiff, env }: Changelog,
-  file: string,
-): Promise<Result<{ document: SchemaDocument; isConverted: boolean }>> {
-  const document = parseSchemaDocument(await readFile(file, "utf8"));
-  if (document !== undefined) return ok({ document, isConverted: false });
-  const converted = await convertToJson({ oasdiff, file, env });
+async function readDocument({ oasdiff, env }: Changelog, file: string): Promise<Result<SchemaDocument>> {
+  const text = await readFile(file, "utf8");
+  const document = parseSchemaDocument(text);
+  if (document !== undefined) return ok(document);
+  const converted = await convertYaml({ oasdiff, env }, file, text);
   if (!converted.ok) return converted;
   const parsed = parseSchemaDocument(converted.value);
-  return parsed === undefined
-    ? err("oasdiff upgrade printed no JSON document")
-    : ok({ document: parsed, isConverted: true });
+  if (parsed === undefined) return err("oasdiff upgrade printed no JSON document");
+  // The conversion declares the newest version; what the spec means still depends on its own.
+  return ok({ ...parsed, openapi: findSpecDeclaration(text)?.version ?? parsed.openapi });
+}
+
+/** `nullable` as a key; in any other place the same text is restored after the conversion too. */
+const NULLABLE_KEY = /nullable(?=["']?[ \t]*:)/g;
+
+/**
+ * A YAML spec as JSON. oasdiff rewrites `nullable` to the notation of 3.1 and drops it beside an `allOf` or a `oneOf`,
+ * so it gets the spec with the key under a name that it keeps, as it keeps every `x-` key.
+ */
+async function convertYaml(
+  { oasdiff, env }: Pick<Changelog, "oasdiff" | "env">,
+  file: string,
+  text: string,
+): Promise<Result<string>> {
+  const marker = `x-nullable-${randomUUID()}`;
+  const copy = toCopy(file, "yaml");
+  try {
+    await writeFile(copy, text.replace(NULLABLE_KEY, marker), { flag: "wx" });
+    const converted = await convertToJson({ oasdiff, file: copy, env });
+    return converted.ok ? ok(converted.value.replaceAll(marker, "nullable")) : converted;
+  } finally {
+    await rm(copy, { force: true });
+  }
 }
 
 /**
- * Runs oasdiff on temporary copies next to the specs, so that their relative references still work. The folder holds
- * the files of a ref, so a copy gets a name no ref can know and is only ever created, never written over what is there.
+ * The name of a temporary copy next to a spec, so that its relative references still work. The folder holds the files
+ * of a ref, so a copy gets a name no ref can know and is only ever created, never written over what is there.
  */
+const toCopy = (file: string, side: string) =>
+  join(dirname(file), `.softure-compat-${side}-${randomUUID()}-${basename(file)}`);
+
+/** Runs oasdiff on temporary copies next to the specs. */
 async function runOnCopies(
   changelog: Changelog,
   documents: Both<SchemaDocument>,
 ): Promise<Result<OasdiffChange[]>> {
-  const toCopy = (file: string, side: string) =>
-    join(dirname(file), `.softure-compat-${side}-${randomUUID()}-${basename(file)}`);
   const baseFile = toCopy(changelog.baseFile, "base");
   const revisionFile = toCopy(changelog.revisionFile, "revision");
   try {
