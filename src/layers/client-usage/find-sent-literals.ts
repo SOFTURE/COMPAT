@@ -1,5 +1,6 @@
 import { err, ok, type Result } from "../../result.js";
 import type { Token } from "../persisted-enums/tokenize.js";
+import { findInitializer } from "./declarations.js";
 import { type ClientPackages, createNameResolver, type NameResolver } from "./module-names.js";
 import { findPossibleChange, isWritten } from "./name-uses.js";
 import {
@@ -548,7 +549,7 @@ function resolveConst(at: Range, path: readonly string[]): Result<Range[], SentS
   });
   const [index, second] = declared;
   if (index === undefined || second !== undefined || tokens[index - 1]?.text !== "const") return undefined;
-  const open = findInitializer(file, index + 1) + 1;
+  const open = findInitializer(file.s, index + 1) + 1;
   const close = match[open] ?? -1;
   if (open === 0 || !isPunctuation(tokens[open], "{") || close < 0) return undefined;
   // `{ ... }.body` or `{ ... } + x` is not the literal it starts with.
@@ -562,23 +563,6 @@ function resolveConst(at: Range, path: readonly string[]): Result<Range[], SentS
     path,
   });
   return change ?? ok([{ file, start: open, end: close + 1 }]);
-}
-
-/** The `=` of a declaration whose name ends before `start`, past an optional type annotation; -1 when none. */
-function findInitializer(file: File, start: number): number {
-  const { tokens, match } = file.s;
-  if (isPunctuation(tokens[start], "=")) return start;
-  if (!isPunctuation(tokens[start], ":")) return -1;
-  for (let index = start + 1; index < tokens.length; index++) {
-    const token = tokens[index] as Token;
-    if (token.kind === "punctuation" && "([{".includes(token.text)) {
-      index = Math.max(index, match[index] ?? index);
-      continue;
-    }
-    if (isPunctuation(token, "=") && !isPunctuation(tokens[index + 1], ">")) return index;
-    if (isPunctuation(token, ";")) return -1;
-  }
-  return -1;
 }
 
 /** Functions whose body holds `index`, innermost first. */
@@ -1107,7 +1091,7 @@ function readDeclarations(context: Context, file: File, name: string): Declarati
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index] as Token;
     if (DECLARE.has(token.text) && isIdentifier(tokens[index + 1], name)) {
-      const equals = findInitializer(file, index + 2);
+      const equals = findInitializer(file.s, index + 2);
       if (isPunctuation(tokens[index + 2], ":")) {
         declarations.push(
           fromAnnotation(index + 3, equals < 0 ? findExpressionEnd(file, index + 3) : equals, false),

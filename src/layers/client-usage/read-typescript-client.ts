@@ -1,6 +1,16 @@
 import { type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { createLineLocator } from "../text.js";
+import {
+  type Declaration,
+  findBodyEnd,
+  findDeclaration,
+  findExpressionEnd,
+  MEMBER_MODIFIERS,
+  OPENERS,
+  readCalleeName,
+} from "./declarations.js";
 import { CONSTANT_HOLE, HTTP_METHODS, type HttpMethod, normalizePath } from "./paths.js";
+import { type RequestBody, readRequestBody } from "./request-body.js";
 import { countClosedAngles, findGenericEnd, isPunctuation, readTypeShape, type Scan } from "./type-shape.js";
 import { readTypeValues, type TypeValue } from "./type-values.js";
 
@@ -14,8 +24,8 @@ export type ClientOperation = {
   line: number;
   /** The client function that makes the call, when it could be read. */
   functionName?: string;
-  /** The type of the parameter sent as the request body and its position, when it could be read. */
-  body?: { typeName: string; isOptional: boolean; index: number };
+  /** The parameter sent as the request body, when the body could be read as one. */
+  body?: RequestBody;
   /**
    * The function only returns the path (`getListPetsUrl`), and the requests of the client that use it are operations
    * of their own. It stands for a request of unknown method where the client's own code names it.
@@ -66,22 +76,9 @@ export type ClientModel = {
 /** A use of a client function that no named function of the generated client holds. */
 export const ANY_CALLER = "*";
 
-const OPENERS: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
-const MEMBER_MODIFIERS = new Set([
-  "public",
-  "private",
-  "protected",
-  "readonly",
-  "static",
-  "declare",
-  "abstract",
-  "override",
-]);
-const NOT_A_DECLARATION = new Set(["if", "for", "while", "switch", "catch", "with", "return", "constructor"]);
 /** Words before a `(` that opens no parameter list, although a block follows it. */
 const CONTROL_WORDS = new Set(["if", "for", "while", "switch", "with"]);
 const DECLARES_VARIABLE = new Set(["const", "let", "var"]);
-const BODY_KEYS = new Set(["body", "data", "json"]);
 /**
  * A path from its first `/`, in whatever characters the spec writes it (`/odata/Products({key})`): a string that is no
  * path adds an operation nobody asks about, one that is left out would read as "not called".
@@ -164,16 +161,6 @@ export function scanTokens(tokens: Token[]): Scan {
 function toMethod(text: string | undefined): HttpMethod | undefined {
   const lower = text?.toLowerCase();
   return (HTTP_METHODS as readonly string[]).includes(lower ?? "") ? (lower as HttpMethod) : undefined;
-}
-
-/** Skips a generic argument list that ends at `close` (a `>` or `>>`), returning the index of its `<`. */
-function skipGenericBackwards(tokens: Token[], close: number): number {
-  let depth = 0;
-  for (let index = close; index >= 0; index--) {
-    depth += countClosedAngles(tokens[index]);
-    if (isPunctuation(tokens[index], "<") && --depth === 0) return index;
-  }
-  return -1;
 }
 
 type JoinedPath = {
@@ -323,14 +310,6 @@ function readHolePaths(token: Token): string[] {
   return paths;
 }
 
-/** The name called by the `(` at `open`, before its type arguments: `get` of `this.http.get<T>(`. */
-function readCalleeName(s: Scan, open: number): string | undefined {
-  let callee = open - 1;
-  if (countClosedAngles(s.tokens[callee]) > 0) callee = skipGenericBackwards(s.tokens, callee) - 1;
-  const token = s.tokens[callee];
-  return token?.kind === "identifier" ? token.text : undefined;
-}
-
 /** `axios.post("/x")`, `client.POST("/x")`, `this.http.get<T>("/x")`: the method named by the callee. */
 function readCalleeMethod(s: Scan, pathIndex: number): HttpMethod | undefined {
   return isPunctuation(s.tokens[pathIndex - 1], "(") ? toMethod(readCalleeName(s, pathIndex - 1)) : undefined;
@@ -426,148 +405,6 @@ function readBlockMethod(s: Scan, pathIndex: number): HttpMethod | undefined {
   return findMethodInBlock(s, outer, pathIndex);
 }
 
-type Declaration = { name: string; nameIndex: number; paramsOpen: number; paramsClose: number; end: number };
-
-/** Tokens after which `{` opens an object type, not a function body: `(): { a: string } {`. */
-const TYPE_CONTINUES = new Set([":", "|", "&", "<", ",", "=>"]);
-/** Tokens that end an expression, so a `:` before them was no return type: `c ? f(x) : y;`. */
-const EXPRESSION_END = new Set([";", ",", ")", "]", "}", "="]);
-
-/**
- * The index that ends the body of the function whose parameter list closes at `close`: the closing brace of
- * `(...) {`, `(...): T {` and `(...) => {`, or the end of the expression of `(...) => value`. -1 when the
- * parentheses are no function's, such as a call followed by the `:` of a conditional.
- */
-function findBodyEnd(s: Scan, close: number): number {
-  let cursor = close + 1;
-  if (isPunctuation(s.tokens[cursor], ":")) {
-    // A return type runs to the `=>` or the `{` of the body.
-    let angles = 0;
-    for (cursor++; cursor < s.tokens.length; cursor++) {
-      const token = s.tokens[cursor] as Token;
-      if (token.kind !== "punctuation") continue;
-      if (token.text === "<") angles++;
-      else if (countClosedAngles(token) > 0) angles = Math.max(0, angles - countClosedAngles(token));
-      else if (angles > 0) continue;
-      else if (token.text === "=>") break;
-      else if (token.text === "{" && !TYPE_CONTINUES.has(s.tokens[cursor - 1]?.text ?? "")) break;
-      else if (EXPRESSION_END.has(token.text)) return -1;
-      else if (OPENERS[token.text] !== undefined) {
-        const end = s.match[cursor] ?? -1;
-        if (end < 0) return -1;
-        cursor = end;
-      }
-    }
-  }
-  if (isPunctuation(s.tokens[cursor], "{")) return s.match[cursor] ?? -1;
-  if (!isPunctuation(s.tokens[cursor], "=>")) return -1;
-  if (isPunctuation(s.tokens[cursor + 1], "{")) return s.match[cursor + 1] ?? -1;
-  return findExpressionEnd(s, cursor + 1);
-}
-
-/**
- * The nearest function or method declared before `index` that contains it: `name(...) {`,
- * `name(...): T {`, `function name(...)`, `name = (...) =>`, `name: async (...) =>`. An option of a call
- * (`useMutation({ mutationFn: (d) => ... })`) is no function of the client; the one around it is.
- */
-function findDeclaration(s: Scan, index: number): Declaration | undefined {
-  for (let open = index - 1; open >= 0; open--) {
-    if (!isPunctuation(s.tokens[open], "(")) continue;
-    const close = s.match[open] ?? -1;
-    if (close < 0 || close >= index) continue;
-    const end = findBodyEnd(s, close);
-    if (end < index) continue;
-    let nameIndex = open - 1;
-    if (countClosedAngles(s.tokens[nameIndex]) > 0) nameIndex = skipGenericBackwards(s.tokens, nameIndex) - 1;
-    if (s.tokens[nameIndex]?.text === "async") nameIndex--;
-    const isKey = isPunctuation(s.tokens[nameIndex], ":");
-    if (isKey || isPunctuation(s.tokens[nameIndex], "=")) nameIndex--;
-    const name = s.tokens[nameIndex];
-    if (isKey && isCallOption(s, nameIndex)) continue;
-    if (name?.kind !== "identifier" || NOT_A_DECLARATION.has(name.text)) continue;
-    return { name: name.text, nameIndex, paramsOpen: open, paramsClose: close, end };
-  }
-  return undefined;
-}
-
-/** Whether the key at `index` belongs to an object literal passed to a call. */
-function isCallOption(s: Scan, index: number): boolean {
-  const before = s.tokens[(s.block[index] ?? -1) - 1];
-  return isPunctuation(before, "(") || isPunctuation(before, ",");
-}
-
-type Parameter = { name: string; isOptional: boolean; typeTokens: Token[] };
-
-/** Splits `(a: string, body?: Foo | undefined, ...)` into parameters. */
-function readParameters(s: Scan, open: number, close: number): Parameter[] {
-  const parameters: Parameter[] = [];
-  let index = open + 1;
-  while (index < close) {
-    while (MEMBER_MODIFIERS.has(s.tokens[index]?.text ?? "")) index++;
-    const name = s.tokens[index];
-    const end = findListEnd(s, index, close);
-    if (name?.kind === "identifier") {
-      let cursor = index + 1;
-      const isOptional = isPunctuation(s.tokens[cursor], "?");
-      if (isOptional) cursor++;
-      const typeTokens = isPunctuation(s.tokens[cursor], ":") ? s.tokens.slice(cursor + 1, end) : [];
-      const defaultAt = typeTokens.findIndex((token) => isPunctuation(token, "="));
-      parameters.push({
-        name: name.text,
-        isOptional: isOptional || defaultAt >= 0,
-        typeTokens: defaultAt >= 0 ? typeTokens.slice(0, defaultAt) : typeTokens,
-      });
-    }
-    index = end + 1;
-  }
-  return parameters;
-}
-
-/** Index of the `,` ending a list item that starts at `start`, or `close`; skips brackets and generics. */
-function findListEnd(s: Scan, start: number, close: number): number {
-  let angles = 0;
-  for (let index = start; index < close; index++) {
-    const token = s.tokens[index] as Token;
-    if (token.kind !== "punctuation") continue;
-    if (OPENERS[token.text] !== undefined && (s.match[index] ?? -1) > index) {
-      index = s.match[index] as number;
-      continue;
-    }
-    if (token.text === "<") angles++;
-    else if (countClosedAngles(token) > 0) angles = Math.max(0, angles - countClosedAngles(token));
-    else if (token.text === "," && angles === 0) return index;
-  }
-  return close;
-}
-
-/** Which parameter a call sends as its body: one named in `JSON.stringify(x)`, `data: x`, `body: x`, or one called `body`. */
-function readBody(s: Scan, declaration: Declaration): ClientOperation["body"] {
-  const parameters = readParameters(s, declaration.paramsOpen, declaration.paramsClose);
-  const names = new Set(parameters.map((parameter) => parameter.name));
-  let sent: string | undefined;
-  for (let index = declaration.paramsClose + 1; index < declaration.end && sent === undefined; index++) {
-    const token = s.tokens[index] as Token;
-    if (token.kind !== "identifier" || !names.has(token.text)) continue;
-    const previous = s.tokens[index - 1];
-    const isStringified =
-      isPunctuation(previous, "(") &&
-      s.tokens[index - 2]?.text === "stringify" &&
-      [")", ","].some((end) => isPunctuation(s.tokens[index + 1], end));
-    const isKeyed = isPunctuation(previous, ":") && BODY_KEYS.has(s.tokens[index - 2]?.text ?? "");
-    if (isStringified || isKeyed) sent = token.text;
-  }
-  const index = parameters.findIndex((candidate) => candidate.name === (sent ?? "body"));
-  const parameter = parameters[index];
-  if (parameter === undefined) return undefined;
-  const shape = readTypeShape(parameter.typeTokens);
-  if (shape.typeName === undefined) return undefined;
-  return {
-    typeName: shape.typeName,
-    isOptional: parameter.isOptional || shape.isUndefinable || shape.isNullable,
-    index,
-  };
-}
-
 /** Whether the string is the default of a base URL: `baseUrl ?? "https://api.test/v1"`, `BASE_PATH = "https://..."`. */
 function isBaseUrl(s: Scan, index: number): boolean {
   if (!/^(?:[a-z][a-z\d+.-]*:)?\/\//i.test((s.tokens[index] as Token).text)) return false;
@@ -658,7 +495,7 @@ function readRequest(
   const request: Omit<ClientOperation, "path"> = { method, line: (s.tokens[index] as Token).line };
   if (declaration === undefined) return request;
   request.functionName = declaration.name;
-  const body = readBody(s, declaration);
+  const body = readRequestBody(s, index, declaration);
   if (body !== undefined) request.body = body;
   return request;
 }
@@ -1029,28 +866,6 @@ function findRequestStrings(s: Scan, open: number): number[] {
     }
   }
   return strings;
-}
-
-/** Index after an expression starting at `start`: a `,` or `;` at its depth, an unmatched closer, or a new statement line. */
-function findExpressionEnd(s: Scan, start: number): number {
-  for (let index = start; index < s.tokens.length; index++) {
-    const token = s.tokens[index] as Token;
-    const previous = s.tokens[index - 1] as Token;
-    if (index > start && token.line > previous.line) {
-      const continues = previous.kind === "punctuation" && !["}", ")", "]"].includes(previous.text);
-      const isContinued = token.kind === "punctuation" && ["+", ".", "?."].includes(token.text);
-      if (!continues && !isContinued) return index;
-    }
-    if (token.kind !== "punctuation") continue;
-    if (OPENERS[token.text] !== undefined) {
-      const close = s.match[index] ?? -1;
-      if (close < 0) return index;
-      index = close;
-      continue;
-    }
-    if ([",", ";", ")", "}", "]"].includes(token.text)) return index;
-  }
-  return s.tokens.length;
 }
 
 /** Index after the member that starts at `start` inside a type body closing at `close`. */

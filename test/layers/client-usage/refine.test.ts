@@ -484,6 +484,45 @@ export const petApi = { createPet };`;
     });
   });
 
+  describe("a client that sends a member of its parameter", () => {
+    const call = (body: string) => `
+export type UpdateUserData = { id: string; requestBody: UpdateUser };
+export type UpdateUser = { id?: string; name: string };
+export class UsersService {
+  public static updateUser(data: UpdateUserData): CancelablePromise<void> {
+    return __request(OpenAPI, { method: 'PUT', url: '/api/users/{id}', path: { id: data.id }, ${body} });
+  }
+}`;
+    const refine = (client: string, sources?: string) => {
+      const reads = sources && {
+        sourceIdentifiers: readIdentifiers(sources),
+        sources: [{ path: "app/user.ts", text: sources }],
+      };
+      const changed = finding({
+        id: "request-property-became-required",
+        subject: "PUT /api/users/{id}",
+        message: "the request property `id` became required",
+      });
+      return refineFindings([changed], [usage({ model: readTypescriptClient(client), ...reads })])
+        .revisions[0]?.finding.class;
+    };
+
+    it("does not take its path parameter for a property of the body", () => {
+      const member = call("body: data.requestBody, mediaType: 'application/json'");
+      expect(refine(member)).toBe("breaking");
+      expect(refine(member, "UsersService.updateUser({ id: 'a', requestBody: { name: 'x' } });")).toBe(
+        "breaking",
+      );
+      expect(refine(call("body: data"))).toBe("safe");
+    });
+
+    it("proves nothing when the parameter may be wrapped in another object", () => {
+      const client = "export interface Pet { id: string }\nexport const save = (id: string, pet: Pet) =>";
+      expect(refine(`${client} http.put(\`/api/users/\${id}\`, { data: pet });`)).toBe("breaking");
+      expect(refine(`${client} http.put(\`/api/users/\${id}\`, pet);`)).toBe("safe");
+    });
+  });
+
   it("drops an operation no client ref calls to safe and lists every ref", () => {
     const { revisions } = refineFindings(
       [finding({ id: "api-path-removed-without-deprecation", subject: "DELETE /api/pets/{petId}" })],

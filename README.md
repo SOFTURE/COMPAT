@@ -526,6 +526,9 @@ What changes, per `openapi` finding of the client's API that is not accepted and
 - `request-property-became-required`, `new-required-request-property` or `request-property-became-not-nullable`, and
   every calling ref always sends the property (the typed body parameter is not optional and the property is declared
   without `?`, and also without `null` for the not-nullable rule) → `safe`, with the declarations as evidence.
+  The request has to send that parameter as it is, alone or in `JSON.stringify(...)`, also through variables of the
+  function. A member of it (`body: data.requestBody`), a copy, the result of a call, a parameter that may change
+  before the request, or an object around it (`http.post(url, { data: pet })`) proves nothing.
   The generated client has to account for every part of that type: an alias (`type PetId = string`), an enum or a class
   is followed to its declaration, and one that adds `null` or `undefined` (`type Status = ... | null`, as orval writes
   a nullable enum) counts as such. `any`, an imported type (but the classes of moment, dayjs, luxon and js-joda), an

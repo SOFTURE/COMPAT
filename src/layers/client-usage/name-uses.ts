@@ -196,6 +196,22 @@ export function isWritten(s: Scan, name: string): boolean {
   return s.tokens.some((token, index) => isWord(token, name) && isWrite(s, index));
 }
 
+/**
+ * The first token between `start` and `end` that writes to the variable `name` or to a member of it; with `members`
+ * only a write to one of these or to the variable itself.
+ */
+export function findWrite(
+  s: Scan,
+  uses: { name: string; start: number; end: number; members?: ReadonlySet<string> | undefined },
+): number | undefined {
+  for (let index = uses.start; index < uses.end; index++) {
+    if (!isWord(s.tokens[index], uses.name) || !isWrite(s, index)) continue;
+    const [member] = readChain(s, index).members;
+    if (uses.members === undefined || member === undefined || uses.members.has(member)) return index;
+  }
+  return undefined;
+}
+
 type ObjectUses = {
   name: string;
   /** Tokens `[start, end)` where `name` means the object. */
@@ -204,8 +220,11 @@ type ObjectUses = {
   /** The token that declares it, and the one that hands it to the call that is followed. */
   declared: number;
   use: number;
-  /** The members from the object down to the property that must stay as the literal sets it. */
-  path: readonly string[];
+  /**
+   * The members from the object down to the property that must stay as the literal sets it; without them any member
+   * may matter.
+   */
+  path?: readonly string[];
 };
 
 /**
@@ -215,25 +234,31 @@ type ObjectUses = {
  */
 export function findPossibleChange(s: Scan, uses: ObjectUses): number | undefined {
   const { tokens } = s;
-  const callee = readCallee(s, s.paren[uses.use] ?? -1);
+  const call = s.paren[uses.use] ?? -1;
+  const callee = readCallee(s, call);
   for (let index = uses.start; index < uses.end; index++) {
     if (!isWord(tokens[index], uses.name) || index === uses.use || index === uses.declared) continue;
     if (isMember(s, index) || isKey(s, index) || isJsxAttribute(s, index)) continue;
-    if (isWrite(s, index) || !isHarmless(s, { index, callee, path: uses.path })) return index;
+    if (isWrite(s, index)) return index;
+    // The followed call may take the object twice (`post(url, pet, { data: pet })`), but not through another call.
+    if (call >= uses.start && s.paren[index] === call) continue;
+    if (!isHarmless(s, { index, callee, path: uses.path })) return index;
   }
   return undefined;
 }
 
-type Use = { index: number; callee: string; path: readonly string[] };
+type Use = { index: number; callee: string; path: readonly string[] | undefined };
 
 function isHarmless(s: Scan, { index, callee, path }: Use): boolean {
   const { tokens } = s;
   const before = tokens[index - 1];
   const after = tokens[index + 1];
-  if (isWord(before, "typeof")) return true;
-  if (isSpread(s, index)) return path.length === 1 && isEnd(after);
+  if (isWord(before, "typeof") || isComparison(s, index)) return true;
+  if (isSpread(s, index)) return path?.length === 1 && isEnd(after);
   const { members, isComputed, end } = readChain(s, index);
   if (end > index + 1) {
+    // Without a path the member is read when it goes into a text or a comparison, not when a call may get an object.
+    if (path === undefined) return !isComputed && isReadOnly(s, index, end);
     // `body.schedule` hands on the object that holds `schedule.times`.
     const isAbove = members.length < path.length && members.every((name, at) => name === path[at]);
     return isComputed ? path.length === 1 : !isAbove;
@@ -248,3 +273,24 @@ function isHarmless(s: Scan, { index, callee, path }: Use): boolean {
 }
 
 const isEnd = (token: Token | undefined) => [")", ",", "}", "]"].some((text) => isPunctuation(token, text));
+
+/** Whether the identifier at `index` is compared: `pet === undefined`, `null != pet`. */
+function isComparison({ tokens }: Scan, index: number): boolean {
+  const isEqualityAt = (at: number) =>
+    isPunctuation(tokens[at + 1], "=") && (isPunctuation(tokens[at], "=") || isPunctuation(tokens[at], "!"));
+  return isEqualityAt(index + 1) || isEqualityAt(index - 2);
+}
+
+/** Calls that make a text of their argument. */
+const TEXT_CALL = /^(?:String|encodeURIComponent|encodeURI|Number|JSON\.stringify|console\.\w+)$/;
+
+/** Whether the value of `name.member` that ends before `end` is only read: joined to a text, compared, or converted. */
+function isReadOnly(s: Scan, index: number, end: number): boolean {
+  const { tokens } = s;
+  if (isPunctuation(tokens[index - 1], "+") || isPunctuation(tokens[end], "+")) return true;
+  if (isComparison(s, end - 1)) return true;
+  const open = findOpener(s, index);
+  // The value of a key of the request (`params: { id: args.id }`) keeps what the member holds as it is.
+  if (isPunctuation(tokens[index - 1], ":") && isPunctuation(tokens[open], "{")) return true;
+  return isPunctuation(tokens[open], "(") && TEXT_CALL.test(readCallee(s, open));
+}

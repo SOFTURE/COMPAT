@@ -692,6 +692,84 @@ export const load = (all: string) => axios.get(getUrl(all));`,
   });
 });
 
+describe("readTypescriptClient bodies", () => {
+  const read = (client: string) =>
+    readTypescriptClient(client).operations.map(({ body }) =>
+      body === undefined
+        ? undefined
+        : `${body.typeName}@${body.index}${body.mayBeWrapped ? " (wrapped?)" : ""}`,
+    )[0];
+  const save = (body: string) => `export const save = (id: string, pet: Pet, options?: Options) => ${body};`;
+
+  it.each([
+    ["the argument of post", "axios.post<Pet>(`/pets/${id}`, pet, options)"],
+    ["a stringified argument", "http.put(`/pets/${id}`, JSON.stringify(pet), options)"],
+    ["a request object", "customInstance<void>({ url: `/pets/${id}`, method: 'POST', data: pet, }, options)"],
+    [
+      "the options of fetch",
+      "fetch(`/pets/${id}`, { ...options, method: 'POST', body: JSON.stringify(pet,) })",
+    ],
+    [
+      "the options of a URL object",
+      "fetch(new URL(`/pets/${id}`, base), { method: 'POST', body: JSON.stringify(pet) })",
+    ],
+    ["a request that names its method", 'request("post", `/pets/${id}`, { body: pet })'],
+    [
+      "variables",
+      `{
+  let url_ = this.baseUrl + "/pets/{id}";
+  url_ = url_.replace("{id}", encodeURIComponent("" + id));
+  if (pet === undefined || pet === null) throw new Error("pet");
+  const content_ = JSON.stringify(pet);
+  let options_: RequestInit = { body: content_, method: "PUT" };
+  options_.headers = { trace: id };
+  return this.http.fetch(url_, options_).then((response) => this.process(response));
+}`,
+    ],
+    [
+      "a request object in a variable",
+      "{ const url = `/pets/${id}`; const data = pet; return send({ url, data }); }",
+    ],
+    ["a test around the request", "{ if (pet) { return axios.post('/pets', pet); } return undefined; }"],
+  ])("reads %s as the parameter it sends", (_, body) => {
+    expect(read(save(body))).toBe("Pet@1");
+  });
+
+  it.each([
+    ["a member of the parameter", "send({ url: '/pets', method: 'POST', body: pet.details })"],
+    ["a member in the options", "fetch('/pets', { method: 'POST', body: JSON.stringify(pet.details) })"],
+    ["a member as the argument", "axios.post('/pets', pet.details)"],
+    ["a copy", "axios.post('/pets', { ...pet, name: undefined })"],
+    ["the result of a call", "axios.post('/pets', toJson(pet))"],
+    ["one of two values", "axios.post('/pets', pet ?? {})"],
+    ["a text made with a replacer", "axios.post('/pets', JSON.stringify(pet, dropName))"],
+    ["another value under the key of the response", "axios.get('/pets').then((data) => ({ data: pet }))"],
+    ["two bodies", "fetch('/pets', { method: 'POST', body: pet, json: id })"],
+    ["a parameter written to", "{ pet.name = undefined; return axios.post('/pets', pet); }"],
+    ["a parameter given to another call", "{ normalize(pet); return axios.post('/pets', pet); }"],
+    ["a parameter given to a call of the request", "axios.post('/pets', pet, normalize(pet))"],
+    ["another value of its name", "load().then((pet) => axios.post('/pets', pet))"],
+    ["a variable of its name", "{ { const pet = id; return axios.post('/pets', pet); } }"],
+    ["a variable given two values", "{ let data = pet; data = id; return axios.post('/pets', data); }"],
+    [
+      "options changed later",
+      "{ const o = { method: 'POST', body: pet }; o.body = id; return fetch('/pets', o); }",
+    ],
+  ])("reads no body from %s", (_, body) => {
+    expect(read(save(body))).toBeUndefined();
+  });
+
+  it("does not take a parameter called body for the body when a member of it is sent", () => {
+    expect(read("export const save = (body: Args) => axios.post('/pets', body.pet);")).toBeUndefined();
+  });
+
+  it("knows a wrapped body only from a library that reads the key", () => {
+    const client = "export const save = (pet: Pet) => api.post('/pets', { json: pet });";
+    expect(read(client)).toBe("Pet@0 (wrapped?)");
+    expect(read(`import ky from "ky";\nconst api = ky.create({});\n${client}`)).toBe("Pet@0");
+  });
+});
+
 describe("readTypescriptClient function names", () => {
   const read = (text: string) => readTypescriptClient(text).operations[0];
 

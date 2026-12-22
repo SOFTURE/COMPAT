@@ -117,7 +117,8 @@ export function findAlwaysSent(
   rule: "required" | "not-nullable",
 ): Result<SentProof, SentStop | undefined> {
   const memberPath = toMemberPath(propertyPath);
-  if (memberPath === undefined || operation.body === undefined) return err(undefined);
+  if (memberPath === undefined || operation.body === undefined || operation.body.mayBeWrapped)
+    return err(undefined);
   const member = findDeclaredAlwaysSent(usage.model, operation, memberPath, rule);
   if (member !== undefined) return ok({ by: "type", member });
   if (usage.sources === undefined || operation.functionName === undefined) return err(undefined);
