@@ -46,26 +46,47 @@ beforeAll(() => {
       },
       tag: "1.1.0",
     },
+    {
+      // Only `web` and `Api` change against 1.0.0, and neither updates its lockfile.
+      files: {
+        "mobile/package.json": manifest("mobile", "^0.27.0"),
+        "src/Worker/Worker.csproj": project("8.0.3"),
+        "web/package.json": manifest("web", "^1.6.0"),
+        "src/Api/Api.csproj": project("9.0.2"),
+      },
+      tag: "1.2.0",
+    },
   ]);
   writeRepoFile(repo, "compat.json", json({ layers: { dependencies: {} } }));
 });
 afterAll(() => repo.cleanup());
 
+async function check(base: string, revision: string): Promise<string[]> {
+  const run = createIo(repo.dir);
+  const args = ["check", "--base", base, "--revision", revision, "--config", "compat.json"];
+  await main([...args, "--format", "json"], run.io);
+  const report = JSON.parse(run.stdout()) as {
+    layers: {
+      status: string;
+      findings: { subject: string; id: string; class: string; message: string }[];
+    }[];
+  };
+  const [layer] = report.layers;
+  expect(layer?.status).toBe("ran");
+  return layer?.findings.map((f) => `${f.subject} ${f.id} ${f.class}: ${f.message}`) ?? [];
+}
+
 describe("dependencies layer with a lockfile in one project only", () => {
   it("reports an upgrade in a project without a lockfile when another project locks the same package", async () => {
-    const run = createIo(repo.dir);
-    const args = ["check", "--base", "1.0.0", "--revision", "1.1.0", "--config", "compat.json"];
-    await main([...args, "--format", "json"], run.io);
-    const report = JSON.parse(run.stdout()) as {
-      layers: {
-        status: string;
-        findings: { subject: string; id: string; class: string; message: string }[];
-      }[];
-    };
-    const [layer] = report.layers;
-    expect(layer?.status).toBe("ran");
-    expect(layer?.findings.map((f) => `${f.subject} ${f.id} ${f.class}: ${f.message}`)).toEqual([
+    expect(await check("1.0.0", "1.1.0")).toEqual([
       "axios dependency-upgraded needs-action: 0.27.2, ^0.27.0 → 0.27.2, ^1.6.0: major upgrade; resolved from lockfile",
+      "Npgsql dependency-upgraded needs-action: 8.0.3 → 8.0.3, 9.0.2: major upgrade; resolved from lockfile",
+    ]);
+  });
+
+  it("reports an upgrade whose own lockfile was not updated", async () => {
+    expect(await check("1.0.0", "1.2.0")).toEqual([
+      "axios dependency-upgraded needs-action: 0.27.2, ^0.27.0 → 0.27.2, ^0.27.0, ^1.6.0: major upgrade; resolved from lockfile",
       "Npgsql dependency-upgraded needs-action: 8.0.3 → 8.0.3, 9.0.2: major upgrade; resolved from lockfile",
     ]);
   });
