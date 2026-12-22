@@ -16,9 +16,10 @@ import {
   type ExplicitIds,
   getDefinedObject,
   isSequenceMovedPast,
-  isSessionTable,
+  isSessionName,
   matchStatement,
   mergeExplicitIds,
+  type ObjectRef,
   RULE_CLASSES,
   type RuleId,
   type RuleMatch,
@@ -93,26 +94,56 @@ type ClassifyOptions = {
 type LocatedMatch = { match: RuleMatch | SequenceReset | DefaultChange; line: number; order: number };
 
 /**
- * Statement positions across all new migrations of a source, where each object is defined, which ones are new, which
- * names a rename made, and which names older objects lost; `treatsAllAsOld` leaves the sets of new things empty.
+ * Statement positions across all new migrations of a source, where each object is defined (by key), which ones are
+ * new, which names a rename made, and which names older objects lost (by key); `treatsAllAsOld` leaves the lists of
+ * new things empty.
  */
 type Walk = {
   order: number;
   definedAt: Map<string, number>;
-  newObjects: Set<string>;
-  renamedTo: Set<string>;
+  newObjects: ObjectList;
+  renamedTo: ObjectList;
   oldNames: Set<string>;
   treatsAllAsOld: boolean;
 };
 
+/** Objects by key and signature. A reference without a signature names the only object of its key, whichever it is. */
+class ObjectList {
+  readonly #signatures = new Map<string, Set<string | null>>();
+
+  add({ key, signature }: ObjectRef): void {
+    this.#signatures.set(key, (this.#signatures.get(key) ?? new Set()).add(signature));
+  }
+
+  has({ key, signature }: ObjectRef): boolean {
+    const signatures = this.#signatures.get(key);
+    return signatures !== undefined && (signature === null || signatures.has(signature));
+  }
+
+  /** Whether the list had the object. */
+  delete(object: ObjectRef): boolean {
+    if (!this.has(object)) return false;
+    if (object.signature === null) this.#signatures.delete(object.key);
+    else {
+      const signatures = this.#signatures.get(object.key);
+      signatures?.delete(object.signature);
+      if (signatures?.size === 0) this.#signatures.delete(object.key);
+    }
+    return true;
+  }
+}
+
 const createWalk = (treatsAllAsOld = false): Walk => ({
   order: 0,
   definedAt: new Map(),
-  newObjects: new Set(),
-  renamedTo: new Set(),
+  newObjects: new ObjectList(),
+  renamedTo: new ObjectList(),
   oldNames: new Set(),
   treatsAllAsOld,
 });
+
+/** How deep a statement stands in other statements, and whether nothing around it decides if it runs. */
+type Nesting = { depth: number; alwaysRuns: boolean };
 
 /** Matches every statement of one migration in order, unwrapping nested SQL. */
 function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): LocatedMatch[] {
@@ -124,20 +155,23 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
   /** Whether a column is added only where it is missing: Postgres needs a `DO` block, T-SQL an `IF` that names it. */
   const isGuarded = (column: string, depth: number): boolean =>
     dialect === "postgres" ? depth > 0 : getWords(column).every((word) => checkedWords.has(word));
-  const visitParts = (statement: SqlStatement, line: number, depth: number): void => {
+  const visitParts = (statement: SqlStatement, line: number, nesting: Nesting): void => {
     const parts = dialect === "sqlserver" ? splitTsqlLines(statement) : [statement];
-    for (const part of parts) visit(part, line + part.line - statement.line, depth);
+    for (const part of parts) visit(part, line + part.line - statement.line, nesting);
   };
-  const visit = (statement: SqlStatement, line: number, depth: number): void => {
+  const visit = (statement: SqlStatement, line: number, nesting: Nesting): void => {
+    const { depth } = nesting;
     walk.order += 1;
     const defaultChanges = matchDefaultChanges(statement.sql, dialect);
     const defined = getDefinedObject(statement.sql, dialect);
     if (defined !== null) {
-      walk.definedAt.set(defined.key, walk.order);
-      // In a `DO` block a condition or an exception handler may let the statement meet an existing object.
-      if (depth === 0 && !walk.treatsAllAsOld && !walk.oldNames.has(defined.key)) {
-        if (defined.isNew) walk.newObjects.add(defined.key);
-        if (defined.isRenamed) walk.renamedTo.add(defined.key);
+      const { object } = defined;
+      walk.definedAt.set(object.key, walk.order);
+      // Behind a condition or an exception handler the statement may meet an existing object.
+      const alwaysRuns = nesting.alwaysRuns && !(dialect === "sqlserver" && isGuarded(defined.name, depth));
+      if (alwaysRuns && !walk.treatsAllAsOld && !walk.oldNames.has(object.key)) {
+        if (defined.isNew) walk.newObjects.add(object);
+        if (defined.isRenamed) walk.renamedTo.add(object);
       }
     }
     if (dialect === "sqlserver" && TSQL_CHECK.test(statement.sql)) {
@@ -156,18 +190,29 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
         if (match.kind === "rule" && match.mayExist === false && isGuarded(match.column ?? "", depth)) {
           match.mayExist = true;
         }
-        // No old build uses the first name of an object that these migrations create, or a name that they gave.
+        // No old build uses an object that these migrations create, or a name that they gave.
+        if (match.kind === "rule" && match.changedObject && walk.newObjects.has(match.changedObject))
+          continue;
         if (match.kind === "rule" && match.droppedObject !== undefined) {
-          const name = match.droppedObject;
-          if (walk.renamedTo.delete(name) || (match.isRename && walk.newObjects.has(name))) continue;
-          walk.oldNames.add(name);
+          const isNew = walk.newObjects.delete(match.droppedObject);
+          // A new object stays new under its next name, unless an older object had that name.
+          if (isNew && match.isRename && defined && !walk.oldNames.has(defined.object.key)) {
+            walk.newObjects.add(defined.object);
+          }
+          if (walk.renamedTo.delete(match.droppedObject) || isNew) continue;
+          walk.oldNames.add(match.droppedObject.key);
         }
-        if (!isSessionTable(match.table, dialect)) located.push({ match, line, order: walk.order });
+        if (!isSessionName(match.table, dialect)) located.push({ match, line, order: walk.order });
       } else if (depth < MAX_NESTING) {
+        // The text of a T-SQL `EXEC` runs whenever the `EXEC` does; other wrappers hold a condition or a loop.
+        const alwaysRuns = nesting.alwaysRuns && match.offset === null;
         const nestedLine =
           match.offset === null ? null : line + countNewlines(statement.sql.slice(0, match.offset));
         for (const inner of splitStatements(match.sql, dialect)) {
-          visitParts(inner, nestedLine === null ? line : nestedLine + inner.line - 1, depth + 1);
+          visitParts(inner, nestedLine === null ? line : nestedLine + inner.line - 1, {
+            depth: depth + 1,
+            alwaysRuns,
+          });
         }
       } else {
         located.push({ match: UNREADABLE_SQL, line, order: walk.order });
@@ -175,7 +220,9 @@ function matchMigration(migration: Migration, dialect: SqlDialect, walk: Walk): 
     }
     for (const match of defaultChanges) located.push({ match, line, order: walk.order });
   };
-  for (const statement of migration.statements) visitParts(statement, statement.line, 0);
+  for (const statement of migration.statements) {
+    visitParts(statement, statement.line, { depth: 0, alwaysRuns: true });
+  }
   return located;
 }
 
@@ -337,7 +384,9 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
       if (match.renamedTo) touched.add(match.renamedTo.key);
 
       const isRedefined =
-        match.droppedObject !== undefined && (walk.definedAt.get(match.droppedObject) ?? 0) > order;
+        match.droppedObject !== undefined &&
+        match.isCascade !== true &&
+        (walk.definedAt.get(match.droppedObject.key) ?? 0) > order;
       const isNewColumn = !options.treatsAllAsOld && isAddedColumnChange(addedColumns, match);
       const newObject = isNewTable ? "table" : isNewColumn ? "column" : null;
       const finding = buildFinding({ options, migration, match, evidence, newObject, isRedefined });

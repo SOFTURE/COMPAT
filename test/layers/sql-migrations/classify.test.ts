@@ -3,6 +3,7 @@ import {
   applyAccept,
   type ClassifiedFinding,
   classifyMigrations,
+  findUnprovenSafe,
   getBaseExplicitIds,
   getCreatedTables,
   type Migration,
@@ -357,6 +358,111 @@ describe("classifyMigrations", () => {
     ],
   ])("reports an object that takes an old name and loses it: %s", (_, sql, expected) => {
     expect(summary(classify([migration("0002", sql)]))).toEqual(expected);
+  });
+
+  it.each<[string, SqlDialect, string]>([
+    [
+      "a helper function",
+      "postgres",
+      "CREATE FUNCTION slugify(t text, size int DEFAULT 5) RETURNS text AS $$ SELECT lower(t) $$ LANGUAGE sql;\nSELECT slugify('A');\nDROP FUNCTION slugify(text, integer);",
+    ],
+    ["a view", "postgres", "CREATE VIEW v AS SELECT 1;\nDROP VIEW v;\nCREATE VIEW v AS SELECT 2;"],
+    ["a schema with its content", "postgres", "CREATE SCHEMA staging;\nDROP SCHEMA staging CASCADE;"],
+    [
+      "an enum under its next name",
+      "postgres",
+      "CREATE TYPE a AS ENUM ('x');\nALTER TYPE a RENAME TO b;\nALTER TYPE b RENAME VALUE 'x' TO 'y';\nALTER TYPE b ADD VALUE 'z';\nDROP TYPE b;",
+    ],
+    [
+      "a function of the session's own schema",
+      "postgres",
+      "CREATE OR REPLACE FUNCTION pg_temp.f() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;\nDROP FUNCTION pg_temp.f();",
+    ],
+    [
+      "a helper procedure",
+      "sqlserver",
+      "CREATE PROCEDURE dbo.Fix AS SELECT 1\nGO\nEXEC dbo.Fix\nGO\nDROP PROC dbo.Fix\nGO",
+    ],
+    [
+      "a temporary procedure",
+      "sqlserver",
+      "CREATE OR ALTER PROCEDURE #Fix AS SELECT 1\nGO\nDROP PROCEDURE #Fix\nGO",
+    ],
+    [
+      "a view of an EXEC text",
+      "sqlserver",
+      "EXEC(N'CREATE VIEW dbo.V AS SELECT 1 AS A')\nGO\nDROP VIEW dbo.V",
+    ],
+  ])("gives no finding for changing and dropping %s that these migrations create", (_name, dialect, sql) => {
+    const items = classify([migration("0002", sql, dialect)], { dialect });
+    expect(summary(items).filter((line) => !line.startsWith("create-schema"))).toEqual([]);
+  });
+
+  it.each<[string, SqlDialect, string, string]>([
+    [
+      "an older overload of a new function",
+      "postgres",
+      "CREATE FUNCTION f(a int, b int) RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;\nDROP FUNCTION f(int);",
+      "f",
+    ],
+    [
+      "an older overload of a renamed function",
+      "postgres",
+      "ALTER FUNCTION g(int) RENAME TO f;\nDROP FUNCTION f(text);",
+      "f",
+    ],
+    [
+      "a view that another statement dropped before",
+      "postgres",
+      "DROP VIEW v;\nCREATE VIEW v AS SELECT 1;\nDROP VIEW v;",
+      "v",
+    ],
+    [
+      "a type that a DO block may have found",
+      "postgres",
+      "DO $$ BEGIN CREATE TYPE st AS ENUM ('a'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;\nDROP TYPE st;",
+      "st",
+    ],
+    [
+      "a type that a T-SQL IF may have found",
+      "sqlserver",
+      "IF TYPE_ID(N'dbo.IdList') IS NULL\n  CREATE TYPE dbo.IdList AS TABLE (Id int)\nGO\nDROP TYPE dbo.IdList",
+      "dbo.IdList",
+    ],
+    [
+      "a view that a one-line T-SQL IF may have found",
+      "sqlserver",
+      "IF @isNew = 1 EXEC(N'CREATE VIEW dbo.V AS SELECT 1 AS A')\nGO\nDROP VIEW dbo.V",
+      "dbo.V",
+    ],
+  ])("keeps the drop of %s breaking", (_name, dialect, sql, object) => {
+    const items = classify([migration("0002", sql, dialect)], { dialect });
+    expect(summary(items).at(-1)).toBe(`drop-object breaking 0002: ${object}`);
+  });
+
+  it("keeps a renamed value of an enum that takes an older enum's name breaking", () => {
+    const sql = [
+      "CREATE TYPE st_new AS ENUM ('a');",
+      "ALTER TYPE st RENAME TO st_old;",
+      "ALTER TYPE st_new RENAME TO st;",
+      "ALTER TYPE st RENAME VALUE 'a' TO 'b';",
+    ];
+    expect(summary(classify([migration("0002", sql.join("\n"))])).at(-1)).toBe(
+      "enum-value-renamed breaking 0002: st",
+    );
+  });
+
+  it("counts the drop of an object created without a base migration as unproven", () => {
+    const options = {
+      sourceName: "app",
+      dialect: "postgres" as const,
+      migrations: [migration("0001", "CREATE VIEW v AS SELECT 1;"), migration("0002", "DROP VIEW v;")],
+      baseTables: new Set<string>(),
+      revision: REVISION,
+    };
+    expect(summary(findUnprovenSafe(classifyMigrations(options), options))).toEqual([
+      "drop-object breaking 0002: v",
+    ]);
   });
 
   it("does not read the permissions of a T-SQL GRANT as statements", () => {

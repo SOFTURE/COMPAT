@@ -17,6 +17,7 @@ import {
   splitTopLevel,
   TSQL_UPDATE_STATISTICS,
 } from "../../sql/statements.js";
+import { getSignature } from "./function-signatures.js";
 import { type ExistenceChecks, isGuardedInsert, isUpsert } from "./insert-guards.js";
 
 export const RULE_CLASSES = {
@@ -72,12 +73,24 @@ export type RuleMatch = {
   renamedColumn?: string;
   /** `rename-table` only: the new name. */
   renamedTo?: SqlName;
-  /** `drop-object` only: the key of the dropped or renamed object, to recognise a redefinition. */
-  droppedObject?: string;
+  /** `drop-object` only: the dropped or renamed object, to recognise a redefinition or an object that is new. */
+  droppedObject?: ObjectRef;
+  /** Rules that change a type or view in place: that object, to recognise one that is new. */
+  changedObject?: ObjectRef;
+  /** `drop-object` only: creating the object again does not bring back what the statement dropped with it. */
+  isCascade?: boolean;
   /** `drop-object` only: the statement renames the object. */
   isRename?: boolean;
   /** `insert-explicit-id` only: what was inserted, so inserts into one table can be merged. */
   explicitIds?: ExplicitIds;
+};
+
+/** A view, function, type or other object that is not a table. */
+export type ObjectRef = {
+  /** Its kind and name; equal keys name the same object, or overloads of one Postgres function. */
+  key: string;
+  /** What tells overloads apart (see `getSignature`); `null` when the statement does not say which one it means. */
+  signature: string | null;
 };
 
 /** What explicit-id inserts into one table wrote; summaries of several inserts merge with `mergeExplicitIds`. */
@@ -153,7 +166,7 @@ const DROP_OBJECT = pattern(
 );
 /** Renames whose old name an old build may use; a sequence is left out, because its table finds it by id. */
 const OBJECT_RENAME = pattern(
-  `^ALTER\\s+(MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|TYPE|SCHEMA|DOMAIN)\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME})(?:\\s*\\(.*\\))?\\s+RENAME\\s+TO\\s+(${IDENT})`,
+  `^ALTER\\s+(MATERIALIZED\\s+VIEW|VIEW|FUNCTION|PROCEDURE|TYPE|SCHEMA|DOMAIN)\\s+(?:IF\\s+EXISTS\\s+)?${NOT_A_NAME}(${NAME})(\\s*\\(.*\\))?\\s+RENAME\\s+TO\\s+(${IDENT})`,
 );
 /** Statements that may harm an old build in a way no rule judges. */
 const UNJUDGED = pattern(
@@ -701,58 +714,72 @@ function readValues(source: string, index: number, dialect: SqlDialect): string[
   return values;
 }
 
+/** A name of a comma-separated list and the text after it: an argument list, or what follows the list. */
+type ListedName = { name: SqlName | null; rest: string };
+
 /** The names of a comma-separated list such as `a, b(int) CASCADE`; `null` for an item whose name cannot be read. */
-function readListedNames(list: string, dialect: SqlDialect): (SqlName | null)[] {
-  const names: (SqlName | null)[] = [];
+function readListedNames(list: string, dialect: SqlDialect): ListedName[] {
+  const names: ListedName[] = [];
   for (const item of splitTopLevel(list, dialect)) {
     const match = LISTED_NAME.exec(item);
-    names.push(match ? parseName(match[1] as string, dialect) : null);
-    // Other text after a name ends the list: `CASCADE`, or the next statement of a T-SQL script without `;`.
     const rest = item.slice(match?.[0].length ?? 0).trim();
+    names.push({ name: match ? parseName(match[1] as string, dialect) : null, rest });
+    // Other text after a name ends the list: `CASCADE`, or the next statement of a T-SQL script without `;`.
     if (rest !== "" && !/^(?:\(.*\)|\*)$/s.test(rest)) break;
   }
   return names;
 }
 
 function matchObjectRename(match: RegExpExecArray, dialect: SqlDialect): RuleMatch {
-  const kind = (match[1] as string).replace(/\s+/g, " ").toLowerCase();
+  const kind = getObjectKind(match[1] as string);
   const name = parseName(match[2] as string, dialect);
-  const target = unquoteIdentifier(match[3] as string);
+  const target = unquoteIdentifier(match[4] as string);
   const message = `renames ${kind} ${name.display} to ${target}: old builds still use the old name`;
   return {
     ...rule("drop-object", null, name.display, message),
-    droppedObject: getObjectKey(kind, name),
+    droppedObject: getObjectRef({ kind, name, rest: match[3] ?? "", dialect }),
     isRename: true,
   };
 }
 
-function getObjectKey(kind: string, name: SqlName): string {
-  return `${kind
+function getObjectKind(raw: string): string {
+  return raw
     .replace(/\s+/g, " ")
     .toLowerCase()
-    .replace(/^proc$/, "procedure")}:${name.key}`;
+    .replace(/^proc$/, "procedure");
+}
+
+type ObjectRefOptions = { kind: string; name: SqlName; rest: string; dialect: SqlDialect };
+
+/** `rest` is the statement's text after the name. */
+function getObjectRef({ kind, name, rest, dialect }: ObjectRefOptions): ObjectRef {
+  return { key: `${kind}:${name.key}`, signature: getSignature(kind, rest, dialect) };
 }
 
 /**
  * The view, function, type or other object that a `CREATE` statement defines, or that takes a new name;
- * `null` for any other statement. `key` is comparable with `RuleMatch.droppedObject`. `isNew`: the
- * statement only succeeds when no such object exists. `isRenamed`: the object existed under another name.
+ * `null` for any other statement. `isNew`: the statement only succeeds when no such object exists.
+ * `isRenamed`: the object existed under another name. `name` is its unquoted name without the schema.
  */
 export function getDefinedObject(
   sql: string,
   dialect: SqlDialect,
-): { key: string; isNew: boolean; isRenamed: boolean } | null {
+): { object: ObjectRef; name: string; isNew: boolean; isRenamed: boolean } | null {
   const created = DEFINED_OBJECT.exec(sql);
   if (created) {
-    const key = getObjectKey(created[1] as string, parseName(created[2] as string, dialect));
+    const name = parseName(created[2] as string, dialect);
+    const kind = getObjectKind(created[1] as string);
+    const object = getObjectRef({ kind, name, rest: sql.slice(created[0].length), dialect });
     const isNew = !/^CREATE\s+(?:OR\s|(?:MATERIALIZED\s+)?\w+\s+IF\s+NOT\s)/i.test(sql);
-    return { key, isNew, isRenamed: false };
+    return { object, name: name.parts.at(-1) ?? "", isNew, isRenamed: false };
   }
   const renamed = dialect === "postgres" ? OBJECT_RENAME.exec(sql) : null;
   if (!renamed) return null;
   const { parts } = parseName(renamed[2] as string, dialect);
-  const target = parseName([...parts.slice(0, -1).map((part) => `"${part}"`), renamed[3]].join("."), dialect);
-  return { key: getObjectKey(renamed[1] as string, target), isNew: false, isRenamed: true };
+  const target = parseName([...parts.slice(0, -1).map((part) => `"${part}"`), renamed[4]].join("."), dialect);
+  const kind = getObjectKind(renamed[1] as string);
+  const object = getObjectRef({ kind, name: target, rest: renamed[3] ?? "", dialect });
+  return { object, name: target.parts.at(-1) ?? "", isNew: false, isRenamed: true };
 }
 
 /**
@@ -863,9 +890,13 @@ export const UNREADABLE_SQL: RuleMatch = rule(
   "runs SQL built at run time that the script does not show: check by hand what it does to the schema and the data",
 );
 
-/** Whether the name is a `#temp` table or an `@variable` of T-SQL, which only the migration's own session sees. */
-export function isSessionTable(table: SqlName | null, dialect: SqlDialect): boolean {
-  return dialect === "sqlserver" && /^[#@]/.test(table?.parts.at(-1) ?? "");
+/**
+ * Whether only the migration's own session sees the table or object: a `#temp` name or an `@variable` of
+ * T-SQL, or a name in the Postgres schema `pg_temp`.
+ */
+export function isSessionName(name: SqlName | null, dialect: SqlDialect): boolean {
+  if (dialect === "postgres") return name?.parts.at(-2)?.toLowerCase() === "pg_temp";
+  return /^[#@]/.test(name?.parts.at(-1) ?? "");
 }
 
 /**
@@ -949,16 +980,20 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   }
   const dropObject = DROP_OBJECT.exec(sql);
   if (dropObject) {
-    const kind = (dropObject[1] as string).replace(/\s+/g, " ").toLowerCase();
+    const kind = getObjectKind(dropObject[1] as string);
     // A schema dropped with everything in it is not redefined by creating an empty one.
-    const isRedefinable = kind !== "schema" || !/\bCASCADE$/i.test(sql);
-    return readListedNames(dropObject[2] as string, dialect).map((name) => {
-      if (name === null) return unreadableName(`DROP ${kind}`);
+    const isCascade = kind === "schema" && /\bCASCADE$/i.test(sql);
+    return readListedNames(dropObject[2] as string, dialect).flatMap(({ name, rest }) => {
+      if (name === null) return [unreadableName(`DROP ${kind}`)];
+      if (isSessionName(name, dialect)) return [];
       const message = `drops ${kind} ${name.display}: old builds may still use it`;
-      return {
-        ...rule("drop-object", null, name.display, message),
-        ...(isRedefinable ? { droppedObject: getObjectKey(kind, name) } : {}),
-      };
+      return [
+        {
+          ...rule("drop-object", null, name.display, message),
+          droppedObject: getObjectRef({ kind, name, rest, dialect }),
+          ...(isCascade ? { isCascade } : {}),
+        },
+      ];
     });
   }
   if (dialect === "postgres") {
@@ -979,23 +1014,21 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   const alterType = ALTER_TYPE.exec(sql);
   if (alterType && dialect === "postgres") {
     const name = parseName(alterType[1] as string, dialect);
-    return (alterType[2] as string).toUpperCase() === "ADD"
-      ? [
-          rule(
+    const match =
+      (alterType[2] as string).toUpperCase() === "ADD"
+        ? rule(
             "enum-value-added",
             null,
             name.display,
             `adds a value to enum ${name.display}: once a row holds it, an old build that maps the enum fails to read it after a rollback`,
-          ),
-        ]
-      : [
-          rule(
+          )
+        : rule(
             "enum-value-renamed",
             null,
             name.display,
             `renames a value of enum ${name.display}: old builds still use the old value`,
-          ),
-        ];
+          );
+    return [{ ...match, changedObject: getObjectRef({ kind: "type", name, rest: "", dialect }) }];
   }
   const transfer = SCHEMA_TRANSFER.exec(sql);
   if (transfer) {
@@ -1013,7 +1046,7 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   if (spRename) return matchSpRename(spRename, dialect);
   const truncate = TRUNCATE.exec(sql);
   if (truncate) {
-    return readListedNames(truncate[1] as string, dialect).map((name) => {
+    return readListedNames(truncate[1] as string, dialect).map(({ name }) => {
       if (name === null) return unreadableName("TRUNCATE");
       const message = `deletes every row of ${name.display}; old builds lose the data they rely on`;
       return rule("truncate", name, name.display, message);

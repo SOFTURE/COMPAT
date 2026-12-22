@@ -755,6 +755,10 @@ Renaming a view, function, procedure, type, domain or schema is a `drop-object`:
 statement gives the old name back, it is `object-redefined`. `DROP EXTENSION`, `DETACH PARTITION` and a renamed
 sequence are `unreadable-sql`, because the script does not show whether an old build needs them.
 
+A view, function, type or other object that the new migrations create with a plain `CREATE` gives no finding when they
+change, rename or drop it later: no old build uses it. With `CREATE OR REPLACE` or behind a condition the object may be
+older, so its drop stays `drop-object`; so does the drop of another overload of a new Postgres function.
+
 Statements on a table created by the same set of new migrations are `safe`, unless the base's migrations already left
 that table behind (a guarded `CREATE TABLE` then changes nothing). So are dropping, renaming or changing the type of a
 column that these migrations add, unless the column may be older (`ADD COLUMN IF NOT EXISTS`, an add behind a condition,
