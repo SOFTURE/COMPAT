@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { matchesGlob } from "../../../src/git/glob.js";
 import { openRefTree, type RefTree } from "../../../src/git/ref-tree.js";
 import { configLayerConfigSchema } from "../../../src/layers/config/config.js";
 import { configLayer } from "../../../src/layers/config/config-layer.js";
@@ -609,6 +610,45 @@ describe("config layer appsettings sources (issue #85)", () => {
       });
     },
   );
+
+  it.each([
+    ["STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY}", "needs-action"],
+    ["Stripe_SecretKey=x", "needs-action"],
+    ["StripeSecretKey=x", "needs-action"],
+    ["Stripe__Secret__Key=x", "needs-action"],
+    ["stripe__secretkey=x", "safe"],
+    ["Stripe:SecretKey=x", "safe"],
+  ])("takes the entry %s of the service for the key only as .NET reads it", async (entry, expected) => {
+    const files = (secret: string): Record<string, string> => ({
+      "appsettings.json": `{ "Shop": { "Url": "x" }${secret} }`,
+      "docker-compose.yml": `services:\n  api:\n    environment:\n      - "${entry}"\n`,
+    });
+    const open = (side: "base" | "revision", content: Record<string, string>) =>
+      ({
+        side,
+        ref: side,
+        commit: "c".repeat(40),
+        listFiles: async (globs: string | string[]) => ({
+          ok: true,
+          value: Object.keys(content).filter((path) =>
+            [globs].flat().some((glob) => matchesGlob(path, glob)),
+          ),
+        }),
+        readFile: async (path: string) => ({ ok: true, value: content[path] ?? null }),
+      }) as RefTree;
+    const api = { kind: "appsettings", name: "api", files: ["appsettings.json"], service: "api" };
+    const result = await run(
+      { sources: [api] },
+      {
+        base: open("base", files("")),
+        revision: open("revision", files(', "Stripe": { "SecretKey": "set-via-env" }')),
+      },
+    );
+    if (result.status !== "ran") throw new Error(result.status);
+    expect(result.findings.map((finding) => `${finding.id} ${finding.class}`)).toEqual([
+      `config-key-added-required ${expected}`,
+    ]);
+  });
 
   it("keeps needs-action for a second app whose service has no override, and names that service", async () => {
     const result = await runApp([

@@ -32,9 +32,36 @@ function getAddedOperations(results: readonly LayerResult[] | undefined): Map<st
 
 /** A path parameter as a spec writes it (`{cartId}`) or as a client path carries it (`{}`); a glob alternation holds a comma. */
 const PATH_PARAMETER = /\{[^{},/]*\}/g;
+/** The innermost alternation of a glob: `{v1,v2}`. */
+const ALTERNATION = /\{([^{},]*,[^{}]*)\}/;
+/** How many globs an operation may stand for before its alternations stay as they are. */
+const MAX_ALTERNATIVES = 64;
 
 /** Whether a glob segment names anything, so a client path matched by it alone is not matched by chance. */
 const hasLiteral = (segment: string) => /[^*?]/.test(segment);
+
+/** The globs behind the alternations: `/v1/carts` and `/v2/carts` of `/{v1,v2}/carts`. */
+function expandAlternations(glob: string): string[] {
+  const done: string[] = [];
+  const pending = [glob];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const found = done.length + pending.length < MAX_ALTERNATIVES ? ALTERNATION.exec(next) : null;
+    if (found === null) {
+      done.push(next);
+      continue;
+    }
+    const [before, after] = [next.slice(0, found.index), next.slice(found.index + found[0].length)];
+    for (const option of (found[1] as string).split(",")) pending.push(before + option + after);
+  }
+  return done;
+}
+
+/** The pattern of a path glob without its anchors; `/carts/**` also stands for `/carts` itself. */
+function toPathSource(glob: string): string {
+  const path = glob.replace(/\/+$/, "");
+  const isTree = path.endsWith("/**");
+  return globToRegExp(isTree ? path.slice(0, -3) : path).source.slice(1, -1) + (isTree ? "(?:/.*)?" : "");
+}
 
 /**
  * Whether a client path matches the path glob of a `returnedBy` operation. A path parameter of the glob matches
@@ -43,21 +70,27 @@ const hasLiteral = (segment: string) => /[^*?]/.test(segment);
  * would read as "does not call" and turn the finding safe.
  */
 function matchesPath(callPath: string, glob: string): boolean {
-  const pattern = glob.replace(PATH_PARAMETER, "*");
-  // Client paths are lower-cased, and ASP.NET routes ignore case.
-  const test = (prefix: string, path: string) =>
-    new RegExp(`^${prefix}${globToRegExp(path).source.slice(1)}`, "i").test(callPath);
-  if (test("(?:/[^/]+)*", pattern)) return true;
-  // Segments cannot be dropped from a glob whose alternation spans them.
-  if (pattern.includes("{")) return false;
-  const segments = pattern.split("/").filter((segment) => segment !== "");
-  for (let skipped = 1; skipped < segments.length; skipped++) {
-    const rest = segments.slice(skipped);
-    // The client may lack a prefix the spec writes out; a rest that starts with a parameter matches by chance.
-    if (!hasLiteral(segments[skipped - 1] as string) || !hasLiteral(rest[0] as string)) break;
-    if (test("", `/${rest.join("/")}`)) return true;
-  }
-  return false;
+  return expandAlternations(glob.replace(PATH_PARAMETER, "*")).some((pattern) => {
+    // Client paths are lower-cased, and ASP.NET routes ignore case.
+    const test = (source: string) => new RegExp(`^${source}$`, "i").test(callPath);
+    if (test(`(?:/[^/]+)*${toPathSource(pattern)}`)) return true;
+    // Segments cannot be dropped from a glob whose alternation spans them.
+    if (pattern.includes("{")) return false;
+    const segments = pattern.split("/").filter((segment) => segment !== "");
+    for (let skipped = 1; skipped < segments.length; skipped++) {
+      // The client may lack a prefix the spec writes out; what is left has to name something.
+      const [first, ...rest] = segments.slice(skipped) as [string, ...string[]];
+      if (![first, ...rest].some(hasLiteral)) break;
+      // Any text would match a parameter at the start by chance (`/wishlist/items`), so only a parameter does.
+      if (
+        first === "*"
+          ? test(`/\\{\\}${toPathSource(`/${rest.join("/")}`)}`)
+          : test(toPathSource(`/${[first, ...rest].join("/")}`))
+      )
+        return true;
+    }
+    return false;
+  });
 }
 
 /** Whether a called operation matches `METHOD /path/glob`; a call with an unknown method matches every method. */

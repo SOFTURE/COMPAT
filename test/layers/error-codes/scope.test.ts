@@ -323,6 +323,32 @@ describe("scopeErrorCodes operation paths", () => {
     expect(scope("POST /api/carts/{cartId}/items", "/carts/{}/items")?.class).toBe("needs-action");
   });
 
+  it.each([
+    ["a slash at the end, as the spec writes it", "POST /api/carts/", "/api/carts"],
+    ["a slash after a parameter", "POST /api/carts/{cartId}/items/", "/carts/{}/items"],
+    ["the root of a tree", "* /api/carts/**", "/api/carts"],
+    ["the root of a tree without the prefix", "* /api/carts/**", "/carts"],
+    ["a wildcard in the prefix", "POST /api/*/carts/{cartId}", "/carts/{}"],
+    ["a parameter in the prefix", "POST /{tenant}/carts/{cartId}", "/carts/{}"],
+    ["a parameter where the client path starts", "POST /api/{cartId}/items", "/{}/items"],
+    ["a tree in the middle", "POST /api/**/items", "/carts/{}/items"],
+    ["an alternation without the prefix", "POST /api/{carts,orders}/{id}", "/orders/{}"],
+    ["an alternation in the prefix", "POST /{api,v1/api}/carts/{id}", "/carts/{}"],
+    ["an alternation of the end", "POST /api/carts{,/**}", "/carts/{}/items"],
+  ])("matches %s", (_, operations, path) => {
+    expect(scope(operations, path)?.class).toBe("needs-action");
+  });
+
+  it.each([
+    ["a tree of another resource", "* /api/carts/**", "/api/cartoons"],
+    ["a tree that names nothing but the prefix", "* /shop/**", "/orders/{}"],
+    ["a wildcard at the start by chance", "POST /api/*/items", "/wishlist/items"],
+    ["another part of an alternation", "POST /api/{carts,orders}/{id}", "/pets/{}"],
+    ["a longer path", "POST /api/carts/", "/api/carts/{}"],
+  ])("does not match %s", (_, operations, path) => {
+    expect(scope(operations, path)?.class).toBe("safe");
+  });
+
   it("still makes the code safe when the client calls another operation", () => {
     expect(scope("POST /api/carts/{cartId}/items", "/api/carts/{}")?.class).toBe("safe");
     expect(scope("POST /api/carts/{cartId}/items", "/api/orders/{}/items")?.class).toBe("safe");

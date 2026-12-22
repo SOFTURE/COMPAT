@@ -3,6 +3,7 @@ import type { LayerResult } from "../../model/finding.js";
 import { formatResolvers, resolveRefList } from "../../resolve/ref-list.js";
 import { err, ok, type Result } from "../../result.js";
 import { defineLayer, type LayerContext } from "../layer.js";
+import { blankSourceComments } from "../source-comments.js";
 import {
   applyErrorCodeAccept,
   type ClientCodes,
@@ -124,7 +125,7 @@ async function readFiles(tree: RefTree, globs: string[], regex: RegExp): Promise
   for (const path of files.value) {
     const text = await tree.readFile(path);
     if (!text.ok) return err(`cannot read ${path} at ${tree.ref}: ${text.error}`);
-    read.push({ path, codes: readCodes(text.value ?? "", regex) });
+    read.push({ path, codes: readCodes(blankSourceComments(text.value ?? "", path), regex) });
   }
   return ok(read);
 }

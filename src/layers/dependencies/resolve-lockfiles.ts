@@ -88,7 +88,7 @@ export async function resolveNpm(options: ResolveOptions): Promise<Result<Resolv
       if (declaration.path !== manifest) continue;
       const locked = lockfile.resolveDirect(importer, declaration.name);
       if (locked === undefined) continue;
-      declarations.push(toDeclaration("npm", path, locked, "lockfile"));
+      declarations.push({ ...toDeclaration("npm", path, locked, "lockfile"), manifest });
       if (!isAboveLocked(declaration, [locked.version])) {
         replaced.add(getReplacedKey(manifest, "npm", declaration.name));
       }

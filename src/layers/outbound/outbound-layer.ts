@@ -5,6 +5,7 @@ import { DEFAULT_COMPOSE_FILES } from "../config/config.js";
 import { getDeployKeyId } from "../config/keys.js";
 import { readSettingLeaves, type SettingLeaf } from "../config/scan-appsettings.js";
 import { defineLayer } from "../layer.js";
+import { blankSourceComments } from "../source-comments.js";
 import { applyOutboundAccept, classifyOutbound, type TargetDeclaration } from "./classify.js";
 import { compileTargetPattern, OUTBOUND_LAYER, outboundConfigSchema, type TargetSource } from "./config.js";
 import { type DeployOverride, findLeafKey, readDeployOverrides } from "./deploy-overrides.js";
@@ -107,7 +108,7 @@ async function readTree(
   for (const path of files.value) {
     const text = await tree.readFile(path);
     if (!text.ok) return err(`cannot read ${path} at ${tree.ref}: ${text.error}`);
-    const occurrences = readTargets(text.value ?? "", regex, source.host);
+    const occurrences = readTargets(blankSourceComments(text.value ?? "", path), regex, source.host);
     if (!occurrences.ok) return err(`${path} at ${tree.ref}: ${occurrences.error}`);
     const leaves = source.keyFrom === "appsettings" ? readSettingLeaves(text.value ?? "") : null;
     if (source.keyFrom === "appsettings" && leaves === null)

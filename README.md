@@ -702,7 +702,7 @@ both refs and each client's translation map at the client's live refs.
 | `flags` | regex flags out of `i`, `m`, `s`, `u` |
 | `clients[].usage` | the [`client-usage`](#client-usage) clients whose calls are this client's, for `returnedBy`; defaults to the one with the same name |
 | `clients[].deployedWith` | optional `"revision"` for a web client deployed with the server: its map files are also read at the revision, and a new code the revision build translates is `safe`, reason `only web@2.2.4 tabs opened before the deploy; web@<revision> translates it` |
-| `returnedBy[]` | `{ codes, api, operations }`: codes (or globs such as `Shop.*`) that only these operations of the `openapi` API return; `operations` are `METHOD /path/glob`, the method may be `*` (`* /api/shop/**`), and a path parameter is written as in the spec or as `*` (`POST /api/carts/{cartId}/items`); a client that prefixes its paths differently from the spec (`/carts/...` against `/api/carts/...`) still matches; both take one string or a list |
+| `returnedBy[]` | `{ codes, api, operations }`: codes (or globs such as `Shop.*`) that only these operations of the `openapi` API return; `operations` are `METHOD /path/glob`, the method may be `*` (`* /api/shop/**`), and a path parameter is written as in the spec or as `*` (`POST /api/carts/{cartId}/items`); a client that prefixes its paths differently from the spec (`/carts/...` against `/api/carts/...`) still matches, except for a glob that names nothing but the prefix (`/api/**`); `/api/carts/**` includes `/api/carts`; both take one string or a list |
 | `accept[]` | `{ code, client?, reason }`: accepts `error-code-unknown-to-client` for that code (and client); `code` may be a glob such as `Shop.*` |
 
 | Class | Finding ids |
@@ -713,7 +713,8 @@ both refs and each client's translation map at the client's live refs.
 A code the base already returns is live today, so only codes new in the revision count against clients, and a client
 whose every live ref already translates a new code gets no finding. The layer fails closed: a code source that matches
 no file or captures no code at the revision, a client ref missing from the clone, or a map file that is absent or
-yields no code at a client ref fails the layer.
+yields no code at a client ref fails the layer. Comments of C#, TypeScript and JavaScript files are not read, but for the
+`///` ones of C#.
 
 A code counts for every client unless a `returnedBy` entry covers it. With one, and with `client-usage` enabled, the
 finding becomes `safe` for a client whose live refs call none of the matching operations, or call them only as
@@ -1019,7 +1020,7 @@ Reports configuration keys the revision needs that production may not have.
 | `compose` | `${VAR}` interpolation in compose files (default `files`: `**/{docker-compose,compose}{,.*}.{yml,yaml}`); `${VAR:-x}` has a default, `${VAR}` and `${VAR:?msg}` are required. Block scalars (`\|`, `>`) and multi-line quoted scalars are read, a `#` inside them is text. Pass-through `environment` entries (`- KEY`, `[KEY]`, `KEY:`, `KEY: ~`, also through `*alias` and `<<: *alias`) are required: the host supplies the value |
 | `dotenv` | keys of `.env` examples (default `files`: `**/.env.{example,sample,template,dist}`, `**/{example,sample}.env`); with `valuesAreDefaults: false` (the default) every key is required, with `true` a key with a value has a default |
 | `regex` | your own pattern over `files`: named group `key` and an optional `default`; `flags` from `i`, `m`, `s`, `u`; `comments` `none`, `hash` or `slash` blanks comments first. `key` builds the key from several named groups instead, e.g. `"{section}__{member}"`; a group can also come from `enclosing`, a pattern whose nearest match before the key lends its groups (the settings class around a member). A placeholder nothing fills stays empty |
-| `appsettings` | .NET `appsettings*.json` `files` (comments and trailing commas allowed); each leaf is a key named by its configuration path (`Stripe:SecretKey`, arrays by index: `Stripe:Plans:0:ProductId`). A value matching `placeholder` (case-insensitive regex, default `placeholder\|set-via-env\|changeme\|^$`) or `null` has no default, so a real value replaced by a placeholder is `config-key-default-removed` and a new placeholder key `config-key-added-required`; other values are defaults. `environment` (e.g. `"Production"`) layers the sibling `appsettings.{environment}.json` over each file. `service` names the compose service that runs the app: a key without a default that its `environment` sets (`Stripe__SecretKey=...`, in any case, as .NET reads it) is `safe`, with the compose line as evidence, and one it does not set names the service; the service must exist in `composeFiles` in the revision. `composeFiles` defaults to the `files` of the layer's `compose` sources, so a local-dev compose with the same service name is not read as the deploy; only without a `compose` source does it default to every compose file (`**/{docker-compose,compose}{,.*}.{yml,yaml}`). When the service is in more than one of those files, their entries are merged (the first file in listing order wins per key) and a note names the files. Aliases and merge keys of the `environment` itself (`environment: *env`, `<<: *env`) are followed; a whole service merged with `<<`, `extends` and `env_file` are not |
+| `appsettings` | .NET `appsettings*.json` `files` (comments and trailing commas allowed); each leaf is a key named by its configuration path (`Stripe:SecretKey`, arrays by index: `Stripe:Plans:0:ProductId`). A value matching `placeholder` (case-insensitive regex, default `placeholder\|set-via-env\|changeme\|^$`) or `null` has no default, so a real value replaced by a placeholder is `config-key-default-removed` and a new placeholder key `config-key-added-required`; other values are defaults. `environment` (e.g. `"Production"`) layers the sibling `appsettings.{environment}.json` over each file. `service` names the compose service that runs the app: a key without a default that its `environment` sets (`Stripe__SecretKey=...`, in any case, as .NET reads it; `STRIPE_SECRET_KEY=...` sets nothing) is `safe`, with the compose line as evidence, and one it does not set names the service; the service must exist in `composeFiles` in the revision. `composeFiles` defaults to the `files` of the layer's `compose` sources, so a local-dev compose with the same service name is not read as the deploy; only without a `compose` source does it default to every compose file (`**/{docker-compose,compose}{,.*}.{yml,yaml}`). When the service is in more than one of those files, their entries are merged (the first file in listing order wins per key) and a note names the files. Aliases and merge keys of the `environment` itself (`environment: *env`, `<<: *env`) are followed; a whole service merged with `<<`, `extends` and `env_file` are not |
 
 Upgrading from 0.2.x: the `compose` source now also reads block scalars, multi-line quoted scalars and pass-through
 `environment` entries, so a check that passed before may report keys it missed; record intended ones in `accept`.
@@ -1145,7 +1146,8 @@ the manifest asks for more than the lockfile holds (a stale lockfile). A project
 `Directory.Packages.props` in another folder, still compare by what they declare, so an upgrade there is reported
 even when another project locks the same package. Without a lockfile, or with `lockfiles: false` on a source, a
 range compares by its lower bound (`^1.2.3`, `[1.2,2.0)`). When projects declare several versions of one package, a version that went down anywhere is a
-downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class;
+downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class. A project
+that moves to a version another one already has is reported too, with its own versions and its file;
 deleting a manifest is no change of the versions the others declare. The
 layer fails when no dependency file matches at either ref, a `package.json` is not valid JSON, or a lockfile cannot
 be read or has a version this list does not support (set `lockfiles: false` on the source to skip lockfiles).
@@ -1202,7 +1204,8 @@ A target is compared as `host/path`: without the scheme, credentials (`user:pass
 fragment, with a lower-case host and no trailing slash, and with `.` and `..` segments resolved as RFC 3986 does, so
 `https://Maps.googleapis.com/maps/api/place/../geocode/json?address={address}` reads as
 `maps.googleapis.com/maps/api/geocode/json`. Targets are compared across all sources, so a call moved from one file or
-source to another gives no finding.
+source to another gives no finding. Comments of C#, TypeScript and JavaScript files are not read, but for the `///` ones
+of C#, so a call that was commented out at the base is new; in other files a target in a comment counts.
 
 A URL in `appsettings.json` is often only the default the deploy replaces: with `Shop__BaseUrl=${SHOP_BASE_URL}` in
 the compose `environment` of the app, production calls whatever the secret holds, never the host in the file. A source
