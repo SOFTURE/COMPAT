@@ -338,6 +338,10 @@ Several APIs built from one solution can share one build per side:
 | `oasdiff.download` | `false` never downloads the pinned oasdiff (default `true`) |
 | `oasdiff.args` | extra arguments for `oasdiff changelog` (not `--format`, `-f`, `--fail-on`, `-o`) |
 
+Every spec has to be an OpenAPI 3.x document, JSON or YAML with a top-level `openapi: 3.x` key; anything else fails
+that API. A Swagger 2.0 document (`swagger: "2.0"`) is refused by name, because oasdiff reads no schema from it and
+would report a breaking change as no change: export OpenAPI 3 or convert it first.
+
 Spec sources:
 
 - `{ "kind": "file", "path": "api/openapi.yaml" }`: a committed spec. A spec present only in the revision is

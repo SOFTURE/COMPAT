@@ -12,6 +12,8 @@ import { createRepo, type TestRepo } from "../../helpers/git-repo.js";
 import { FAKE_OASDIFF } from "../../helpers/oasdiff.js";
 import { createTarGz } from "../../helpers/tar.js";
 
+const SPEC = "openapi: 3.0.3\n";
+
 let repo: TestRepo;
 let tempRoot: string;
 let base: RefTree;
@@ -19,8 +21,17 @@ let revision: RefTree;
 
 beforeAll(async () => {
   repo = createRepo([
-    { files: { "api/b2c.yaml": "base", "api/admin.yaml": "base" }, tag: "v1" },
-    { files: { "api/b2c.yaml": "revision", "api/admin.yaml": null, "api/shop.yaml": "new" }, tag: "v2" },
+    { files: { "api/b2c.yaml": `${SPEC}# base\n`, "api/admin.yaml": SPEC }, tag: "v1" },
+    {
+      files: {
+        "api/b2c.yaml": `${SPEC}# revision\n`,
+        "api/admin.yaml": null,
+        "api/shop.yaml": SPEC,
+        "api/old.json": '{"swagger":"2.0","paths":{}}',
+        "openapitools.json": '{"spaces":2}',
+      },
+      tag: "v2",
+    },
   ]);
   tempRoot = await mkdtemp(join(tmpdir(), "compat-openapi-layer-"));
   const opened = await Promise.all([
@@ -63,6 +74,17 @@ const changes = (items: object[]) => ({
 });
 
 describe("openapi layer", () => {
+  it.each([
+    [
+      "api/old.json",
+      "is a Swagger 2.0 document, which oasdiff compares without its schemas; convert it to OpenAPI 3 or export OpenAPI 3",
+    ],
+    ["openapitools.json", 'is not an OpenAPI document: it has no top-level "openapi" key'],
+  ])("fails instead of comparing %s, which is not an OpenAPI 3 document", async (path, reason) => {
+    const result = await run({ apis: [fileApi("old", path)] }, changes([]));
+    expect(result).toMatchObject({ status: "failed", error: `API "old": revision spec: ${path} ${reason}` });
+  });
+
   it("fails when a configured oasdiff path does not exist", async () => {
     const result = await run({
       apis: [fileApi("b2c", "api/b2c.yaml")],

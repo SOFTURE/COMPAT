@@ -85,11 +85,11 @@ describe("resolveSpec", () => {
   it("runs a command source in the tree with the side, ref and commit in its environment", async () => {
     const result = await resolveWith({
       kind: "command",
-      run: 'mkdir -p out && printf "%s %s %s" "$COMPAT_SIDE" "$COMPAT_REF" "$COMPAT_COMMIT" > out/spec.json',
+      run: 'mkdir -p out && printf "openapi: 3.0.3 # %s %s %s" "$COMPAT_SIDE" "$COMPAT_REF" "$COMPAT_COMMIT" > out/spec.json',
       output: "out/spec.json",
     });
     if (!result.ok || result.value.status !== "found") throw new Error(JSON.stringify(result));
-    expect(await readFile(result.value.file, "utf8")).toBe(`revision v2 ${tree.commit}`);
+    expect(await readFile(result.value.file, "utf8")).toBe(`openapi: 3.0.3 # revision v2 ${tree.commit}`);
     expect(result.value.displayPath).toBe("out/spec.json");
   });
 

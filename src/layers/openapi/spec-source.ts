@@ -1,10 +1,11 @@
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { RefTree } from "../../git/ref-tree.js";
 import { err, ok, type Result } from "../../result.js";
 import type { SpecSource } from "./config.js";
 import { redactUrl, resolveInsideTree } from "./safe-path.js";
 import { resolveServeSpec } from "./serve-spec.js";
+import { checkSpecDocument } from "./spec-document.js";
 import { runTreeCommand } from "./tree-command.js";
 
 const URL_TIMEOUT_MS = 30_000;
@@ -29,7 +30,21 @@ type ResolveSpecOptions = {
   env: NodeJS.ProcessEnv;
 };
 
+/** Resolves the spec of one API at one side; a spec that is not an OpenAPI 3.x document is an error. */
 export async function resolveSpec(options: ResolveSpecOptions): Promise<Result<ResolvedSpec>> {
+  const resolved = await resolveSource(options);
+  if (!resolved.ok || resolved.value.status !== "found") return resolved;
+  let text: string;
+  try {
+    text = await readFile(resolved.value.file, "utf8");
+  } catch (error) {
+    return err(`cannot read ${resolved.value.displayPath} (${(error as NodeJS.ErrnoException).code})`);
+  }
+  const checked = checkSpecDocument(text);
+  return checked.ok ? resolved : err(`${resolved.value.displayPath} ${checked.error}`);
+}
+
+function resolveSource(options: ResolveSpecOptions): Promise<Result<ResolvedSpec>> {
   const { source } = options;
   switch (source.kind) {
     case "file":
