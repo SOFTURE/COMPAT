@@ -3,7 +3,8 @@ import type { Side } from "../../model/finding.js";
 import { err, ok, type Result } from "../../result.js";
 import { stripComments } from "../config/comments.js";
 import { createLineLocator } from "../text.js";
-import type { ContractChange, Site } from "./compare-contracts.js";
+import type { Site } from "./build-contract-index.js";
+import type { ContractChange } from "./compare-contracts.js";
 import { type ConsumerSource, compileConsumerPattern } from "./config.js";
 
 /** Where one message is consumed at one ref: queue name → the source and first place that says so. */

@@ -27,6 +27,8 @@ const ELEMENT =
 const PROPERTY = /<([\w.-]+)\b((?:[^>"']|"[^"]*"|'[^']*')*?)>([^<]*)<\/\1\s*>/g;
 /** Properties inside a target are set when the target runs, after items are evaluated. */
 const TARGET = /<Target\b[\s\S]*?<\/Target\s*>/g;
+/** Only one `When` or `Otherwise` of it applies, and which one the reader cannot tell. */
+const CHOOSE = /<Choose\b[\s\S]*?<\/Choose\s*>/g;
 const PROPERTY_REFERENCE = /\$\(([\w.-]+)\)/g;
 /** `'$(Name)' == ''` or `!=`: the one condition form decidable without the build's inputs. */
 const EMPTY_CHECK = /^\s*(['"]?)\$\(([\w.-]+)\)\1\s*(==|!=)\s*(?:''|"")\s*$/;
@@ -105,9 +107,27 @@ function defineProperty(name: string, raw: string, isCertain: boolean, state: Pr
   }
 }
 
+/** `isChosen` tells a group inside a `<Choose>`. */
+type PropertyGroup = { attributes: string; body: string; isChosen: boolean };
+type Element = { group: PropertyGroup } | { importAttributes: string };
+
+/** The property groups and imports MSBuild evaluates at load time, in document order. */
+function readElements(text: string): Element[] {
+  const source = getEvaluatedText(text);
+  const choices = [...source.matchAll(CHOOSE)].map(
+    ({ index, 0: { length } }) => [index, index + length] as const,
+  );
+  return [...source.matchAll(ELEMENT)].map((match) => {
+    if (match[2] === undefined) return { importAttributes: match[3] as string };
+    const isChosen = choices.some(([start, end]) => match.index > start && match.index < end);
+    return { group: { attributes: match[1] as string, body: match[2], isChosen } };
+  });
+}
+
 /** Applies the properties of one property group; a later definition wins, as in MSBuild. */
-function applyPropertyGroup(attributes: string, body: string, state: PropertyState): void {
-  const groupApplies = decideCondition(readAttributes(attributes).get("condition"), state);
+function applyPropertyGroup({ attributes, body, isChosen }: PropertyGroup, state: PropertyState): void {
+  const decided = decideCondition(readAttributes(attributes).get("condition"), state);
+  const groupApplies = isChosen && decided === true ? undefined : decided;
   if (groupApplies === false) return;
   for (const property of body.matchAll(PROPERTY)) {
     const applies = decideCondition(readAttributes(property[2] as string).get("condition"), state);
@@ -126,9 +146,7 @@ function getEvaluatedText(text: string): string {
 /** Properties defined in the text itself, without imports. */
 export function readOwnProperties(text: string): EvaluatedProperties {
   const state = createPropertyState();
-  for (const match of getEvaluatedText(text).matchAll(ELEMENT)) {
-    if (match[2] !== undefined) applyPropertyGroup(match[1] as string, match[2], state);
-  }
+  for (const element of readElements(text)) if ("group" in element) applyPropertyGroup(element.group, state);
   return { ...state, skippedImports: [] };
 }
 
@@ -209,12 +227,12 @@ async function applyFile(path: string, evaluation: Evaluation): Promise<Result<v
   const text = await evaluation.readFile(path);
   if (!text.ok) return text;
   if (text.value === null) return ok(undefined);
-  for (const match of getEvaluatedText(text.value).matchAll(ELEMENT)) {
-    if (match[2] !== undefined) {
-      applyPropertyGroup(match[1] as string, match[2], evaluation.state);
+  for (const element of readElements(text.value)) {
+    if ("group" in element) {
+      applyPropertyGroup(element.group, evaluation.state);
       continue;
     }
-    const attributes = readAttributes(match[3] as string);
+    const attributes = readAttributes(element.importAttributes);
     const project = attributes.get("project");
     // An SDK import is part of the .NET SDK, not of the repository.
     if (project === undefined || project === "" || attributes.has("sdk")) continue;

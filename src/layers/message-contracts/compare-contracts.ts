@@ -1,37 +1,16 @@
 import type { FindingClass } from "../../model/finding.js";
-import { compareEnums, type EnumStorage } from "../persisted-enums/compare-enums.js";
+import { compareEnums } from "../persisted-enums/compare-enums.js";
 import type { EnumChangeId } from "../persisted-enums/config.js";
 import { CSHARP_NAME, CSHARP_NAME_PART } from "../persisted-enums/tokenize.js";
-import type { ContractEnum, ContractProperty, ContractType } from "./parse-contracts.js";
-
-export type Site = { path: string; line: number };
-
-/** A contract type found in one file of one configured source. */
-export type LocatedType = {
-  source: string;
-  path: string;
-  type: ContractType;
-  /** Every base type and interface, also through others the sources declare; set by `buildContractIndex`. */
-  bases?: Bases;
-};
-
-/** Base types by full name where the sources declare them, else as written, with their type arguments. */
-type Bases = {
-  /** One per entry of `ContractType.baseTypes`. */
-  direct: string[];
-  all: ReadonlySet<string>;
-};
-
-export type LocatedEnum = { source: string; path: string; storage: EnumStorage; contract: ContractEnum };
-
-/** One ref's contracts by identity, with inherited properties flattened in. */
-export type ContractIndex = {
-  /** By identity: the `[MessageUrn]` when set, else the full name. */
-  types: Map<string, LocatedType>;
-  enums: Map<string, LocatedEnum>;
-  /** Types that cannot be compared, for example a full name declared twice without `partial`. */
-  failures: string[];
-};
+import {
+  type ContractIndex,
+  createNameFiller,
+  getWireKey,
+  type LocatedType,
+  type Site,
+} from "./build-contract-index.js";
+import type { ContractProperty } from "./parse-contracts.js";
+import { alignTypeNames, toDottedName } from "./resolve-types.js";
 
 export type ContractChangeId =
   | "message-added"
@@ -62,187 +41,8 @@ export type ContractChange = {
   revision?: Site;
 };
 
-const getIdentity = (type: ContractType) => type.urn ?? type.fullName;
-
-const getWireKey = (property: ContractProperty) => property.wireName.toLowerCase();
-
-type Flattened = { type: ContractType; bases: Bases };
-
-/** Merges partial declarations, rejects other duplicates and flattens base types declared in the sources. */
-export function buildContractIndex(types: LocatedType[], enums: LocatedEnum[]): ContractIndex {
-  const failures: string[] = [];
-  const byFullName = new Map<string, LocatedType[]>();
-  for (const located of types) {
-    byFullName.set(located.type.fullName, [...(byFullName.get(located.type.fullName) ?? []), located]);
-  }
-  const merged = new Map<string, LocatedType>();
-  for (const [fullName, declarations] of byFullName) {
-    const first = declarations[0] as LocatedType;
-    if (declarations.length === 1) {
-      merged.set(fullName, first);
-      continue;
-    }
-    if (!declarations.every((located) => located.type.isPartial)) {
-      const places = declarations.map((located) => `${located.path}:${located.type.line}`).join(", ");
-      failures.push(`"${fullName}" is declared more than once without partial (${places})`);
-      continue;
-    }
-    const properties = new Map<string, ContractProperty>();
-    for (const located of declarations) {
-      for (const property of located.type.properties) {
-        if (!properties.has(getWireKey(property))) properties.set(getWireKey(property), property);
-      }
-    }
-    merged.set(fullName, {
-      ...first,
-      type: {
-        ...first.type,
-        urn: declarations.find((located) => located.type.urn !== null)?.type.urn ?? null,
-        entityName: declarations.find((located) => located.type.entityName !== null)?.type.entityName ?? null,
-        baseTypes: [...new Set(declarations.flatMap((located) => located.type.baseTypes))],
-        properties: [...properties.values()],
-      },
-    });
-  }
-
-  const flattened = new Map<string, Flattened>();
-  const flatten = (located: LocatedType, visiting: Set<string>): Flattened => {
-    const known = flattened.get(located.type.fullName);
-    if (known !== undefined) return known;
-    visiting.add(located.type.fullName);
-    const properties = new Map(located.type.properties.map((property) => [getWireKey(property), property]));
-    const direct: string[] = [];
-    const all = new Set<string>();
-    for (const baseType of located.type.baseTypes) {
-      const base = resolveBaseType(baseType, located, merged);
-      const named = base === undefined ? baseType : nameInFull(base, baseType);
-      direct.push(named);
-      all.add(named);
-      if (base === undefined || visiting.has(base.type.fullName)) continue;
-      const fill = createTypeFiller(base.type.typeParameters, baseType);
-      const { type, bases } = flatten(base, visiting);
-      for (const above of bases.all) all.add(fill(above));
-      for (const inherited of type.properties) {
-        const property = { ...inherited, type: fill(inherited.type) };
-        // A member declared in the derived type wins over the inherited one.
-        if (!properties.has(getWireKey(property))) properties.set(getWireKey(property), property);
-      }
-    }
-    visiting.delete(located.type.fullName);
-    const result = {
-      type: { ...located.type, properties: [...properties.values()] },
-      bases: { direct, all },
-    };
-    flattened.set(located.type.fullName, result);
-    return result;
-  };
-
-  const index: ContractIndex = { types: new Map(), enums: new Map(), failures };
-  for (const located of merged.values()) {
-    const { type, bases } = flatten(located, new Set());
-    const identity = getIdentity(type);
-    const other = index.types.get(identity);
-    if (other !== undefined) {
-      failures.push(
-        `"${type.fullName}" and "${other.type.fullName}" share the message identity "${identity}" (${other.path}, ${located.path})`,
-      );
-      continue;
-    }
-    index.types.set(identity, { ...located, type, bases });
-  }
-  for (const located of enums) {
-    const other = index.enums.get(located.contract.fullName);
-    if (other !== undefined) {
-      failures.push(
-        `enum "${located.contract.fullName}" is declared more than once (${other.path}, ${located.path})`,
-      );
-      continue;
-    }
-    index.enums.set(located.contract.fullName, located);
-  }
-  return index;
-}
-
-/** The declared type under its full name, with the type arguments of the entry that names it. */
-function nameInFull({ type }: LocatedType, baseType: string): string {
-  const start = baseType.indexOf("<");
-  const name = type.fullName.replace(/`\d+/g, "").replaceAll("+", ".");
-  return start === -1 ? name : name + baseType.slice(start);
-}
-
-/**
- * The type a base-list entry names, when exactly one type of the sources matches it: by full name
- * relative to the derived type's namespace, else by simple name. `undefined` when outside the sources.
- */
-function resolveBaseType(
-  baseType: string,
-  derived: LocatedType,
-  types: Map<string, LocatedType>,
-): LocatedType | undefined {
-  const genericStart = baseType.indexOf("<");
-  const name = (genericStart === -1 ? baseType : baseType.slice(0, genericStart)).replace(/\?$/, "");
-  const arity = genericStart === -1 ? 0 : countTypeArguments(baseType.slice(genericStart));
-  const simple = `${name.split(".").at(-1)}${arity > 0 ? `\`${arity}` : ""}`;
-  const qualified = `${name.includes(".") ? name.slice(0, name.lastIndexOf(".") + 1) : ""}${simple}`;
-  const candidates = [...types.values()].filter(
-    (candidate) =>
-      candidate !== derived &&
-      candidate.type.simpleName === simple &&
-      (candidate.type.fullName === qualified ||
-        candidate.type.fullName.endsWith(`.${qualified}`) ||
-        candidate.type.fullName.endsWith(`+${qualified}`)),
-  );
-  if (candidates.length === 1) return candidates[0];
-  // Several types share the simple name: prefer the one in the derived type's namespace.
-  const namespace = derived.type.fullName.slice(0, derived.type.fullName.lastIndexOf(".") + 1);
-  const local = candidates.filter((candidate) => candidate.type.fullName === `${namespace}${simple}`);
-  return local.length === 1 ? local[0] : undefined;
-}
-
-const countTypeArguments = (list: string) => splitTypeArguments(list).length;
-
-/** `Order` and `Dictionary<string, int>` of `<Order, Dictionary<string, int>>`. */
-function splitTypeArguments(list: string): string[] {
-  const parts = [""];
-  let depth = 0;
-  for (const char of list) {
-    if (/[>)\]]/.test(char)) depth--;
-    if (char === "," && depth === 1) parts.push("");
-    else if (depth > 0) parts[parts.length - 1] += char;
-    if (/[<([]/.test(char)) depth++;
-  }
-  return parts.map((part) => part.trim());
-}
-
-/** A name that is no part of a qualified one, and the `?` behind it. */
-const PLAIN_NAME = new RegExp(
-  `(?<![${CSHARP_NAME_PART}.])${CSHARP_NAME}(?![${CSHARP_NAME_PART}.])(\\??)`,
-  "g",
-);
 const QUALIFIED_NAME = new RegExp(`${CSHARP_NAME}(?:\\.${CSHARP_NAME})+`, "g");
 const NAME_CHARACTER = new RegExp(`[${CSHARP_NAME_PART}]`);
-
-/** Writes the type arguments of a base type into the types of its properties: `T` as `Order` for `Envelope<Order>`. */
-function createTypeFiller(parameters: readonly string[], baseType: string): (type: string) => string {
-  const start = baseType.indexOf("<");
-  if (parameters.length === 0 || start === -1) return (type) => type;
-  return createNameFiller(parameters, splitTypeArguments(baseType.slice(start)));
-}
-
-/** Writes each argument for the name of its parameter; all at once, so an argument named like a parameter stays. */
-function createNameFiller(
-  parameters: readonly string[],
-  given: readonly (string | undefined)[],
-): (type: string) => string {
-  const names = new Map(parameters.map((parameter, at) => [parameter, given[at]]));
-  return (type) =>
-    type.replace(PLAIN_NAME, (written: string, mark: string) => {
-      const argument = names.get(written.slice(0, written.length - mark.length));
-      return argument === undefined
-        ? written
-        : argument.replace(/\?$/, "") + (argument.endsWith("?") ? "?" : mark);
-    });
-}
 
 /** Compares the contracts of the two refs. Pure: the layer turns the changes into findings. */
 export function compareContracts(base: ContractIndex, revision: ContractIndex): ContractChange[] {
@@ -255,7 +55,7 @@ export function compareContracts(base: ContractIndex, revision: ContractIndex): 
   );
   const paired = new Set(pairs.values());
   const kinds = collectTypeKinds(base, revision);
-  const simplify = createSimplifier(base, revision);
+  const simplify = createSimplifier(base, revision, findMovedTypes(base, revision, pairs));
 
   for (const [identity, old] of base.types) {
     const current = revision.types.get(identity) ?? pairs.get(old);
@@ -335,6 +135,32 @@ function pairRenames(removed: LocatedType[], added: LocatedType[]): Map<LocatedT
   return pairs;
 }
 
+/**
+ * Types and enums that only moved to another namespace, by their name at the base. The move of a type has a finding of
+ * its own, and an enum travels without its name, so a property of that type did not change.
+ */
+function findMovedTypes(
+  base: ContractIndex,
+  revision: ContractIndex,
+  pairs: ReadonlyMap<LocatedType, LocatedType>,
+): Map<string, string> {
+  const moved = new Map<string, string>();
+  for (const [{ type }, { type: next }] of pairs) {
+    if (type.simpleName === next.simpleName)
+      moved.set(toDottedName(type.fullName), toDottedName(next.fullName));
+  }
+  const getSimpleName = (fullName: string) => fullName.split(/[.+]/).at(-1);
+  const removed = [...base.enums.keys()].filter((fullName) => !revision.enums.has(fullName));
+  const added = [...revision.enums.keys()].filter((fullName) => !base.enums.has(fullName));
+  for (const fullName of removed) {
+    const isNamesake = (other: string) => getSimpleName(other) === getSimpleName(fullName);
+    const [next, ...others] = added.filter(isNamesake);
+    const isOnly = others.length === 0 && removed.filter(isNamesake).length === 1;
+    if (next !== undefined && isOnly) moved.set(toDottedName(fullName), toDottedName(next));
+  }
+  return moved;
+}
+
 const stripNullable = (type: string) => type.replace(/\?$/, "");
 
 /** Writes the types of one contract side with their simple names, where these leave no doubt. */
@@ -342,9 +168,14 @@ type SimplifyType = (type: string) => string;
 
 /**
  * Drops the namespace or outer type of a name (`Acme.Messages.Address` as `Address`) when each ref declares at most
- * one type of that simple name and it is the one named, so writing a type out in full changes nothing.
+ * one type of that simple name and it is the one named, so writing a type out in full changes nothing. Of several types
+ * of that name, one that moved is written with its new name.
  */
-function createSimplifier(base: ContractIndex, revision: ContractIndex): SimplifyType {
+function createSimplifier(
+  base: ContractIndex,
+  revision: ContractIndex,
+  moved: ReadonlyMap<string, string>,
+): SimplifyType {
   const collect = (index: ContractIndex) => {
     const names = new Map<string, Set<string>>();
     const fullNames = [...[...index.types.values()].map(({ type }) => type.fullName), ...index.enums.keys()];
@@ -362,7 +193,7 @@ function createSimplifier(base: ContractIndex, revision: ContractIndex): Simplif
       const declared = sides.map((names) => [...(names.get(simple) ?? [])]);
       const isOnly = declared.every((names) => names.length <= 1);
       const isNamed = declared.flat().some((name) => name === written || name.endsWith(`.${written}`));
-      return isOnly && isNamed ? simple : written;
+      return isOnly && isNamed ? simple : (moved.get(written) ?? written);
     });
 }
 
@@ -471,6 +302,16 @@ function dropInnerAnnotations(type: string, declared: Map<string, TypeKind | nul
   return text;
 }
 
+/** Interfaces of .NET that a type implements for its own code; MassTransit takes no type of `System` for a message. */
+const SYSTEM_INTERFACES = new Set([
+  "IAsyncDisposable",
+  "ICloneable",
+  "IComparable",
+  "IDisposable",
+  "IEquatable",
+  "IFormattable",
+]);
+
 const NULLABILITY_RISKS: Record<TypeKind | "unknown", string> = {
   value: "a null sent by one build fails to deserialize or reads as a default in the other",
   reference:
@@ -490,7 +331,15 @@ function compareType(
   const toBaseNames = isRenamed
     ? createNameFiller(typeParameters, old.type.typeParameters)
     : (type: string) => type;
-  const simplifyRevision = (type: string) => simplify(toBaseNames(type));
+  /** Both types as they are compared: a namespace that only one of them writes or lacks is no difference. */
+  const toComparable = (type: string, ofRevision: string): [string, string] => [
+    simplify(type),
+    simplify(alignTypeNames(type, toBaseNames(ofRevision))),
+  ];
+  const isSameType = (type: string, ofRevision: string) => {
+    const [atBase, atRevision] = toComparable(type, ofRevision);
+    return atBase === atRevision;
+  };
   const changes: ContractChange[] = [];
   const name = current.type.fullName;
   const scope = current.source;
@@ -508,14 +357,13 @@ function compareType(
       ...typeSites,
     });
   }
-  const baseTypes = new Set(old.type.baseTypes.map(simplify));
-  const revisionTypes = new Set(current.type.baseTypes.map(simplifyRevision));
   // A type that now stands between the message and `IEvent` keeps it an `IEvent`.
-  const allAtBase = new Set([...(old.bases?.all ?? [])].map(simplify));
-  const allAtRevision = new Set([...(current.bases?.all ?? [])].map(simplifyRevision));
+  const allAtBase = [...(old.bases?.all ?? [])];
+  const allAtRevision = [...(current.bases?.all ?? [])];
   for (const [at, baseType] of old.type.baseTypes.entries()) {
-    if (revisionTypes.has(simplify(baseType))) continue;
-    if (allAtRevision.has(simplify(old.bases?.direct[at] ?? baseType))) continue;
+    const full = old.bases?.direct[at] ?? baseType;
+    if (isSystemInterface(full)) continue;
+    if (allAtRevision.some((other) => isSameType(full, other))) continue;
     changes.push({
       id: "message-base-removed",
       class: "breaking",
@@ -526,8 +374,9 @@ function compareType(
     });
   }
   for (const [at, baseType] of current.type.baseTypes.entries()) {
-    if (baseTypes.has(simplifyRevision(baseType))) continue;
-    if (allAtBase.has(simplifyRevision(current.bases?.direct[at] ?? baseType))) continue;
+    const full = current.bases?.direct[at] ?? baseType;
+    if (isSystemInterface(full)) continue;
+    if (allAtBase.some((other) => isSameType(other, full))) continue;
     changes.push({
       id: "message-base-added",
       class: "safe",
@@ -546,12 +395,17 @@ function compareType(
     const site = { path: old.path, line: property.line };
     const next = revisionProperties.get(getWireKey(property));
     if (next === undefined) {
+      const meanings = current.unsure?.get(getWireKey(property));
+      if (derivesFromOne(old, meanings)) continue;
       changes.push({
         id: "message-property-removed",
-        class: "breaking",
+        class: meanings === undefined ? "breaking" : "needs-action",
         scope,
         subject: `${name}.${property.name}`,
-        message: `"${property.wireName}" is no longer on the wire: consumers of the base build lose its value`,
+        message:
+          meanings === undefined
+            ? `"${property.wireName}" is no longer on the wire: consumers of the base build lose its value`
+            : `"${property.wireName}" is on the wire only if the message still derives from ${[...meanings].join(" or ")}; the sources do not tell which type its base type means, so check it by hand`,
         base: site,
       });
       continue;
@@ -568,7 +422,7 @@ function compareType(
         revision: revisionSite,
       });
     }
-    const [oldType, newType] = [simplify(property.type), simplifyRevision(next.type)];
+    const [oldType, newType] = toComparable(property.fullType ?? property.type, next.fullType ?? next.type);
     if (oldType === newType) continue;
     const isWholeOnly = stripNullable(oldType) === stripNullable(newType);
     const isNullabilityOnly =
@@ -584,15 +438,24 @@ function compareType(
       subject: `${name}.${next.name}`,
       message: isNullabilityOnly
         ? `${property.type} -> ${next.type}: ${NULLABILITY_RISKS[risk]}`
-        : `${property.type} -> ${next.type}: messages of one build may not deserialize in the other`,
+        : `${property.type === next.type ? `${oldType} -> ${newType}` : `${property.type} -> ${next.type}`}: messages of one build may not deserialize in the other`,
       base: site,
       revision: revisionSite,
     });
   }
   for (const property of current.type.properties) {
     if (baseProperties.has(getWireKey(property))) continue;
+    const meanings = old.unsure?.get(getWireKey(property));
+    if (derivesFromOne(current, meanings)) continue;
+    const added = classifyAddedProperty(property);
     changes.push({
-      ...classifyAddedProperty(property),
+      ...added,
+      ...(meanings === undefined || added.class !== "breaking"
+        ? {}
+        : {
+            class: "needs-action",
+            message: `${added.message}, unless the base type of the message at the base is ${[...meanings].join(" or ")}; the sources do not tell, so check it by hand`,
+          }),
       scope,
       subject: `${name}.${property.name}`,
       revision: { path: current.path, line: property.line },
@@ -600,6 +463,13 @@ function compareType(
   }
   return changes;
 }
+
+/** Whether a base type is one of these; one the sources declare is written with its namespace. */
+const isSystemInterface = (baseType: string) => SYSTEM_INTERFACES.has(baseType.replace(/<.*$/, ""));
+
+/** Whether the message derives from a type that the base type of the other ref, which may mean several, may be. */
+const derivesFromOne = ({ bases }: LocatedType, meanings: ReadonlySet<string> | undefined) =>
+  [...(meanings ?? [])].some((fullName) => bases?.declared.has(fullName));
 
 function classifyAddedProperty(property: ContractProperty): Pick<ContractChange, "id" | "class" | "message"> {
   const id = "message-property-added";
@@ -610,7 +480,7 @@ function classifyAddedProperty(property: ContractProperty): Pick<ContractChange,
       message: `"${property.wireName}" is required: messages of the base build lack it and fail to deserialize in the revision`,
     };
   }
-  if (property.type.endsWith("?") || property.hasDefault) {
+  if ((property.fullType ?? property.type).endsWith("?") || property.hasDefault) {
     return {
       id,
       class: "safe",

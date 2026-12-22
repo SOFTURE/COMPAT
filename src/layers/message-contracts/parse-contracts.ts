@@ -1,6 +1,7 @@
 import { type EnumDeclaration, parseEnums } from "../persisted-enums/parse-enums.js";
 import { CSHARP_NAME, CSHARP_NAME_PART, type Token, tokenize } from "../persisted-enums/tokenize.js";
 import { getLineAt } from "../text.js";
+import type { Using } from "./resolve-types.js";
 
 const CONTRACT_KINDS = ["class", "record", "record struct", "struct", "interface"] as const;
 
@@ -13,16 +14,24 @@ export type ContractProperty = {
   wireName: string;
   /** Normalized type text: no trivia, `global::` and `System.` qualifiers dropped, `Nullable<T>` as `T?`. */
   type: string;
+  /** The type with the full name of every type the sources declare; set by `buildContractIndex`. */
+  fullType?: string;
   /** An initializer (`= x`) or a positional parameter default. */
   hasDefault: boolean;
   /** Declared `required` or `[JsonRequired]`: a message without it fails to deserialize. */
   isRequired: boolean;
+  /** A positional parameter: no member of its own where a base class declares one of the name that is not abstract. */
+  isParameter?: true;
+  isAbstract?: true;
   line: number;
 };
 
 export type ContractType = {
   /** `Namespace.Outer+Inner`, generic arity as `` `N ``, as in a MassTransit message URN. */
   fullName: string;
+  namespace: string;
+  /** The `using` directives of the file that reach the declaration. */
+  usings: Using[];
   /** The name without namespace and enclosing types, with arity: `Envelope`1`. */
   simpleName: string;
   kind: ContractKind;
@@ -37,6 +46,19 @@ export type ContractType = {
   /** Base types and interfaces, normalized like property types. */
   baseTypes: string[];
   properties: ContractProperty[];
+  /** Members that are declared but not on the wire under their own name; they hide what a base type declares. */
+  offWire: OffWireMembers;
+};
+
+export type OffWireMembers = {
+  /** `[JsonIgnore]` members, and computed ones (`=>`) that `[JsonPropertyName]` gives another name. */
+  names: string[];
+  /** `Id` of `Guid IEvent.Id { get; }`: it stands for the member of the interface, so no public one does. */
+  explicit: string[];
+  /** Public computed members (`=>`), with their types. */
+  computed: { name: string; type: string }[];
+  /** Of `names`, positional parameters. */
+  parameters: string[];
 };
 
 export type ContractEnum = { fullName: string; declaration: EnumDeclaration };
@@ -49,11 +71,17 @@ export type ParsedContracts = {
   types: ContractType[];
   /** Public enums. */
   enums: ContractEnum[];
+  /** The `global using` directives, which reach every file of the project. */
+  globalUsings: Using[];
   failures: ContractFailure[];
 };
 
+/** What the members of a type body and the positional parameters of a record give. */
+type MemberSink = { properties: ContractProperty[]; offWire: OffWireMembers; errors: string[] };
+
 type Scope = {
   namespace: string;
+  usings: Using[];
   /** The enclosing type, or `null` at namespace level. */
   outer: { fullName: string; kind: ContractKind | "enum"; isPublic: boolean } | null;
 };
@@ -121,14 +149,14 @@ export function parseContracts(text: string): ParsedContracts {
   const tokens = tokenize(text, "csharp", (start, end) => comments.push([start, end]));
   const isInComment = (offset: number) => comments.some(([start, end]) => offset >= start && offset < end);
   const enums = parseEnums(text, "csharp");
-  const result: ParsedContracts = { types: [], enums: [], failures: [] };
+  const result: ParsedContracts = { types: [], enums: [], globalUsings: [], failures: [] };
   /** Every declared name the walk reached, public or not, for the safety net. */
   const walked = new Set<string>();
 
   const fail = (name: string, line: number, error: string) =>
     result.failures.push({ name, line, error: `"${name}" at line ${line} ${error}` });
 
-  walkMembers(0, tokens.length, { namespace: "", outer: null }, null);
+  walkMembers(0, tokens.length, { namespace: "", usings: [], outer: null }, null);
   // A commented-out declaration is none; one inside a string or after a lost literal still counts (fail closed).
   for (const match of text.matchAll(DECLARATION_LINE)) {
     const name = match[1] as string;
@@ -145,13 +173,9 @@ export function parseContracts(text: string): ParsedContracts {
    * properties and errors) between `start` and `end` (exclusive). Returns `true` when parsing had to
    * stop at unbalanced brackets; nothing after them can be trusted.
    */
-  function walkMembers(
-    start: number,
-    end: number,
-    scope: Scope,
-    sink: { properties: ContractProperty[]; errors: string[] } | null,
-  ): boolean {
+  function walkMembers(start: number, end: number, scope: Scope, sink: MemberSink | null): boolean {
     let namespace = scope.namespace;
+    const usings = [...scope.usings];
     let index = start;
     while (index < end) {
       const token = tokens[index] as Token;
@@ -159,6 +183,14 @@ export function parseContracts(text: string): ParsedContracts {
         if (sink !== null) sink.errors.push(`has a #${token.text} at line ${token.line}`);
         index++;
         continue;
+      }
+      const isGlobal = token.text === "global" && tokens[index + 1]?.text === "using";
+      if (scope.outer === null && token.kind === "identifier" && (isGlobal || token.text === "using")) {
+        const directive = readUsing(isGlobal ? index + 2 : index + 1, end);
+        if (directive !== undefined) {
+          if (isGlobal) result.globalUsings.push({ scope: namespace, ...directive, isGlobal: true });
+          else usings.push({ scope: namespace, ...directive });
+        }
       }
       if (scope.outer === null && token.kind === "identifier" && token.text === "namespace") {
         const nameEnd = findNameEnd(index + 1, end);
@@ -173,7 +205,8 @@ export function parseContracts(text: string): ParsedContracts {
         if (next?.text === "{") {
           const close = findClose(nameEnd, end);
           if (close === null) return stop(token);
-          if (walkMembers(nameEnd + 1, close, { namespace: qualified, outer: null }, null)) return true;
+          if (walkMembers(nameEnd + 1, close, { namespace: qualified, usings, outer: null }, null))
+            return true;
           index = close + 1;
           continue;
         }
@@ -189,11 +222,34 @@ export function parseContracts(text: string): ParsedContracts {
       }
       const memberEnd = findMemberEnd(index, end);
       if (memberEnd === null) return stop(token);
-      const stopped = readMember(index, memberEnd, { namespace, outer: scope.outer }, sink);
+      const stopped = readMember(index, memberEnd, { namespace, usings, outer: scope.outer }, sink);
       if (stopped) return true;
       index = memberEnd;
     }
     return false;
+  }
+
+  /**
+   * `Acme.Common;` or an alias of any type (`Event = Acme.Common.IEvent;`, `Lines = List<Acme.Line>;`) at `start`;
+   * `undefined` for `using static` and a statement.
+   */
+  function readUsing(start: number, end: number): Omit<Using, "scope"> | undefined {
+    if (tokens[start + 1]?.text === "=") {
+      const typeStart = tokens[start + 2]?.text === "unsafe" ? start + 3 : start + 2;
+      const typeEnd = skipType(typeStart, end);
+      if (typeEnd === null || tokens[typeEnd]?.text !== ";") return undefined;
+      return {
+        target: formatType(tokens.slice(typeStart, typeEnd)),
+        alias: (tokens[start] as Token).text,
+      };
+    }
+    let from = start;
+    if (tokens[from]?.text === "global" && tokens[from + 1]?.text === "::") from += 2;
+    const to = findNameEnd(from, end);
+    const target = joinText(tokens.slice(from, to));
+    // `using static Acme.Names;` reads as two names without a dot between them.
+    if (tokens[to]?.text !== ";" || (to - from) % 2 === 0) return undefined;
+    return { target };
   }
 
   function stop(token: Token): boolean {
@@ -262,12 +318,7 @@ export function parseContracts(text: string): ParsedContracts {
   }
 
   /** Reads one member; returns `true` when parsing must stop. */
-  function readMember(
-    start: number,
-    end: number,
-    scope: Scope,
-    sink: { properties: ContractProperty[]; errors: string[] } | null,
-  ): boolean {
+  function readMember(start: number, end: number, scope: Scope, sink: MemberSink | null): boolean {
     const attributes: Token[][] = [];
     let index = skipAttributes(start, end, attributes);
     const modifiers = new Set<string>();
@@ -309,8 +360,20 @@ export function parseContracts(text: string): ParsedContracts {
     if (nameToken.kind !== "identifier") return unreadable();
     if (nameToken.text === "this" || nameToken.text === "operator") return false;
     const after = tokens[typeEnd + 1];
-    // An explicit interface member (`IFoo.Bar`), a method or a generic method.
-    if (after?.text === "." || after?.text === "(" || after?.text === "<") return false;
+    // A method or a generic method.
+    if (after?.text === "(") return false;
+    if (after?.text === "." || after?.text === "<") {
+      const explicit = findExplicitMember(typeEnd, end);
+      if (explicit !== undefined) sink.offWire.explicit.push(explicit);
+      return false;
+    }
+    if (after?.text === "=>" && isPublic && !modifiers.has("static")) {
+      sink.offWire.computed.push({ name: nameToken.text, type: formatType(tokens.slice(index, typeEnd)) });
+      const wire = readWireAttributes(attributes, false);
+      if (wire.isIgnored || (wire.name !== null && wire.name !== nameToken.text)) {
+        sink.offWire.names.push(nameToken.text);
+      }
+    }
     // A field or an expression-bodied (computed) property: no wire data.
     if (after?.text === ";" || after?.text === "=" || after?.text === "," || after?.text === "=>")
       return false;
@@ -329,7 +392,12 @@ export function parseContracts(text: string): ParsedContracts {
       sink.errors.push(`property "${nameToken.text}" at line ${nameToken.line} ${wire.error}`);
       return false;
     }
-    if (wire.isIgnored) return false;
+    if (wire.isIgnored) {
+      sink.offWire.names.push(nameToken.text);
+      // The body declares the member, so the record generates none for a positional parameter of that name.
+      sink.properties = sink.properties.filter(({ name }) => name !== nameToken.text);
+      return false;
+    }
     const hasInitializer = tokens[close + 1]?.text === "=";
     sink.properties.push({
       name: nameToken.text,
@@ -337,9 +405,22 @@ export function parseContracts(text: string): ParsedContracts {
       type: formatType(tokens.slice(index, typeEnd)),
       hasDefault: hasInitializer && isRealDefault(tokens.slice(close + 2, end).filter((t) => t.text !== ";")),
       isRequired: modifiers.has("required") || wire.isRequired,
+      ...(modifiers.has("abstract") ? { isAbstract: true as const } : {}),
       line: nameToken.line,
     });
     return false;
+  }
+
+  /** `Id` of the property `IEvent.Id` or `IEvent<T>.Id` named at `start`; `undefined` for a method. */
+  function findExplicitMember(start: number, end: number): string | undefined {
+    let index = start + 1;
+    for (;;) {
+      if (tokens[index]?.text === "<") index = (skipAngles(index, end) ?? end) + 1;
+      if (tokens[index]?.text !== "." || index + 1 >= end) break;
+      index += 2;
+    }
+    const isProperty = ["{", "=>"].includes(tokens[index]?.text ?? "") && tokens[index - 2]?.text === ".";
+    return isProperty ? tokens[index - 1]?.text : undefined;
   }
 
   /** Reads a type declaration whose keyword is at `start`; returns `true` when parsing must stop. */
@@ -445,7 +526,11 @@ export function parseContracts(text: string): ParsedContracts {
     }
     while (index < end && tokens[index]?.text !== "{" && tokens[index]?.text !== ";") index++;
 
-    const sink = { properties: [] as ContractProperty[], errors: [] as string[] };
+    const sink: MemberSink = {
+      properties: [],
+      offWire: { names: [], explicit: [], computed: [], parameters: [] },
+      errors: [],
+    };
     const isRecord = kind === "record" || kind === "record struct";
     if (parameters !== null && isRecord) {
       readPositionalParameters(parameters.start + 1, parameters.end, sink);
@@ -456,7 +541,7 @@ export function parseContracts(text: string): ParsedContracts {
         fail(fullName, keyword.line, "has no closing brace");
         return true;
       }
-      const inner: Scope = { namespace: scope.namespace, outer: { fullName, kind, isPublic } };
+      const inner: Scope = { ...scope, outer: { fullName, kind, isPublic } };
       if (walkMembers(index + 1, close, inner, sink)) return true;
     } else if (tokens[index]?.text !== ";") {
       if (isPublic) fail(fullName, keyword.line, "has no body");
@@ -475,6 +560,8 @@ export function parseContracts(text: string): ParsedContracts {
     result.types.push({
       fullName,
       simpleName,
+      namespace: scope.namespace,
+      usings: scope.usings,
       kind,
       line: keyword.line,
       isPartial: modifiers.has("partial"),
@@ -483,16 +570,17 @@ export function parseContracts(text: string): ParsedContracts {
       typeParameters,
       baseTypes,
       properties: [...byName.values()],
+      offWire: {
+        ...sink.offWire,
+        names: sink.offWire.names.filter((name) => !byName.has(name)),
+        parameters: sink.offWire.parameters.filter((name) => !byName.has(name)),
+      },
     });
     return false;
   }
 
   /** The positional parameters of a record, which become its public properties. */
-  function readPositionalParameters(
-    start: number,
-    end: number,
-    sink: { properties: ContractProperty[]; errors: string[] },
-  ): void {
+  function readPositionalParameters(start: number, end: number, sink: MemberSink): void {
     for (const [segmentStart, segmentEnd] of splitTopLevel(start, end)) {
       const attributes: Token[][] = [];
       let index = skipAttributes(segmentStart, segmentEnd, attributes);
@@ -510,13 +598,18 @@ export function parseContracts(text: string): ParsedContracts {
         sink.errors.push(`positional parameter "${nameToken.text}" at line ${nameToken.line} ${wire.error}`);
         continue;
       }
-      if (wire.isIgnored) continue;
+      if (wire.isIgnored) {
+        sink.offWire.names.push(nameToken.text);
+        sink.offWire.parameters.push(nameToken.text);
+        continue;
+      }
       sink.properties.push({
         name: nameToken.text,
         wireName: wire.name ?? nameToken.text,
         type: formatType(tokens.slice(index, typeEnd)),
         hasDefault: isDefaulted && isRealDefault(tokens.slice(typeEnd + 2, segmentEnd)),
         isRequired: wire.isRequired,
+        isParameter: true,
         line: nameToken.line,
       });
     }

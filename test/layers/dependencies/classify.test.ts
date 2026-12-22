@@ -36,7 +36,7 @@ function index(...entries: Entry[]): PackageIndex {
   return result;
 }
 
-type Options = { watch?: WatchEntry[]; ignore?: string[]; revisionFiles?: string[] };
+type Options = { watch?: WatchEntry[]; ignore?: string[]; baseFiles?: string[]; revisionFiles?: string[] };
 
 const classify = (base: PackageIndex, revision: PackageIndex, options: Options = {}) =>
   classifyPackages({
@@ -46,11 +46,50 @@ const classify = (base: PackageIndex, revision: PackageIndex, options: Options =
     revisionTree: tree("revision"),
     watch: options.watch ?? [],
     ignore: options.ignore ?? [],
+    baseFiles: new Set(options.baseFiles ?? ["Directory.Packages.props"]),
     revisionFiles: new Set(options.revisionFiles ?? ["Directory.Packages.props"]),
   });
 const summary = (findings: Finding[]) => findings.map((f) => `${f.subject} ${f.id} ${f.class}`);
 
 describe("classifyPackages", () => {
+  describe("a project new in the revision with an older version", () => {
+    const API = "src/Api/Api.csproj";
+    const classifyNew = (path: string, api = "8.0.3", baseFiles = [API]) =>
+      summary(
+        classify(index(["Npgsql", "8.0.3", API]), index(["Npgsql", api, API], ["Npgsql", "7.0.0", path]), {
+          baseFiles,
+          revisionFiles: [API, path],
+        }).findings,
+      );
+
+    it.each(["src/Worker/Worker.csproj", "src/Worker/packages.lock.json", "web/package.json"])(
+      "is no downgrade in %s",
+      (path) => {
+        expect(classifyNew(path)).toEqual([]);
+        expect(classifyNew(path, "9.0.0")).toEqual(["Npgsql dependency-upgraded needs-action"]);
+        expect(classifyNew(path, "7.5.0")).toEqual(["Npgsql dependency-downgraded needs-action"]);
+      },
+    );
+
+    it("is a downgrade when the project was there, or a shared file sets the version", () => {
+      const worker = "src/Worker/Worker.csproj";
+      const isDowngrade = ["Npgsql dependency-downgraded needs-action"];
+      expect(classifyNew(worker, "8.0.3", [API, worker])).toEqual(isDowngrade);
+      expect(classifyNew("src/Worker/packages.lock.json", "8.0.3", [API, worker])).toEqual(isDowngrade);
+      expect(classifyNew("src/Directory.Packages.props")).toEqual(isDowngrade);
+    });
+
+    it("is a downgrade when it may be a project that moved", () => {
+      const base = index(["Npgsql", "8.0.3", API], ["Npgsql", "8.0.3", "Worker/Worker.csproj"]);
+      const revision = index(["Npgsql", "8.0.3", API], ["Npgsql", "7.0.0", "src/Worker/Worker.csproj"]);
+      const { findings } = classify(base, revision, {
+        baseFiles: [API, "Worker/Worker.csproj"],
+        revisionFiles: [API, "src/Worker/Worker.csproj"],
+      });
+      expect(summary(findings)).toEqual(["Npgsql dependency-downgraded needs-action"]);
+    });
+  });
+
   describe("a project deleted in the revision", () => {
     const base = index(["Npgsql", "8.0.0", "src/Old/Old.csproj"], ["Npgsql", "9.0.0", "src/Api/Api.csproj"]);
 

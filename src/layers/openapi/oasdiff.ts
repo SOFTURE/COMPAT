@@ -97,8 +97,6 @@ export async function runOasdiffChangelog(options: {
    * 3.0, `type: [string, "null"]` in 3.1); oasdiff then has to bring both to one version first.
    */
   isCrossVersion?: boolean;
-  /** Merge every `allOf` before the comparison. */
-  isFlattened?: boolean;
   env: NodeJS.ProcessEnv;
 }): Promise<Result<OasdiffChange[]>> {
   // User args first, so the fixed output format always wins.
@@ -107,7 +105,6 @@ export async function runOasdiffChangelog(options: {
     ...(options.args ?? []),
     // Without it oasdiff ignores most changes of parameters declared for a whole path.
     "--flatten-params",
-    ...(options.isFlattened ? ["--flatten-allof"] : []),
     ...(options.isCrossVersion ? ["--auto-upgrade"] : []),
     "--format",
     "json",
@@ -139,4 +136,22 @@ export async function runOasdiffChangelog(options: {
     );
   }
   return ok(parsed.data);
+}
+
+/** The document of a YAML spec as JSON. oasdiff writes it in its newest notation and drops `nullable` beside a reference. */
+export async function convertToJson(options: {
+  oasdiff: Oasdiff;
+  file: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<Result<string>> {
+  const result = await runProcess({
+    command: options.oasdiff.path,
+    args: ["upgrade", "--format", "json", "--", options.file],
+    env: options.env,
+    timeoutMs: 600_000,
+  });
+  if (!result.ok) return err(`oasdiff upgrade could not run (${result.error.kind})`);
+  if (result.value.exitCode === 0) return ok(result.value.stdout);
+  const tail = getTailLines(result.value.stderr, 10);
+  return err(`oasdiff upgrade exited ${result.value.exitCode}${tail ? `: ${tail}` : ""}`);
 }

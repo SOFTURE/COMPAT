@@ -7,6 +7,7 @@ import {
   getBaseExplicitIds,
   getCreatedObjects,
   getCreatedTables,
+  getNamedDefaults,
   type Migration,
 } from "../../../src/layers/sql-migrations/classify.js";
 import { ObjectList } from "../../../src/layers/sql-migrations/object-list.js";
@@ -48,6 +49,30 @@ describe("classifyMigrations", () => {
       "postgres",
       "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || t || ' ADD COLUMN a timestamptz' || ';'; END $$;",
       ["add-column safe 0002: dynamic_part.a"],
+    ],
+    [
+      "reads the escapes of a Postgres string",
+      "postgres",
+      "DO $$ BEGIN EXECUTE 'ALTER TABLE a' || E'\\n' || 'DROP COLUMN b'; EXECUTE E'-- it\\'s gone\\nDROP TABLE c'; END $$;",
+      ["drop-column breaking 0002: a.b", "drop-table breaking 0002: c"],
+    ],
+    [
+      "reads what a labelled loop or block runs",
+      "postgres",
+      "DO $$ BEGIN\n<<batch>>\nLOOP\n  DELETE FROM a WHERE b;\n  EXIT batch WHEN NOT FOUND;\nEND LOOP batch;\n<< x >> FOR i IN 1..2 LOOP DROP TABLE c; END LOOP;\nEND $$;",
+      ["delete-data needs-action 0002: a", "drop-table breaking 0002: c"],
+    ],
+    [
+      "finds the THEN after a CASE in the condition",
+      "postgres",
+      "DO $$ BEGIN IF EXISTS (SELECT 1 FROM x WHERE CASE WHEN a THEN b END) THEN DROP TABLE q; ELSIF (SELECT CASE WHEN a THEN b END) = 'then' THEN\n DROP TABLE \"r\"; END IF; END $$;",
+      ["drop-table breaking 0002: q", "drop-table breaking 0002: r"],
+    ],
+    [
+      "gives no finding for changes of a foreign table that the release creates",
+      "postgres",
+      "CREATE FOREIGN TABLE f (a int) SERVER s; ALTER FOREIGN TABLE f DROP COLUMN a; ALTER FOREIGN TABLE old DROP COLUMN a;",
+      ["drop-column breaking 0002: old.a"],
     ],
     [
       "keeps a part that only the database knows between two literals",
@@ -1449,4 +1474,138 @@ describe("applyAccept with a migrations-only basis", () => {
       },
     ]);
   });
+});
+
+describe("a dropped T-SQL default of an older column", () => {
+  const TABLE =
+    "CREATE TABLE dbo.Orders (Id int IDENTITY NOT NULL, Status int NOT NULL CONSTRAINT {c} DEFAULT (0))";
+  const DROP = "ALTER TABLE [dbo].[Orders] DROP CONSTRAINT [{c}]";
+  const check = (base: string[], sql: string, constraint = "DF_Orders_Status") => {
+    const fill = (text: string) => text.replaceAll("{c}", constraint);
+    const before = base.map((text, index) => migration(`b${index}`, fill(text), "sqlserver"));
+    const migrations = [migration("0002", fill(sql), "sqlserver")];
+    return classifyMigrations({
+      sourceName: "app",
+      dialect: "sqlserver",
+      migrations,
+      baseTables: getCreatedTables(before, "sqlserver"),
+      baseObjects: getCreatedObjects(before, "sqlserver"),
+      baseDefaults: getNamedDefaults(before, "sqlserver"),
+      revision: REVISION,
+    });
+  };
+  const LOST = "drop-default needs-action 0002: dbo.Orders.Status";
+
+  it.each<[string, string[]]>([
+    ["CREATE TABLE", [TABLE]],
+    ["ADD of the column", ["ALTER TABLE dbo.Orders ADD Status int NOT NULL CONSTRAINT {c} DEFAULT (0)"]],
+    ["ADD CONSTRAINT", ["ALTER TABLE dbo.Orders ADD CONSTRAINT {c} DEFAULT (0) FOR Status"]],
+    [
+      "a table and a column renamed later",
+      [
+        TABLE.replace("Status", "State").replace("dbo.Orders", "dbo.Old"),
+        "EXEC sp_rename 'dbo.Old', 'Orders'\nGO\nEXEC sp_rename 'dbo.Orders.State', 'Status', 'COLUMN'",
+      ],
+    ],
+  ])("is reported whatever its name is when the base defines it with %s", (_name, base) => {
+    const items = check(base, DROP, "Zero");
+    expect(summary(items)).toEqual([LOST]);
+    expect(items[0]?.finding.message).toBe(
+      "drops the default of dbo.Orders.Status (constraint Zero): old builds that rely on it insert NULL, or fail when the column is NOT NULL",
+    );
+  });
+
+  it.each<[string, string, string]>([
+    ["without its base", DROP, "DF_Orders_Status"],
+    ["in the short form", "ALTER TABLE dbo.Orders DROP {c}", "DF_Orders_Status"],
+    ["with the name that SQL Server gave", DROP, "DF__Orders__Statu__3B75D760"],
+    ["when another column changes", `${DROP}\nALTER TABLE dbo.Orders ADD Code int NULL`, "DF_Orders_Status"],
+  ])("is reported by its DF_ name %s", (_name, sql, constraint) => {
+    expect(summary(check([], sql, constraint))[0]).toBe("drop-default needs-action 0002: dbo.Orders");
+  });
+
+  it.each<[string, string[], string]>([
+    ["a dropped CHECK constraint", ["ALTER TABLE dbo.Orders ADD CONSTRAINT {c} CHECK (Status > 0)"], "CK_x"],
+    ["a dropped constraint of unknown kind", [], "Orders_Status"],
+  ])("is not seen in %s", (_name, base, constraint) => {
+    expect(check(base, DROP, constraint)).toEqual([]);
+  });
+
+  const SET = "ALTER TABLE dbo.Orders ADD CONSTRAINT DF_New DEFAULT (1) FOR Status";
+  it.each([
+    ["the release sets a new default", `${DROP}\n${SET}`, []],
+    [
+      "the release sets a new default without a name",
+      `${DROP}\nALTER TABLE dbo.Orders ADD DEFAULT (1) FOR [Status]`,
+      [],
+    ],
+    [
+      "the new default has the old name",
+      `${DROP}\nALTER TABLE dbo.Orders ADD CONSTRAINT {c} DEFAULT (1) FOR Status`,
+      [],
+    ],
+    [
+      "the release alters the column",
+      `${DROP}\nALTER TABLE dbo.Orders ALTER COLUMN Status bigint NOT NULL`,
+      ["alter-column breaking 0002: dbo.Orders.Status"],
+    ],
+    [
+      "the release drops the column",
+      "ALTER TABLE dbo.Orders DROP CONSTRAINT {c}, COLUMN Status",
+      ["drop-column breaking 0002: dbo.Orders.Status"],
+    ],
+    [
+      "the release drops the table",
+      `${DROP}\nDROP TABLE dbo.Orders`,
+      ["drop-table breaking 0002: dbo.Orders"],
+    ],
+    ["the release set that default", `${SET}\nGO\nALTER TABLE dbo.Orders DROP CONSTRAINT DF_New`, []],
+    [
+      "the new default goes too",
+      `${DROP}\n${SET}\nGO\nALTER TABLE dbo.Orders DROP CONSTRAINT DF_New`,
+      [LOST],
+    ],
+    [
+      "an add behind a condition skips the old name",
+      `IF 1 = 0 ALTER TABLE dbo.Orders ADD CONSTRAINT {c} DEFAULT (1) FOR Status\n${DROP}`,
+      [LOST],
+    ],
+  ])("counts as lost only when nothing else says so: %s", (_name, sql, expected) => {
+    expect(summary(check([TABLE], sql))).toEqual(expected);
+  });
+
+  it.each([
+    ["a new default", `${DROP}\n${SET}`, []],
+    [
+      "a dropped column",
+      `${DROP}\nALTER TABLE dbo.Orders DROP COLUMN Status`,
+      ["drop-column breaking 0002: dbo.Orders.Status"],
+    ],
+  ])("is matched to its column by name when the base does not define it: %s", (_name, sql, expected) => {
+    expect(summary(check([], sql))).toEqual(expected);
+    expect(summary(check([], sql, "DF__Orders__Statu__3B75D760"))).toEqual(expected);
+  });
+
+  it("gives no finding on a table that the release creates or only the session sees", () => {
+    const own =
+      "CREATE TABLE dbo.New (a int CONSTRAINT DF_a DEFAULT (0))\nALTER TABLE dbo.New DROP CONSTRAINT DF_a, DF_b";
+    expect(summary(check([], own))).toEqual(["create-table safe 0002: dbo.New"]);
+    expect(check([], "ALTER TABLE #t DROP CONSTRAINT DF_a")).toEqual([]);
+  });
+
+  it("leaves the block that EF Core writes before a change of a column as it was", () => {
+    const lookup =
+      "DECLARE @var0 sysname;\nSELECT @var0 = [d].[name] FROM [sys].[default_constraints] [d] INNER JOIN [sys].[columns] [c] ON [d].[parent_column_id] = [c].[column_id] WHERE [c].[name] = N'Status';\nIF @var0 IS NOT NULL EXEC(N'ALTER TABLE [dbo].[Orders] DROP CONSTRAINT [' + @var0 + '];');";
+    expect(
+      summary(check([TABLE], `${lookup}\nALTER TABLE [dbo].[Orders] ADD DEFAULT 1 FOR [Status];`)),
+    ).toEqual([]);
+    expect(summary(check([TABLE], `${lookup}\nALTER TABLE [dbo].[Orders] DROP COLUMN [Status];`))).toEqual([
+      "drop-column breaking 0002: dbo.Orders.Status",
+    ]);
+  });
+});
+
+it("gives the line of the statement after a label", () => {
+  const sql = "DO $$ BEGIN\n<<batch>>\n\nLOOP\n  DELETE FROM a;\nEND LOOP;\nEND $$;";
+  expect(classify([migration("0002", sql)])[0]?.finding.evidence[0]?.line).toBe(5);
 });

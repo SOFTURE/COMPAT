@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "../../result.js";
 import { fillTemplate, getTemplateParts } from "../text.js";
-import type { Site } from "./compare-contracts.js";
+import type { Site } from "./build-contract-index.js";
 import { type ComposedQueueSource, getPartSource } from "./config.js";
 
 /** More names than this at one ref means the part patterns are too broad. */

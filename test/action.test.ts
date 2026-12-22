@@ -259,6 +259,16 @@ describe("the action's check step", () => {
     expect(existsSync(first) && existsSync(second)).toBe(true);
   });
 
+  it("uploads the report in both forms with the logs", () => {
+    const step = action.slice(action.indexOf("uses: actions/upload-artifact@"));
+    const paths = step.slice(step.indexOf("path: |\n"), step.indexOf("if-no-files-found:"));
+    expect([...paths.matchAll(/outputs\.([a-z-]+)/g)].map((match) => match[1])).toEqual([
+      "report",
+      "json-report",
+      "log-dir",
+    ]);
+  });
+
   const { version } = JSON.parse(read("../package.json")) as { version: string };
   it.each([
     ["", `@softure-ai/compat@${version}`],

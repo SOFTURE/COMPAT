@@ -200,7 +200,7 @@ from the same commit, so the action and the CLI never drift apart.
 | `args` | | extra CLI arguments, split on whitespace (`--allow-incomplete --no-download`) |
 | `comment` | `true` | create or update the report comment on pull requests |
 | `comment-key` | `default` | one comment per key, for several checks on one pull request; use letters, digits, `.`, `_` and `-` (it is part of the artifact name) |
-| `artifact` | `true` | upload the JSON report and the command logs (`--log-dir`) as the artifact `softure-compat-report-<comment-key>` |
+| `artifact` | `true` | upload the report (Markdown and JSON) and the command logs (`--log-dir`) as the artifact `softure-compat-report-<comment-key>` |
 | `package` | the released version | the CLI to run instead: a version or dist-tag of `@softure-ai/compat` (`0.14.2`, `next`), a full npm package spec or a tarball path |
 | `node-version` | `22` | Node.js set up for the CLI; empty keeps the job's Node.js |
 | `github-token` | `github.token` | token for the resolvers and the comment; see below |
@@ -282,7 +282,7 @@ check` needs no flags once they are set; a base or revision set in neither place
     "seed": { "sources": [{ "name": "db", "dialect": "postgres", "files": ["db/seed.sql"] }] },
     "persisted-enums": {
       "sources": "**/*.cs",
-      "enums": [{ "kind": "discover", "files": "**/*DbContext.cs", "pattern": "ConfigureEnum<(?<name>[\\w.]+)>", "storage": "string" }]
+      "enums": [{ "kind": "discover", "files": "**/*DbContext.cs", "pattern": "ConfigureEnum<(?<name>[^<>]+)>", "storage": "string" }]
     },
     "config": { "sources": [{ "kind": "compose" }, { "kind": "dotenv" }] },
     "dependencies": { "watch": [{ "name": "SOFTURE.*", "class": "needs-action" }] }
@@ -295,28 +295,33 @@ check` needs no flags once they are set; a base or revision set in neither place
 Compares the OpenAPI spec of each API at both refs with `oasdiff changelog`. oasdiff levels map to classes: error →
 `breaking`, warning → `needs-action`, info → `safe`; the removal of a deprecated operation or parameter and a new
 security requirement are info for oasdiff but `needs-action` here, because a client that still calls it fails (with
-`client-usage` the finding turns `safe` when no live client does). When the refs declare different OpenAPI versions
-(3.0 and 3.1), both are brought to the newer one first (`--auto-upgrade`), so `nullable: true` and `type: [string,
-"null"]` compare as equal; a nullable `$ref` that the two versions wrap differently (`oneOf`) is still reported and
-may need an `accept` entry. A breaking change inside an `allOf` (an inherited DTO, a wrapped reference), which oasdiff
-lowers to a warning, stays `breaking` when it is still there for the operation with every `allOf` merged; a property
-that only moved between a class and its base class is not, also when the endpoint names the base class.
+`client-usage` the finding turns `safe` when no live client does).
+
+oasdiff compares the specs twice: as they are written, and with their types resolved, which is what the findings of an
+operation show. Resolved means that every reference and `allOf` is merged, a nullable reference is the type behind it
+(whether the spec writes `nullable: true` beside an `allOf` or a `oneOf`, or a `null` branch), and the two types of one
+place are compared whatever they are called. So a break inside an inherited DTO or a wrapped reference is `breaking`, a
+property that only moved between a class and its base class or a type that only got another name is not, and specs that
+declare different OpenAPI versions (3.0 and 3.1) compare as equal when they say the same. A break of the written specs is
+left out only when every schema of that request or response could be resolved; two unions in one `allOf`, parts that
+contradict each other and references to other files stay as they are written, and their breaks stay `breaking`.
 
 Types that a base type names in `discriminator.mapping` (inheritance as .NET generators write it) are compared as if
 the base type listed them in a `oneOf`, also where an endpoint uses a class in the middle of the hierarchy. What counts
-for a client is the discriminator key, not the schema name: a type that got another name under the same key is no
-break, its other changes are reported, and the same type under another key is `breaking`. A type that is new under such
-a base type in a response is `needs-action`; in a `oneOf` that the spec writes itself it keeps the level oasdiff gives
-it (`breaking`). A type in a `oneOf` without a key is taken for a renamed one only when its content is the same; one
-that also changed counts as removed and added (`breaking`), because nothing in the spec connects the two.
+for a client is the discriminator key, not the schema name: a type that got another name under the same key, or a class of
+its own where two unions shared one, is no break, its other changes are reported, and the same type under another key is
+`breaking`. A type that is new under such a base type in a response is `needs-action`; in a `oneOf` that the spec writes
+itself it keeps the level oasdiff gives it (`breaking`), and so does a type that takes the place of the whole union. A type
+in a `oneOf` without a key is taken for a renamed one only when its content is the same; one that also changed counts as
+removed and added (`breaking`), because nothing in the spec connects the two.
 
 A client can also use a base type itself, unless it is abstract, and then a required property that moved to or from its
 derived classes is a break. The tool takes the base type for a value of its own when the mapping names it, when the
 discriminator property is not required, or when the spec comes from NSwag and has no `x-abstract: true`.
 
-All this works for JSON specs; for a YAML spec a renamed type in a `oneOf` stays `breaking`, and a note says that types
-named only in a mapping were not compared. A note also names a base type whose derived types only one of the specs
-lists, since they cannot be compared either.
+A note names a base type whose derived types only one of the specs lists, since they cannot be compared. Another note
+says when oasdiff could not compare the resolved types; the findings are then those of the written specs. Findings carry
+the line of a YAML spec; for a JSON spec oasdiff gives none.
 
 Parameters declared for a whole path count for each of its operations (`--flatten-params`).
 
@@ -580,7 +585,8 @@ What changes, per `openapi` finding of the client's API that is not accepted and
   So let `sources` also match the files that declare the client's own types; a type
   `z.infer`/`z.output`/`z.input<typeof s>` of a local or imported `s = z.object({ ... })` counts, also
   through `s = base.superRefine(...)` (or `refine`, `strict`, `strip`, `passthrough`, `describe`) of such a schema, its
-  members read from the schema: no `.optional()`/`.nullable()`/`.nullish()`, and for `z.input` no `.default()`).
+  members read from the schema: no `.optional()`/`.exactOptional()`/`.nullable()`/`.nullish()`, and for `z.input` no
+  `.default()`/`.prefault()`).
   The `const` or the parameter that carries the body must reach the call as it is: in its scope the reader allows only
   the call itself, reads of its members, a shallow copy (`{ ...body }`), a test (`if (!body)`), `console.*` and
   `JSON.stringify`. A member written or deleted, another name for it, or a call that gets it (`removeEmpty(body)`)
@@ -819,11 +825,12 @@ know whose name still cannot be read (`ALTER TABLE :schema.users ...`, `EXEC sp_
 
 `ADD [CONSTRAINT c] NOT NULL a` (Postgres 18, `NOT VALID` or not) is `set-not-null`. An `ALTER TABLE` action that no
 rule judges is `unreadable-sql`, unless it is known to do old builds no harm (`OWNER TO`, `VALIDATE CONSTRAINT`,
-`CHECK CONSTRAINT`, `REBUILD`): `ENABLE ROW LEVEL SECURITY`, `ALTER COLUMN ... SET GENERATED ALWAYS` or `SWITCH PARTITION`, for example. `ALTER DOMAIN ... SET NOT NULL` and `ALTER DOMAIN ... ADD` are `add-constraint`.
+`CHECK CONSTRAINT`, `REBUILD`): `ENABLE ROW LEVEL SECURITY`, `ALTER COLUMN ... SET GENERATED ALWAYS` or `SWITCH PARTITION`, for example. `ALTER FOREIGN TABLE` is
+read like `ALTER TABLE`. `ALTER DOMAIN ... SET NOT NULL` and `ALTER DOMAIN ... ADD` are `add-constraint`.
 
 Renaming a view, function, procedure, aggregate, type, domain, foreign table or schema, or moving one to another
 schema, is a `drop-object`: the old name is gone. When a later statement gives the old name back, it is
-`object-redefined`. `DROP EXTENSION`, `DETACH PARTITION` and a renamed sequence are `unreadable-sql`, because the script
+`object-redefined`. `DROP EXTENSION`, `DETACH PARTITION` and a renamed or moved sequence are `unreadable-sql`, because the script
 does not show whether an old build needs them; so are a renamed column of a view and a renamed, dropped or altered
 attribute of a type.
 
@@ -846,6 +853,11 @@ T-SQL that is `DROP CONSTRAINT` of the named default, or of a name that the scri
 `sys.default_constraints` by the column's name, as EF Core does before every change of a column. When the script drops a
 constraint without saying whose it is (`EXEC(@sql)`, a `DF__...` name, a lookup by table only), later changes of the
 required columns it adds keep their class.
+
+T-SQL drops a default by the name of its constraint. For a column that production already has, that is `drop-default`
+when the base's migrations define the constraint as a default, or its name starts with `DF_`. It gives no finding when
+the same migrations set a new default for the column, or alter, rename or drop it (which has a finding of its own), or
+when the script does not show the name of the constraint.
 
 In T-SQL a statement is recognised after a `;`, a `GO` or at the start of a line (a `SELECT` there only after a `SET`,
 `DECLARE` or `PRINT`), so only the first of several statements written on one line without `;` is read.
@@ -954,7 +966,7 @@ Enum members stored in the database must stay readable by both builds. The layer
   "sources": ["src/**/*.cs"],
   "enums": [
     { "kind": "named", "name": "OrderStatus", "storage": "int", "file": "src/Domain/OrderStatus.cs" },
-    { "kind": "discover", "files": "**/*DbContext.cs", "pattern": "ConfigureEnum<(?<name>[\\w.]+)>", "storage": "string" }
+    { "kind": "discover", "files": "**/*DbContext.cs", "pattern": "ConfigureEnum<(?<name>[^<>]+)>", "storage": "string" }
   ],
   "accept": [{ "id": "enum-member-added", "enum": "NotificationType", "member": "TermsChange", "reason": "no rollback below 2.3.4" }]
 }
@@ -1132,13 +1144,14 @@ change (a new retry policy in a messaging client, a new default in an ORM).
 A NuGet `$(Property)` resolves from the nearest `Directory.Build.props`, the nearest `Directory.Packages.props`, the
 file itself with its `<Import>`s in document order and the nearest `Directory.Build.targets`; the last definition wins,
 as in MSBuild. Only the nearest `Directory.Build.props` is read, as MSBuild does; a parent one counts when the child
-imports it (`$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))`). Import
-paths may be relative or start with `$(MSBuildThisFileDirectory)` or `$(MSBuildProjectDirectory)`. An import with
-another property or a wildcard in its path, outside the repository, or missing without a `Condition` is not followed
-and is named in the finding of a version that stays unresolved. Properties are expanded where they are defined and
-properties inside a `<Target>` are ignored, as in MSBuild. Of `Condition`, only `'$(Name)' == ''` and `!= ''` are
-decided; a property that other conditions give different values (per target framework, per configuration) stays
-unresolved and its finding lists the values. Versions that keep an undefined property are listed in the layer notes.
+imports it (`$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))`). Import paths
+may be relative or start with `$(MSBuildThisFileDirectory)` or `$(MSBuildProjectDirectory)`. An import with another
+property or a wildcard in its path, outside the repository, or missing without a `Condition` is not followed and is
+named in the finding of a version that stays unresolved. Properties are expanded where they are defined and properties
+inside a `<Target>` are ignored, as in MSBuild. Of `Condition`, only `'$(Name)' == ''` and `!= ''` are decided; a
+property that other conditions or a `<Choose>` give different values (per target framework, per configuration) stays
+unresolved: a change of one of its values is a `dependency-changed` that lists the values of both refs. Versions that
+keep a property that is undefined or has several values are listed in the layer notes.
 
 `sources` defaults to both kinds; files under `node_modules`, `bin` and `obj` are skipped. Packages are compared by
 name over all files of a ref (NuGet names case-insensitively). With a lockfile, a direct dependency compares by the
@@ -1152,19 +1165,20 @@ the manifest asks for more than the lockfile holds (a stale lockfile). A project
 `Directory.Packages.props` in another folder, still compare by what they declare, so an upgrade there is reported
 even when another project locks the same package. Without a lockfile, or with `lockfiles: false` on a source, a
 range compares by its lower bound (`^1.2.3`, `[1.2,2.0)`). When projects declare several versions of one package, a version that went down anywhere is a
-downgrade, otherwise the jump from the lowest base version to the highest revision version decides the class. A project
+downgrade (a new project that starts with an older version is none, while the others keep theirs), otherwise the jump from the lowest base version to the highest revision version decides the class. A project
 that moves to a version another one already has is reported too, with its own versions and its file;
 deleting a manifest is no change of the versions the others declare. The
 layer fails when no dependency file matches at either ref, a `package.json` is not valid JSON, or a lockfile cannot
 be read or has a version this list does not support (set `lockfiles: false` on the source to skip lockfiles).
 
-`watch[]` entries are `{ name, class?, releaseNotes? }`: every finding of a matching package gets at least `class`,
-and `releaseNotes` is printed with it (nothing is fetched). `ignore[]` lists packages that produce no finding.
-Names in both are globs (`*`, `?`, `{a,b}`) matched case-insensitively. `accept[]` entries are
-`{ id, name, from?, to?, reason }`. With `from` and/or `to` an entry accepts only that transition (`"from": "0.4.0",
-"to": "1.2.0"`; `^1.2.0` in a manifest matches `1.2.0`), so a reason written for one reviewed upgrade is not reused
-for the next one: when the versions moved on, the finding stays unaccepted and a note names the new transition. An
-entry without versions that accepts a `needs-action` upgrade gets a note asking to add them.
+`watch[]` entries are `{ name, class?, releaseNotes? }`: every finding of a matching package gets at least `class`, and
+`releaseNotes` is printed with it (nothing is fetched). `ignore[]` lists packages that produce no finding. Names in both
+are globs (`*`, `?`, `{a,b}`) matched case-insensitively. `accept[]` entries are `{ id, name, from?, to?, reason }`.
+With `from` and/or `to` an entry accepts only that transition (`"from": "0.4.0", "to": "1.2.0"`; `^1.2.0` in a manifest
+matches `1.2.0`), so a reason written for one reviewed upgrade is not reused for the next one (of a property with
+several values, name the values: `"from": "9.0.0", "to": "10.0.0"`): when the versions moved on, the finding stays
+unaccepted and a note names the new transition. An entry without versions that accepts a `needs-action` upgrade gets a
+note asking to add them.
 
 | Finding id | Class |
 | --- | --- |
@@ -1364,8 +1378,19 @@ What counts: every public, non-static `class`, `record`, `record struct`, `struc
 identified by its full name (`Namespace.Outer+Inner`, generic arity as `` `1 ``) or its `[MessageUrn]`. Its wire
 properties are the public instance properties with a public getter and the positional parameters of a record; fields,
 static and computed (`=>`) properties, methods and `[JsonIgnore]` members are not. `[JsonPropertyName]` sets the wire
-name; names are compared case-insensitively. Properties of base types declared in the sources are inherited. Public
-enums follow the [`persisted-enums`](#persisted-enums) rules under `enumStorage`.
+name; names are compared case-insensitively. Properties of base types declared in the sources are inherited, but for a
+member that the message or a base class of it declares itself: `[JsonPropertyName]` or `[JsonIgnore]` on it, or an
+explicit implementation (`Guid IEvent.Id`), decides, not what the interface says. A positional parameter that only
+passes a member on to the base record (`record Placed(Guid Id) : Event(Id)`) is that member, with the wire name `Event`
+gives it. When the sources declare several types of one name, a name means the one the compiler finds: from the
+enclosing types and namespaces outwards, at each through the `using` directives of the file, aliases (`using
+ShippingAddress = Acme.Shipping.Address;`) and the `global using` directives of the source included, which reach the
+files of their own project (the nearest folder with a `.csproj`; in a file outside every project they reach all) and
+come after those of the file itself. An alias of a type outside the sources (`using OrderId = System.Guid;`) reads as
+that type. A `using` that is in no such file (a `<Using>` of the project file, a `GlobalUsings.cs` outside `files`)
+leaves the name open; a note then lists its meanings, and the members such a base type may give are compared only as far
+as the other ref tells which one it is. Public enums follow the [`persisted-enums`](#persisted-enums) rules under
+`enumStorage`.
 
 | Finding id | Class |
 | --- | --- |
@@ -1374,10 +1399,10 @@ enums follow the [`persisted-enums`](#persisted-enums) rules under `enumStorage`
 | `message-renamed` | `breaking`: a new full name or namespace changes the message URN; paired by simple name, else by an identical wire shape |
 | `message-entity-name-changed` | `breaking`: `[EntityName]` changed, the builds publish to different exchanges |
 | `message-base-added` | `safe` |
-| `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it; not when the message still derives from it through another type of the sources |
+| `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it; not when the message still derives from it through another type of the sources, and not for `IEquatable<T>`, `IComparable`, `ICloneable`, `IFormattable`, `IDisposable` and `IAsyncDisposable` of .NET |
 | `message-property-added` | `safe` when nullable (`T?`) or initialized (`= null!` and `= default` do not count); `rollback-risk` otherwise; `breaking` when `required` or `[JsonRequired]` |
-| `message-property-removed` | `breaking` |
-| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters and the namespace of a type the sources declare once are normalized first) |
+| `message-property-removed` | `breaking`; `needs-action` when only a base type of several meanings (see below) may still have it |
+| `message-property-type-changed` | `breaking` (`System.` qualifiers, `global::`, `Nullable<T>`, type aliases, the names of type parameters, and a namespace that is written or that a `using` gives, are normalized first) |
 | `message-property-nullability-changed` | `rollback-risk`: only `?` changed, on the property or on a reference type inside it (`List<string>` to `List<string?>`; `List<int>` to `List<int?>` is a type change); the message says what a null does to a value type (fails to deserialize or reads as a default), to a reference type (deserializes, then throws where code dereferences it) or, for a type declared outside the sources, both |
 | `message-property-required` | `breaking`: an existing property became `required` or `[JsonRequired]` |
 | `queue-added` | `rollback-risk`: after a rollback nothing consumes it; drain or delete it |

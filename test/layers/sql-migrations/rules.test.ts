@@ -681,3 +681,51 @@ describe("matchStatement ALTER TABLE actions", () => {
     ]);
   });
 });
+
+describe("matchStatement names and actions that were read wrongly", () => {
+  it.each<[SqlDialect, string]>([
+    ["sqlserver", "ALTER TABLE t ADD Exclude bit NOT NULL"],
+    ["postgres", "ALTER TABLE t ADD Exclude boolean NOT NULL"],
+  ])("reads a column named Exclude in %s", (dialect, sql) => {
+    expect(match(sql, dialect)).toEqual(["add-required-column breaking t.Exclude"]);
+  });
+
+  it.each([
+    "ADD CONSTRAINT c EXCLUDE USING gist (a WITH &&)",
+    "ADD EXCLUDE (a WITH =)",
+    "ADD EXCLUDE USING gist (a WITH &&)",
+  ])("still reads the exclusion constraint of %s", (action) => {
+    expect(match(`ALTER TABLE t ${action}`)).toEqual(["add-constraint needs-action t"]);
+  });
+
+  it("names an unjudged action whose column is quoted", () => {
+    const sql = 'ALTER TABLE "users" ALTER COLUMN "id" ADD GENERATED ALWAYS AS IDENTITY (START WITH 1)';
+    expect(matchStatement(sql, "postgres", NO_CONTEXT)).toMatchObject([
+      { message: expect.stringContaining('(ALTER COLUMN "id" ADD GENERATED ALWAYS)') },
+    ]);
+  });
+
+  it.each([
+    ["ALTER FOREIGN TABLE f DROP COLUMN a", "drop-column breaking f.a"],
+    ["ALTER FOREIGN TABLE IF EXISTS s.f RENAME COLUMN a TO b", "rename-column breaking s.f.a"],
+    ["ALTER FOREIGN TABLE :f DROP COLUMN a", "unreadable-sql needs-action ALTER FOREIGN TABLE"],
+    ["ALTER FOREIGN TABLE f RENAME TO g", "drop-object breaking f"],
+    ["ALTER SEQUENCE order_no SET SCHEMA sales", "unreadable-sql needs-action order_no"],
+    ["ALTER SEQUENCE IF EXISTS order_no RENAME TO no", "unreadable-sql needs-action order_no"],
+  ])("reports %s", (sql, expected) => {
+    expect(match(sql)).toEqual([expected]);
+  });
+
+  it("reports no id that the sequence gives", () => {
+    expect(match("INSERT INTO t (id, a) VALUES (DEFAULT, 1), (default, 2)")).toEqual([]);
+    expect(match("INSERT INTO t (id, a) VALUES (DEFAULT, 1) ON CONFLICT (a) DO UPDATE SET a = 2")).toEqual([
+      "update-data needs-action t",
+    ]);
+    expect(
+      matchStatement("INSERT INTO t (id, a) VALUES (DEFAULT, 1), (7, 2)", "postgres", NO_CONTEXT),
+    ).toMatchObject([{ rule: "insert-explicit-id", explicitIds: { rows: 1, range: { first: 7, last: 7 } } }]);
+    expect(match("INSERT INTO t (id, a) VALUES ('DEFAULT', 1)")).toEqual([
+      "insert-explicit-id needs-action t",
+    ]);
+  });
+});

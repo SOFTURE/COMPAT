@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildContractIndex,
   type ContractIndex,
-  compareContracts,
-} from "../../../src/layers/message-contracts/compare-contracts.js";
+} from "../../../src/layers/message-contracts/build-contract-index.js";
+import { compareContracts } from "../../../src/layers/message-contracts/compare-contracts.js";
 import { parseContracts } from "../../../src/layers/message-contracts/parse-contracts.js";
 
 /** One index from `path -> C# text`, all in the source `internal`. */
@@ -90,6 +90,31 @@ public class A : E<Dictionary<string, int>, ${argument}> { }`;
     const second = { "b.cs": "namespace N.Old; public record Address(string City);" };
     const both = compare({ ...plain, ...second }, { "a.cs": message("N.Old.Address"), ...second });
     expect(both.map(([, findingClass]) => findingClass)).toEqual(["breaking", "breaking"]);
+  });
+
+  it("reads interfaces of .NET that carry no message as no base type", () => {
+    const placed = (bases: string, more = "") => ({
+      "a.cs": `namespace N; public record Placed(int X)${bases}; ${more}`,
+    });
+    const system = " : IEquatable<Placed>, System.IComparable<Placed>, ICloneable, IDisposable";
+    expect(compare(placed(system), placed(""))).toEqual([]);
+    expect(compare(placed(""), placed(system))).toEqual([]);
+    // One the sources declare is a message type like any other.
+    const own = "public interface IEquatable<T> { }";
+    expect(compare(placed(" : IEquatable<Placed>", own), placed("", own))).toEqual([
+      ["message-base-removed", "breaking", "N.Placed : IEquatable<Placed>"],
+    ]);
+  });
+
+  it("takes a base type outside the sources that is written out in full for the same", () => {
+    const placed = (bases: string) => ({
+      "a.cs": `namespace N; public record Placed(Kernel.Money M) : ${bases};`,
+    });
+    expect(compare(placed("IEvent"), placed("Acme.Kernel.IEvent"))).toEqual([]);
+    expect(compare(placed("Acme.Kernel.IEvent"), placed("Acme.Other.IEvent")).map(([id]) => id)).toEqual([
+      "message-base-removed",
+      "message-base-added",
+    ]);
   });
 
   it("pairs a renamed type by its unique wire shape, never by an empty or shared one", () => {

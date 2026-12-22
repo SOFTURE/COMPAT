@@ -42,7 +42,15 @@ type Verdict = { id: DependencyFindingId; class: FindingClass; message: string }
 const uniqueVersions = (declarations: Declaration[]) =>
   [...new Set(declarations.map((declaration) => declaration.version))].sort();
 
+/** The versions a review of a change names: those that conditions leave open, not the property that holds them. */
+const listReviewedVersions = (declarations: Declaration[]) =>
+  [...new Set(declarations.flatMap(({ version, versions }) => versions ?? [version]))].sort();
+
 const listVersions = (declarations: Declaration[]) => uniqueVersions(declarations).join(", ");
+
+/** The values of the properties that conditions leave open in the declared versions, as one comparable text. */
+const listValues = (declarations: Declaration[]) =>
+  [...new Set(declarations.flatMap(({ values }) => values ?? []))].sort().join("; ");
 
 function getExtremes(versions: Version[]): { lowest: Version; highest: Version } {
   const sorted = [...versions].sort(compareVersions);
@@ -68,12 +76,34 @@ function isOnlyFileRemoval(
   const kept = before.filter(({ path }) => revisionFiles.has(path));
   if (kept.length === before.length) return false;
   const describe = (declarations: Declaration[]) =>
-    JSON.stringify(declarations.map(({ path, version }) => [path, version]).sort());
+    JSON.stringify(declarations.map(({ path, version, values }) => [path, version, values]).sort());
   return describe(kept) === describe(after);
 }
 
 /** The project a version belongs to: the file that declares it, or the manifest a shared lockfile resolved it for. */
 const getProject = ({ path, manifest }: Declaration) => manifest ?? path;
+
+const PROJECT_FILE = /(?:\.(?:cs|fs|vb)proj|(?:^|\/)package\.json)$/i;
+const getFolder = (path: string) => path.slice(0, path.lastIndexOf("/") + 1);
+
+/**
+ * The declarations of the revision without those of projects that are new in it: a new project went down from no
+ * version. All of them when a project of the base declares the package no more, since a new one may be its successor.
+ */
+function withoutNewProjects(
+  before: Declaration[],
+  after: Declaration[],
+  baseFiles: ReadonlySet<string>,
+): Declaration[] {
+  const baseFolders = new Set([...baseFiles].map(getFolder));
+  const isNew = (path: string) =>
+    PROJECT_FILE.test(path)
+      ? !baseFiles.has(path)
+      : path.endsWith("packages.lock.json") && !baseFolders.has(getFolder(path));
+  const kept = after.filter((declaration) => !isNew(getProject(declaration)));
+  const keptProjects = new Set(kept.map(getProject));
+  return before.every((declaration) => keptProjects.has(getProject(declaration))) ? kept : after;
+}
 
 /** The verdict for each project that declares the package at both refs. */
 function compareByProject(before: Declaration[], after: Declaration[]): Verdict[] {
@@ -93,10 +123,13 @@ function compareByProject(before: Declaration[], after: Declaration[]): Verdict[
 function compareDeclarations(
   before: Declaration[],
   after: Declaration[],
-  revisionFiles: ReadonlySet<string>,
+  { baseFiles, revisionFiles }: Pick<ClassifyOptions, "baseFiles" | "revisionFiles">,
 ): Verdict | null {
   if (isOnlyFileRemoval(before, after, revisionFiles)) return null;
-  const whole = compareVersionSets(before, after);
+  let whole = compareVersionSets(before, after);
+  if (whole?.id === "dependency-downgraded") {
+    whole = compareVersionSets(before, withoutNewProjects(before, after, baseFiles));
+  }
   if (whole !== null && whole.id !== "dependency-upgraded") return whole;
   const projects = compareByProject(before, after);
   const downgraded = projects.find(({ id }) => id === "dependency-downgraded");
@@ -112,7 +145,9 @@ function compareDeclarations(
 function compareVersionSets(before: Declaration[], after: Declaration[]): Verdict | null {
   const beforeVersions = uniqueVersions(before);
   const afterVersions = uniqueVersions(after);
-  if (JSON.stringify(beforeVersions) === JSON.stringify(afterVersions)) return null;
+  const [valuesBefore, valuesAfter] = [listValues(before), listValues(after)];
+  const isSameText = JSON.stringify(beforeVersions) === JSON.stringify(afterVersions);
+  if (isSameText && valuesBefore === valuesAfter) return null;
   const transition = `${listVersions(before)} → ${listVersions(after)}`;
   const parsedBefore = beforeVersions.map(parseVersion);
   const parsedAfter = afterVersions.map(parseVersion);
@@ -122,7 +157,7 @@ function compareVersionSets(before: Declaration[], after: Declaration[]): Verdic
     return {
       id: "dependency-changed",
       class: "needs-action",
-      message: `${transition}: ${reason}; compare by hand`,
+      message: `${transition}: ${reason}${isSameText ? `; at the base ${valuesBefore || "no value"}` : ""}; compare by hand`,
     };
   }
   const base = getExtremes(parsedBefore as Version[]);
@@ -175,6 +210,8 @@ type ClassifyOptions = {
   revisionTree: RefTree;
   watch: WatchEntry[];
   ignore: string[];
+  /** The manifests and lockfiles read at the base; a file of the revision missing here is new. */
+  baseFiles: ReadonlySet<string>;
   /** The manifests and lockfiles read at the revision; a base file missing here was deleted. */
   revisionFiles: ReadonlySet<string>;
 };
@@ -214,7 +251,7 @@ export function classifyPackages(options: ClassifyOptions): Classified {
         message: `no longer declared (was ${listVersions(before.declarations)})`,
       };
     } else {
-      verdict = compareDeclarations(before.declarations, after.declarations, options.revisionFiles);
+      verdict = compareDeclarations(before.declarations, after.declarations, options);
     }
     if (verdict === null) continue;
     let findingClass = verdict.class;
@@ -242,8 +279,8 @@ export function classifyPackages(options: ClassifyOptions): Classified {
     };
     findings.push(finding);
     transitions.set(finding, {
-      before: uniqueVersions(before?.declarations ?? []),
-      after: uniqueVersions(after?.declarations ?? []),
+      before: listReviewedVersions(before?.declarations ?? []),
+      after: listReviewedVersions(after?.declarations ?? []),
     });
   }
   return { findings, transitions, ignoredCount };

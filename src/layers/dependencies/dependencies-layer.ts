@@ -34,6 +34,7 @@ export const dependenciesLayer = defineLayer({
     const base: PackageIndex = new Map();
     const revision: PackageIndex = new Map();
     const notes: string[] = [];
+    const baseFiles = new Set<string>();
     const revisionFiles = new Set<string>();
     let fileCount = 0;
     const watchMatchers = (context.config.watch ?? []).map((entry) => createNameMatcher(entry.name));
@@ -45,6 +46,7 @@ export const dependenciesLayer = defineLayer({
       if (!atRevision.ok) return failed(`${source.kind} source: ${atRevision.error}`, notes);
       addDeclarations(base, atBase.value.declarations);
       addDeclarations(revision, atRevision.value.declarations);
+      for (const path of [...atBase.value.files, ...atBase.value.lockfiles]) baseFiles.add(path);
       for (const path of [...atRevision.value.files, ...atRevision.value.lockfiles]) revisionFiles.add(path);
       fileCount += atBase.value.files.length + atRevision.value.files.length;
       notes.push(
@@ -73,6 +75,7 @@ export const dependenciesLayer = defineLayer({
       revisionTree: context.revision,
       watch: context.config.watch ?? [],
       ignore: context.config.ignore ?? [],
+      baseFiles,
       revisionFiles,
     });
     if (classified.ignoredCount > 0) {
@@ -116,7 +119,7 @@ function describeUnresolved(declarations: Declaration[], side: string): string[]
   const more =
     unresolved.length > MAX_UNRESOLVED_NOTED ? ` and ${unresolved.length - MAX_UNRESOLVED_NOTED} more` : "";
   return [
-    `${unresolved.length} NuGet version(s) keep an undefined MSBuild property at ${side}: ${listed.join(", ")}${more}`,
+    `${unresolved.length} NuGet version(s) keep an MSBuild property that is undefined or has several values at ${side}: ${listed.join(", ")}${more}`,
   ];
 }
 

@@ -7,13 +7,12 @@ import { createLineLocator } from "../text.js";
 import { findBrokerUsage, type MessageUsage } from "./broker-usage.js";
 import {
   buildContractIndex,
-  type ContractChange,
   type ContractIndex,
-  compareContracts,
   type LocatedEnum,
   type LocatedType,
   type Site,
-} from "./compare-contracts.js";
+} from "./build-contract-index.js";
+import { type ContractChange, compareContracts } from "./compare-contracts.js";
 import { type ComposedQueueNames, composeQueueParts, type QueueNames } from "./compose-queues.js";
 import {
   type AcceptEntry,
@@ -27,6 +26,8 @@ import {
 } from "./config.js";
 import { compareConsumers } from "./consumers.js";
 import { parseContracts } from "./parse-contracts.js";
+import { createProjectFinder } from "./projects.js";
+import type { Using } from "./resolve-types.js";
 
 const MESSAGE_CONTRACTS_LAYER = "message-contracts";
 
@@ -86,6 +87,7 @@ export const messageContractsLayer = defineLayer({
     };
     for (const side of ["base", "revision"] as const) {
       errors.push(...indexes[side].failures.map((failure) => `at ${sides[side].ref}: ${failure}`));
+      notes.push(...indexes[side].notes.map((note) => `at ${sides[side].ref}: ${note}`));
     }
     // A type the parser could not read at one ref must not read as added or removed.
     const unreadable = new Set(
@@ -255,10 +257,12 @@ async function scanSource(source: ContractSource, tree: RefTree): Promise<Result
   const files = await readFiles(tree, source.files);
   if (!files.ok) return files;
   const scan: SourceScan = { files: [], types: [], enums: [], failures: [] };
+  const globalUsings: { path: string; usings: Using[] }[] = [];
   for (const [path, text] of files.value) {
     if (!path.toLowerCase().endsWith(".cs")) continue;
     scan.files.push(path);
     const parsed = parseContracts(text);
+    if (parsed.globalUsings.length > 0) globalUsings.push({ path, usings: parsed.globalUsings });
     scan.types.push(...parsed.types.map((type) => ({ source: source.name, path, type })));
     scan.enums.push(
       ...parsed.enums.map((contract) => ({
@@ -269,6 +273,17 @@ async function scanSource(source: ContractSource, tree: RefTree): Promise<Result
       })),
     );
     scan.failures.push(...parsed.failures.map((failure) => `${path}: ${failure.error}`));
+  }
+  if (globalUsings.length === 0) return ok(scan);
+  const projects = await tree.listFiles("**/*.csproj");
+  if (!projects.ok) return err(`cannot list projects at ${tree.ref}: ${projects.error}`);
+  const findProject = createProjectFinder(projects.value);
+  for (const { path, type } of scan.types) {
+    // One in a file outside every project may be compiled into any of them.
+    const reaching = globalUsings.filter(({ path: from }) =>
+      [undefined, findProject(path)].includes(findProject(from)),
+    );
+    type.usings = [...type.usings, ...reaching.flatMap(({ usings }) => usings)];
   }
   return ok(scan);
 }

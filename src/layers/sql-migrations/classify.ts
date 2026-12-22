@@ -14,6 +14,7 @@ import {
   type UnknownDrop,
 } from "./added-columns.js";
 import { type DefaultChange, matchDefaultChanges } from "./column-defaults.js";
+import { type BaseDefaults, createDroppedDefaultRule, DefaultTracker } from "./dropped-defaults.js";
 import {
   findCalledRoutines,
   findDroppedRoutines,
@@ -103,6 +104,8 @@ type ClassifyOptions = {
   baseTables: ReadonlySet<string>;
   /** Views, functions, types and other objects that the base's migrations leave behind. */
   baseObjects: ObjectList;
+  /** T-SQL only: the named defaults that the base's migrations leave behind. */
+  baseDefaults?: BaseDefaults;
   revision: Pick<RefTree, "side" | "ref" | "commit">;
   /** Give every statement the class of its rule, as if nothing it changes were made by these migrations. */
   treatsAllAsOld?: boolean;
@@ -330,6 +333,26 @@ export function getCreatedObjects(migrations: Migration[], dialect: SqlDialect):
   return walk.existing;
 }
 
+/** The named T-SQL defaults that these migrations, given in run order, leave behind. */
+export function getNamedDefaults(migrations: Migration[], dialect: SqlDialect): BaseDefaults {
+  const tracker = new DefaultTracker<null>(dialect);
+  if (dialect !== "sqlserver") return tracker.getNamed();
+  const walk = createWalk();
+  for (const migration of migrations) {
+    for (const { match, sql } of matchMigration(migration, dialect, walk)) {
+      if (match.kind === "rule") tracker.trackRule(match, sql);
+      else if (isDefaultChange(match)) tracker.trackChange(match, () => null);
+    }
+  }
+  return tracker.getNamed();
+}
+
+function isDefaultChange(match: LocatedMatch["match"]): match is DefaultChange {
+  return (
+    match.kind === "default-set" || match.kind === "default-dropped" || match.kind === "constraint-dropped"
+  );
+}
+
 /**
  * Per table key, the explicit ids the base's migrations insert and whether they move the identity
  * sequence; a table with neither is absent.
@@ -444,7 +467,8 @@ export function classifyMigrations(options: ClassifyOptions): ClassifiedFinding[
  * make later findings on them `safe`, a dropped object that a later statement creates again is a
  * redefinition, and explicit-id inserts are merged per migration and table. A sequence reset on the
  * table later in the same migration drops the sequence half of their precondition.
- * A column added NOT NULL with a default that a later statement drops is a required column.
+ * A column added NOT NULL with a default that a later statement drops is a required column; an older column that
+ * loses its T-SQL default for good is a `drop-default`.
  */
 function classifyStatements(options: ClassifyOptions): StatementFinding[] {
   const walk = createWalk(options);
@@ -460,6 +484,8 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
   const classified: StatementFinding[] = [];
   const merged = new Map<string, MergedInsert>();
   const addedColumns: AddedColumns = new Map();
+  const defaults = new DefaultTracker<StatementFinding>(options.dialect, options.baseDefaults);
+  const droppedDefaults = new Set<StatementFinding>();
   const routineUses = new Map<Routine, LocatedRoutineUse>();
 
   for (const { migration, matches } of matched) {
@@ -484,6 +510,23 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
       }
       if (match.kind !== "rule") {
         trackDefaultChange(addedColumns, match, evidence);
+        const isOwnTable = created.has(match.table.key) || isSessionName(match.table, options.dialect);
+        if (match.kind === "constraint-dropped" && isOwnTable) continue;
+        defaults.trackChange(match, (column, constraint) => {
+          const rule = createDroppedDefaultRule(match.table, column, constraint);
+          const finding = buildFinding({
+            options,
+            migration,
+            match: rule,
+            evidence,
+            newObject: null,
+            isRedefined: false,
+          });
+          const dropped = { item: { finding, migration: migration.id, object: rule.object }, sql, migration };
+          droppedDefaults.add(dropped);
+          classified.push(dropped);
+          return dropped;
+        });
         continue;
       }
       const tableKey = match.table?.key ?? null;
@@ -517,6 +560,7 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
       // Columns of a table created by these migrations need no tracking: no old build uses the table.
       if (!isCreated) trackColumnRule(addedColumns, { match, finding, evidence });
       trackTableRule(addedColumns, match);
+      defaults.trackRule(match, sql);
       const item = { finding, migration: migration.id, object: match.object };
       if (match.explicitIds && match.table) {
         const key = `${migration.id}\0${match.table.key}`;
@@ -555,7 +599,8 @@ function classifyStatements(options: ClassifyOptions): StatementFinding[] {
     const evidence = insert.item.finding.evidence[0];
     if (moved !== undefined && evidence) insert.item.finding.evidence.push({ ...evidence, line: moved.line });
   }
-  return classified;
+  const lost = defaults.getLost();
+  return classified.filter((found) => !droppedDefaults.has(found) || lost.has(found));
 }
 
 type LocatedRoutineUse = { migration: Migration; evidence: Evidence; sql: string; isCall: boolean };
