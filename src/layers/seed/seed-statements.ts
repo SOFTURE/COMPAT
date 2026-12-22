@@ -1,4 +1,4 @@
-import { type DynamicSql, findDynamicSql, skipQuoted } from "../../sql/dynamic-sql.js";
+import { type DynamicSql, findDollarTag, findDynamicSql, skipQuoted } from "../../sql/dynamic-sql.js";
 import {
   IDENTIFIER_PATTERN,
   NAME_PATTERN,
@@ -151,6 +151,15 @@ export function normalizeSql(text: string, dialect: SqlDialect): string {
       flushSpace(quoted);
       result += quoted;
       index = end + 1;
+      continue;
+    }
+    const tag = dialect === "postgres" && char === "$" ? findDollarTag(text, index) : null;
+    if (tag !== null) {
+      const tagEnd = text.indexOf(tag, index + tag.length);
+      const quotedEnd = tagEnd === -1 ? text.length : tagEnd + tag.length;
+      flushSpace(tag);
+      result += text.slice(index, quotedEnd);
+      index = quotedEnd;
       continue;
     }
     if (/\s/.test(char)) {
