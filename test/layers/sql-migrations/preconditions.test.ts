@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openRefTree, type RefTree } from "../../../src/git/ref-tree.js";
 import {
   applyPreconditions,
+  getPreconditionTables,
   parsePreconditionsOutput,
   preconditionsSchema,
 } from "../../../src/layers/sql-migrations/preconditions.js";
@@ -35,26 +36,27 @@ describe("parsePreconditionsOutput", () => {
   });
 });
 
-describe("applyPreconditions", () => {
-  const insert = (isSequenceMoved: boolean) => ({
-    migration: "0002",
-    object: "T",
-    finding: {
-      layer: "sql-migrations",
-      scope: "db",
-      id: "insert-explicit-id",
-      subject: "0002: T",
-      class: "needs-action" as const,
-      message: "m",
-      evidence: [],
-    },
-    explicitIds: {
-      table: parseName("T", "postgres"),
-      ids: { column: "Id", rows: 1, range: { first: 5, last: 5 } },
-      isSequenceMoved,
-    },
-  });
+/** A classified explicit-id insert of id 5. */
+const insert = (isSequenceMoved: boolean, table = "T") => ({
+  migration: "0002",
+  object: "T",
+  finding: {
+    layer: "sql-migrations",
+    scope: "db",
+    id: "insert-explicit-id",
+    subject: "0002: T",
+    class: "needs-action" as const,
+    message: "m",
+    evidence: [],
+  },
+  explicitIds: {
+    table: parseName(table, "postgres"),
+    ids: { column: "Id", rows: 1, range: { first: 5, last: 5 } },
+    isSequenceMoved,
+  },
+});
 
+describe("applyPreconditions", () => {
   it("keeps an insert without a sequence move needs-action, and reads an empty table as below the first id", () => {
     const items = [insert(false), insert(true)];
     applyPreconditions(items, new Map([["public.t", null]]));
@@ -65,6 +67,27 @@ describe("applyPreconditions", () => {
       ],
       ["safe", "m; production T is empty (preconditions command)"],
     ]);
+  });
+});
+
+describe("getPreconditionTables", () => {
+  const LISTED = ["dictionaries.PetBreeds", '"_tmp$1"', '"Größe"'];
+  const UNLISTED = ['"T; SELECT 1"', '"a\nb"', '"a""b"', '"a-b"', '"a.b"', 'app."x y"', '"1a"'];
+
+  it("passes on only plain table names", () => {
+    const items = [...LISTED, ...UNLISTED].map((table) => insert(true, table));
+    expect(getPreconditionTables(items)).toEqual(["dictionaries.PetBreeds", "_tmp$1", "Größe"]);
+  });
+
+  it("leaves a table with another name unresolved, whatever the command prints", () => {
+    const items = UNLISTED.map((table) => insert(true, table));
+    applyPreconditions(items, new Map(UNLISTED.map((table) => [parseName(table, "postgres").key, 1])));
+    for (const { finding } of items) {
+      expect([finding.class, finding.message]).toEqual([
+        "needs-action",
+        "m; the table name has characters that are not passed to the preconditions command",
+      ]);
+    }
   });
 });
 
