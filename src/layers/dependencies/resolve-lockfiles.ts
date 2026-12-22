@@ -19,8 +19,16 @@ type ResolveOptions = {
   isWatched: (name: string) => boolean;
 };
 
-/** Versions the lockfiles paired with the manifests resolve, and the lockfiles that were read. */
-type Resolved = { declarations: Declaration[]; lockfiles: string[] };
+/**
+ * Versions the lockfiles paired with the manifests resolve, the lockfiles that were read, and the declared
+ * versions they replace: one `getReplacedKey` per manifest and package the manifest's own lockfile resolved.
+ */
+type Resolved = { declarations: Declaration[]; lockfiles: string[]; replaced: Set<string> };
+
+/** The key of the versions one manifest declares for one package; NuGet names ignore case. */
+export function getReplacedKey(manifest: string, ecosystem: Ecosystem, name: string): string {
+  return `${manifest}\0${getPackageKey(ecosystem, name)}`;
+}
 
 function getFolder(path: string): string {
   const slash = path.lastIndexOf("/");
@@ -66,6 +74,7 @@ export async function resolveNpm(options: ResolveOptions): Promise<Result<Resolv
     return read;
   };
   const declarations: Declaration[] = [];
+  const replaced = new Set<string>();
   const used = new Set<string>();
   for (const manifest of options.files) {
     const folder = getFolder(manifest);
@@ -77,7 +86,9 @@ export async function resolveNpm(options: ResolveOptions): Promise<Result<Resolv
     for (const declaration of options.declared) {
       if (declaration.path !== manifest) continue;
       const locked = lockfile.resolveDirect(importer, declaration.name);
-      if (locked !== undefined) declarations.push(toDeclaration("npm", path, locked, "lockfile"));
+      if (locked === undefined) continue;
+      declarations.push(toDeclaration("npm", path, locked, "lockfile"));
+      replaced.add(getReplacedKey(manifest, "npm", declaration.name));
     }
   }
   const lockfiles = [...used].sort();
@@ -85,7 +96,7 @@ export async function resolveNpm(options: ResolveOptions): Promise<Result<Resolv
     const lockfile = loaded.get(path) as NpmLockfile;
     declarations.push(...lockfile.watched.map((locked) => toDeclaration("npm", path, locked, "transitive")));
   }
-  return ok({ declarations, lockfiles });
+  return ok({ declarations, lockfiles, replaced });
 }
 
 type PairedNpmLockfile = { path: string; lockfile: NpmLockfile; importer: string };
@@ -112,10 +123,14 @@ async function findNpmLockfile(
   }
 }
 
-/** Reads the `packages.lock.json` in the folder of every matched MSBuild file. */
+/**
+ * Reads the `packages.lock.json` in the folder of every matched MSBuild file. It locks the project of that
+ * folder, so it replaces the versions the files of that folder declare, not those of another project.
+ */
 export async function resolveNuget(options: ResolveOptions): Promise<Result<Resolved>> {
   const declarations: Declaration[] = [];
   const lockfiles: string[] = [];
+  const replaced = new Set<string>();
   const paths = [...new Set(options.files.map((file) => joinPath(getFolder(file), NUGET_LOCKFILE)))].sort();
   for (const path of paths) {
     const text = await readText(options.tree, path);
@@ -125,25 +140,30 @@ export async function resolveNuget(options: ResolveOptions): Promise<Result<Reso
     if (!read.ok) return err(`at ${options.tree.ref}: ${read.error}`);
     lockfiles.push(path);
     declarations.push(...read.value.direct.map((locked) => toDeclaration("nuget", path, locked, "lockfile")));
+    const manifests = options.files.filter((file) => getFolder(file) === getFolder(path));
+    for (const manifest of manifests) {
+      for (const locked of read.value.direct) replaced.add(getReplacedKey(manifest, "nuget", locked.name));
+    }
     declarations.push(
       ...read.value.watched.map((locked) => toDeclaration("nuget", path, locked, "transitive")),
     );
   }
-  return ok({ declarations, lockfiles });
+  return ok({ declarations, lockfiles, replaced });
 }
 
 /**
- * Per package, the resolved versions when a lockfile resolved any, the declared ones otherwise: a range in a
- * manifest says least what runs once a lockfile pins it.
+ * The resolved versions, and the declared ones no lockfile replaced: a range in a manifest says least what runs
+ * once its own lockfile pins it. A manifest without a lockfile, or one whose lockfile does not resolve the
+ * package, keeps its declared version, so an upgrade there is not hidden by the lockfile of another project.
  */
-export function preferResolved(declared: Declaration[], resolved: Declaration[]): Declaration[] {
-  const resolvedKeys = new Set(
-    resolved.map((declaration) => getPackageKey(declaration.ecosystem, declaration.name)),
-  );
+export function preferResolved(
+  declared: Declaration[],
+  resolved: Pick<Resolved, "declarations" | "replaced">,
+): Declaration[] {
   return [
     ...declared.filter(
-      (declaration) => !resolvedKeys.has(getPackageKey(declaration.ecosystem, declaration.name)),
+      ({ path, ecosystem, name }) => !resolved.replaced.has(getReplacedKey(path, ecosystem, name)),
     ),
-    ...resolved,
+    ...resolved.declarations,
   ];
 }

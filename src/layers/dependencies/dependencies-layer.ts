@@ -147,7 +147,7 @@ async function scanSource(
   const resolved = source.kind === "nuget" ? await resolveNuget(options) : await resolveNpm(options);
   if (!resolved.ok) return resolved;
   return ok({
-    declarations: preferResolved(declared.value, resolved.value.declarations),
+    declarations: preferResolved(declared.value, resolved.value),
     files,
     lockfiles: resolved.value.lockfiles,
   });

@@ -4,7 +4,7 @@ import type { LockedVersion } from "../../../src/layers/dependencies/lockfile.js
 import { readNugetLock } from "../../../src/layers/dependencies/read-nuget-lock.js";
 import { readPackageLock } from "../../../src/layers/dependencies/read-package-lock.js";
 import { readPnpmLock } from "../../../src/layers/dependencies/read-pnpm-lock.js";
-import { preferResolved } from "../../../src/layers/dependencies/resolve-lockfiles.js";
+import { getReplacedKey, preferResolved } from "../../../src/layers/dependencies/resolve-lockfiles.js";
 
 const isWatched = (name: string) => name === "amqplib" || name === "@softure/broker";
 const show = (locked: LockedVersion | undefined) =>
@@ -240,20 +240,48 @@ describe("readNugetLock", () => {
 });
 
 describe("preferResolved", () => {
-  const declaration = (name: string, version: string, resolution?: "lockfile"): Declaration => ({
+  const declaration = (name: string, version: string, path: string): Declaration => ({
     ecosystem: "nuget",
     name,
     version,
-    path: resolution === undefined ? "Directory.Packages.props" : "packages.lock.json",
+    path,
     line: 1,
-    ...(resolution === undefined ? {} : { resolution }),
+    ...(path.endsWith("packages.lock.json") ? { resolution: "lockfile" as const } : {}),
+  });
+  const versions = (declarations: Declaration[]) =>
+    declarations.map((d) => `${d.name}@${d.version} ${d.path}`);
+
+  it("drops the declared versions a manifest's own lockfile resolved, case-insensitively for NuGet", () => {
+    const kept = preferResolved(
+      [
+        declaration("Npgsql", "8.0.0", "Directory.Packages.props"),
+        declaration("Polly", "8.4.0", "Directory.Packages.props"),
+      ],
+      {
+        declarations: [declaration("npgsql", "8.0.3", "packages.lock.json")],
+        replaced: new Set([getReplacedKey("Directory.Packages.props", "nuget", "NPGSQL")]),
+      },
+    );
+    expect(versions(kept)).toEqual([
+      "Polly@8.4.0 Directory.Packages.props",
+      "npgsql@8.0.3 packages.lock.json",
+    ]);
   });
 
-  it("drops declared versions of packages a lockfile resolved, case-insensitively for NuGet", () => {
+  it("keeps the version another manifest declares for a package a lockfile resolved", () => {
     const kept = preferResolved(
-      [declaration("Npgsql", "8.0.0"), declaration("Polly", "8.4.0")],
-      [declaration("npgsql", "8.0.3", "lockfile")],
+      [
+        declaration("Npgsql", "8.0.3", "src/Api/Api.csproj"),
+        declaration("Npgsql", "9.0.2", "src/Worker/Worker.csproj"),
+      ],
+      {
+        declarations: [declaration("Npgsql", "8.0.3", "src/Api/packages.lock.json")],
+        replaced: new Set([getReplacedKey("src/Api/Api.csproj", "nuget", "Npgsql")]),
+      },
     );
-    expect(kept.map((d) => `${d.name}@${d.version}`)).toEqual(["Polly@8.4.0", "npgsql@8.0.3"]);
+    expect(versions(kept)).toEqual([
+      "Npgsql@9.0.2 src/Worker/Worker.csproj",
+      "Npgsql@8.0.3 src/Api/packages.lock.json",
+    ]);
   });
 });
