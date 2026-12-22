@@ -183,6 +183,21 @@ describe("classifyMigrations", () => {
     expect(recreated("DROP SCHEMA app")).toBe("object-redefined needs-action 0002: app");
   });
 
+  it("reports statements after psql commands and COPY data", () => {
+    const sql = [
+      "\\set ON_ERROR_STOP on",
+      "DROP TABLE users;",
+      "COPY public.authors (id, name) FROM stdin;",
+      "1\tO'Brien",
+      "\\.",
+      "ALTER TABLE legacy DROP COLUMN name;",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql)]))).toEqual([
+      "drop-table breaking 0002: users",
+      "drop-column breaking 0002: legacy.name",
+    ]);
+  });
+
   it("describes safe follow-ups on a new table without the original rule's risk text", () => {
     const items = classify([
       migration(
