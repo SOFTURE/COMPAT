@@ -18,6 +18,12 @@ export type TypeMember = {
   isNullable: boolean;
   /** The named type of the member, arrays unwrapped (`Foo[]`, `Array<Foo>` → `Foo`). */
   typeName?: string;
+  /**
+   * The type names the member's own value may come from: `Foo` and `Bar` of `Foo | Bar<Baz>`. A name may be an
+   * alias that holds `null` or `undefined`. None for an array, an object type or a literal, which is never
+   * `null` itself.
+   */
+  valueTypes: string[];
   line: number;
 };
 
@@ -30,6 +36,8 @@ export type ClientModel = {
   unreadUrls: UnreadUrl[];
   /** Members of every `interface`, `class` and `type X = { ... }`, by type name. */
   types: Map<string, Map<string, TypeMember>>;
+  /** Enums and unions of literals (`type Kind = "a" | "b"`): named types that never hold `null` or `undefined`. */
+  literalTypes: Set<string>;
   /**
    * Client functions that other code of the generated client names: a hook or a wrapper around the call
    * (`useCreatePet` around `createPet`, `addPet` around `addPetRaw`). The client's own code reaches such
@@ -314,34 +322,69 @@ function findListEnd(s: Scan, start: number, close: number): number {
   return close;
 }
 
-type TypeShape = { typeName?: string; isNullable: boolean; isUndefinable: boolean };
+type TypeShape = {
+  typeName?: string;
+  isNullable: boolean;
+  isUndefinable: boolean;
+  /** See `TypeMember.valueTypes`. */
+  valueTypes: string[];
+};
+
+const ARRAY_TYPES = new Set(["Array", "ReadonlyArray"]);
+
+/** The top-level `|` alternatives of a type; brackets and type arguments keep their own. */
+function splitAlternatives(tokens: Token[]): Token[][] {
+  const alternatives: Token[][] = [[]];
+  let depth = 0;
+  for (const token of tokens) {
+    if (token.kind === "punctuation") {
+      if ("([{<".includes(token.text)) depth++;
+      else if (")]}>".includes(token.text) && depth > 0) depth--;
+      else if (token.text === "|" && depth === 0) {
+        alternatives.push([]);
+        continue;
+      }
+    }
+    alternatives.at(-1)?.push(token);
+  }
+  return alternatives.filter((alternative) => alternative.length > 0);
+}
+
+/** The names one alternative's value may come from; none for `Foo[]`, `Array<Foo>`, `{ ... }` and literals. */
+function readValueTypes(alternative: Token[]): string[] {
+  const [first] = alternative;
+  const last = alternative.at(-1);
+  const isArray =
+    (isPunctuation(last, "]") && isPunctuation(alternative.at(-2), "[")) ||
+    (first?.kind === "identifier" && ARRAY_TYPES.has(first.text) && isPunctuation(alternative[1], "<"));
+  const isObject = isPunctuation(first, "{") && isPunctuation(last, "}");
+  if (isArray || isObject) return [];
+  return alternative.filter((token) => token.kind === "identifier").map((token) => token.text);
+}
 
 /** Reads `Foo`, `Foo[]`, `Array<Foo>`, `Foo | null | undefined`; anything else has no type name. */
 export function readTypeShape(tokens: Token[]): TypeShape {
   const isNullable = tokens.some((token) => token.kind === "identifier" && token.text === "null");
   const isUndefinable = tokens.some((token) => token.kind === "identifier" && token.text === "undefined");
-  const alternatives: Token[][] = [[]];
-  for (const token of tokens) {
-    if (isPunctuation(token, "|")) alternatives.push([]);
-    else alternatives.at(-1)?.push(token);
-  }
-  const named = alternatives.filter(
+  const named = splitAlternatives(tokens).filter(
     (alternative) =>
-      alternative.length > 0 &&
       !(alternative.length === 1 && ["null", "undefined"].includes(alternative[0]?.text ?? "")),
   );
-  if (named.length !== 1) return { isNullable, isUndefinable };
+  const shape: TypeShape = {
+    isNullable,
+    isUndefinable,
+    valueTypes: [...new Set(named.flatMap(readValueTypes))],
+  };
+  if (named.length !== 1) return shape;
   const texts = (named[0] as Token[]).map((token) => token.text);
   const [first] = texts;
-  if (first === undefined || (named[0] as Token[])[0]?.kind !== "identifier")
-    return { isNullable, isUndefinable };
-  if (texts.length === 1) return { typeName: first, isNullable, isUndefinable };
-  if (texts.length === 3 && texts[1] === "[" && texts[2] === "]")
-    return { typeName: first, isNullable, isUndefinable };
+  if (first === undefined || (named[0] as Token[])[0]?.kind !== "identifier") return shape;
+  if (texts.length === 1) return { ...shape, typeName: first };
+  if (texts.length === 3 && texts[1] === "[" && texts[2] === "]") return { ...shape, typeName: first };
   if (texts.length === 4 && first === "Array" && texts[1] === "<" && texts[3] === ">") {
-    return { typeName: texts[2], isNullable, isUndefinable };
+    return { ...shape, typeName: texts[2] as string };
   }
-  return { isNullable, isUndefinable };
+  return shape;
 }
 
 /** Which parameter a call sends as its body: one named in `JSON.stringify(x)`, `data: x`, `body: x`, or one called `body`. */
@@ -612,6 +655,7 @@ function readMembers(s: Scan, open: number): Map<string, TypeMember> {
     const member: TypeMember = {
       isOptional: isOptional || shape.isUndefinable,
       isNullable: shape.isNullable,
+      valueTypes: shape.valueTypes,
       line: (name as Token).line,
     };
     if (shape.typeName !== undefined) member.typeName = shape.typeName;
@@ -704,6 +748,46 @@ export function readTypes(s: Scan): Map<string, Map<string, TypeMember>> {
   return types;
 }
 
+/** `enum Name` and `type Name = "a" | "b" | 1`: the names of the types whose values are literals. */
+export function readLiteralTypes(s: Scan): Set<string> {
+  const { tokens } = s;
+  const names = new Set<string>();
+  const isLiteral = (token: Token | undefined) =>
+    (token?.kind === "string" && token.isInterpolated !== true) || token?.kind === "number";
+  for (let index = 0; index < tokens.length - 2; index++) {
+    const keyword = tokens[index] as Token;
+    const name = tokens[index + 1] as Token;
+    if (keyword.kind !== "identifier" || name.kind !== "identifier") continue;
+    if (keyword.text === "enum" && isPunctuation(tokens[index + 2], "{")) names.add(name.text);
+    if (keyword.text !== "type" || !isPunctuation(tokens[index + 2], "=")) continue;
+    let cursor = index + 3;
+    if (isPunctuation(tokens[cursor], "|")) cursor++;
+    while (isLiteral(tokens[cursor]) && isPunctuation(tokens[cursor + 1], "|")) cursor += 2;
+    const last = tokens[cursor];
+    const next = tokens[cursor + 1];
+    // The union ends the alias: nothing joins it on the same line, and no operator continues it on the next.
+    const isEnd =
+      next === undefined ||
+      isPunctuation(next, ";") ||
+      (next.kind !== "punctuation" && next.line > (last?.line ?? 0));
+    if (isLiteral(last) && isEnd) names.add(name.text);
+  }
+  return names;
+}
+
+/** The names of the types a source declares: `type`, `interface`, `class` and `enum`, once per declaration. */
+export function readDeclaredTypeNames(s: Scan): string[] {
+  const names: string[] = [];
+  s.tokens.forEach((keyword, index) => {
+    const name = s.tokens[index + 1];
+    if (keyword.kind !== "identifier" || name?.kind !== "identifier") return;
+    const next = s.tokens[index + 2];
+    const isAlias = keyword.text === "type" && (isPunctuation(next, "=") || isPunctuation(next, "<"));
+    if (isAlias || ["interface", "class", "enum"].includes(keyword.text)) names.push(name.text);
+  });
+  return names;
+}
+
 function findGenericEnd(tokens: Token[], open: number): number {
   let depth = 0;
   for (let index = open; index < tokens.length; index++) {
@@ -726,6 +810,7 @@ export function readTypescriptClient(text: string): ClientModel {
     operations: read.operations,
     unreadUrls: findUnreadUrls(s, read.read),
     types: readTypes(s),
+    literalTypes: readLiteralTypes(s),
     referencedFunctions: findReferencedFunctions(s, read),
   };
 }
