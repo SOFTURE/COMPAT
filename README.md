@@ -1469,12 +1469,20 @@ consumer (or declare its topology) first, because a publish to an exchange with 
 published through a variable (`Publish(message)`) is not seen, and two projects that deploy together still count as
 apart; accept the finding then.
 
-When the revision moved the folder of a source, so that its `files` match nothing at the base, each of its files is
-compared with the one of the same name, with a type in common, that is gone from the revision, and the other `.cs` files of a folder that is gone
-with it count as the source's too; notes name the pairs and the files without one. When nothing pairs, everything in the
-source counts as new and a note says so: list the old globs beside the new ones, and both refs are read. The same note
-tells of a queue or consumer source, and of a source of [`config`](#config), [`dependencies`](#dependencies),
-[`outbound`](#outbound) or [`error-codes`](#error-codes), whose files the revision may have moved.
+When the revision moved the folder of a source, so that its `files` match nothing at the base, each of its types is
+compared with the one of the same full name (or message URN) in the `.cs` files that are gone from the revision,
+wherever they were, read with the `global using` directives of their project. Equal copies of a type in several
+projects count once; of different ones, the one whose folders match best is compared, and a note names the others. A
+type without such a counterpart is compared with the only gone type of its simple name when at least half of the
+properties are the same (one is enough in a file and folder of the same name), as after a new namespace. Gone types
+that a compared one is written with (its base types, the types of its properties) are compared too. Nothing else is
+taken for a message: notes name the types that are compared, those of the revision without a counterpart and, when they
+were in the project of a compared one, the gone types that are left, such as a message that was renamed with the move.
+To compare these as well, list the old globs beside the new ones, and both refs are read. A note names a type
+that moved into a source which has files at the base too, as when one project is merged into another: it counts as new.
+A note says the same of a queue or consumer source, and of a source of [`config`](#config),
+[`dependencies`](#dependencies), [`outbound`](#outbound) or [`error-codes`](#error-codes), whose files the revision may
+have moved.
 
 The layer fails, keeping its findings, when a source or queue source matches no file at either ref or loses all its
 files in the revision, when a source declares no public type or a queue source finds no queue, and when a

@@ -103,6 +103,12 @@ describe("client functions that an object holds under their own name", () => {
       OBJECT,
       'import * as api from "./api/client";\nconst own = api.petApi;\nown.listPets();',
     ],
+    ["the callback of a promise", OBJECT, 'import("./api/client").then((m) => m.petApi.listPets());'],
+    [
+      "a pattern in the callback of a promise",
+      DEFAULT,
+      'import("./api/client").then(async ({ default: pets }) => pets.listPets());',
+    ],
     ["another module that is loaded", DEFAULT, 'run(require("./api/server").default);\npets.listPets();'],
     [
       "a nested object taken out",
@@ -225,6 +231,13 @@ describe("client functions that an object holds under their own name", () => {
       'const { default: pets } = await import("./api/client");\nrun(pets);',
     ],
     ["a default export in a promise", DEFAULT, 'import("./api/client").then((api) => run(api.default));'],
+    ["a callback by its name", OBJECT, 'import("./api/client").then(run);'],
+    ["the result of a callback", OBJECT, 'import("./api/client").then((m) => m.petApi).then(run);'],
+    [
+      "a pattern in a callback",
+      OBJECT,
+      'import("./api/client").then(({ petApi: pets }) => {\n  run(pets);\n});',
+    ],
     ["the whole module", OBJECT, 'import * as api from "./api/client";\nrun(api);'],
     ["the whole module by require", OBJECT, 'const api = require("./api/client");\nrun(api);'],
     ["a nested object", NESTED, `${IMPORT_NESTED}run(api.pets);`],
