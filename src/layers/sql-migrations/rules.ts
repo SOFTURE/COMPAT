@@ -1,4 +1,5 @@
 import type { FindingClass } from "../../model/finding.js";
+import { type DynamicSql, findDynamicSql, sketchDynamicSql } from "../../sql/dynamic-sql.js";
 import {
   IDENTIFIER_PATTERN,
   NAME_PATTERN,
@@ -7,7 +8,13 @@ import {
   unescapeSqlString,
   unquoteIdentifier,
 } from "../../sql/identifiers.js";
-import { findClosingParen, maskLiterals, type SqlDialect, splitTopLevel } from "../../sql/statements.js";
+import {
+  findClosingParen,
+  maskLiterals,
+  type SqlDialect,
+  splitStatements,
+  splitTopLevel,
+} from "../../sql/statements.js";
 
 export const RULE_CLASSES = {
   "create-schema": "safe",
@@ -36,6 +43,7 @@ export const RULE_CLASSES = {
   "merge-data": "needs-action",
   "insert-explicit-id": "needs-action",
   "object-redefined": "needs-action",
+  "unreadable-sql": "needs-action",
 } as const satisfies Record<string, FindingClass>;
 
 export type RuleId = keyof typeof RULE_CLASSES;
@@ -99,6 +107,8 @@ export type SequenceNext = { kind: "after-max" } | { kind: "value"; value: numbe
 type MatchContext = {
   /** Keys (`SqlName.key`) of tables under `SET IDENTITY_INSERT ... ON` earlier in the same migration. */
   identityInsertTables: ReadonlySet<string>;
+  /** Whether the statement comes from inside another one (a `DO` body); only there Postgres `EXECUTE` runs text. */
+  isNested?: boolean;
 };
 
 const NAME = NAME_PATTERN;
@@ -133,7 +143,6 @@ const SCHEMA_TRANSFER = pattern(`^ALTER\\s+SCHEMA\\s+${IDENT}\\s+TRANSFER\\s+(?:
 const SP_RENAME = pattern(
   `^EXEC(?:UTE)?\\s+(?:\\[?sys\\]?\\s*\\.\\s*)?\\[?sp_rename\\]?\\s+(?:@objname\\s*=\\s*)?(${STRING})\\s*,\\s*(?:@newname\\s*=\\s*)?(${STRING})(?:\\s*,\\s*(?:@objtype\\s*=\\s*)?(${STRING}))?`,
 );
-const EXEC_LITERAL = pattern(`^EXEC(?:UTE)?\\s*\\(?\\s*(${STRING})\\s*\\)?$`);
 const SETVAL = pattern("^(?:SELECT|PERFORM)\\s+(?:pg_catalog\\s*\\.\\s*)?setval\\s*\\(");
 const SERIAL_SEQUENCE = pattern(
   `^(?:pg_catalog\\s*\\.\\s*)?pg_get_serial_sequence\\s*\\(\\s*(${STRING})\\s*,\\s*(${STRING})\\s*\\)$`,
@@ -152,6 +161,9 @@ const DEFINED_OBJECT = pattern(
 /** Words that start the statement a T-SQL `IF <condition>` runs. */
 const TSQL_STATEMENT_START =
   /^(?:BEGIN|SET|EXEC|EXECUTE|INSERT|UPDATE|DELETE|MERGE|ALTER|CREATE|DROP|TRUNCATE|SELECT|PRINT|THROW|RAISERROR|RETURN|DECLARE)\b/i;
+/** Statements of dynamic SQL that no rule reports, however the unknown parts read. */
+const HARMLESS_DYNAMIC_SQL =
+  /^(?:SELECT|INSERT|CREATE|GRANT|REVOKE|DENY|COMMENT|ANALYZE|VACUUM|REINDEX|REFRESH|(?:ALTER|DROP)\s+(?:INDEX|STATISTICS|TRIGGER|POLICY|ROLE|DATABASE|DEFAULT\s+PRIVILEGES)|ALTER\s+TABLE\s.*\s(?:DROP\s+CONSTRAINT|VALIDATE\s+CONSTRAINT|OWNER\s+TO|ENABLE|DISABLE))\b/is;
 const CONSTRAINT_NAME_PREFIX = /^(?:PK|FK|AK|IX|DF|CK|UQ)_/i;
 
 const ID_COLUMN = "id";
@@ -635,7 +647,8 @@ function getStatementAfterCte(sql: string, dialect: SqlDialect): { sql: string; 
 
 /**
  * Procedural wrappers whose inner statement is matched again: a T-SQL `IF <condition>`, `ELSE`,
- * `BEGIN <statement>`; in PL/pgSQL `IF ... THEN`, `ELSIF ... THEN`, `ELSE` and `BEGIN <statement>`.
+ * `BEGIN <statement>`; in PL/pgSQL `IF ... THEN`, `ELSIF ... THEN`, `ELSE`, `BEGIN <statement>` and
+ * `FOR ... LOOP`.
  */
 function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; offset: number } | null {
   if (dialect === "sqlserver") {
@@ -644,12 +657,37 @@ function getWrappedStatement(sql: string, dialect: SqlDialect): { sql: string; o
   } else {
     const opener = /^(?:IF|ELSIF|ELSEIF)\b.*?\bTHEN\b\s*/is.exec(sql);
     if (opener) return { sql: sql.slice(opener[0].length), offset: opener[0].length };
+    const loop = /^(?:(?:FOR|FOREACH|WHILE)\b.*?\b)?LOOP\b\s*/is.exec(sql);
+    if (loop) return { sql: sql.slice(loop[0].length), offset: loop[0].length };
   }
   const wrapper =
     /^(?:ELSE|BEGIN\s+(?:TRY|CATCH)|BEGIN(?!\s+(?:TRAN|TRANSACTION|TRY|CATCH|DISTRIBUTED|WORK|ISOLATION)\b))\s+(?=\S)/i.exec(
       sql,
     );
   return wrapper ? { sql: sql.slice(wrapper[0].length), offset: wrapper[0].length } : null;
+}
+
+/**
+ * The text of dynamic SQL, matched again. A text built at run time is matched as far as its literals
+ * show it; when they do not show a statement the rules know, the finding says that nobody read it.
+ */
+function matchDynamicSql(dynamic: DynamicSql, dialect: SqlDialect, context: MatchContext): StatementMatch[] {
+  if (dynamic.kind === "literal") return [{ kind: "nested", sql: dynamic.literal.text, offset: null }];
+  const sketch = sketchDynamicSql(dynamic.text, dialect);
+  const statements = sketch === null ? [] : splitStatements(sketch, dialect);
+  const isKnown = (sql: string) =>
+    HARMLESS_DYNAMIC_SQL.test(sql) || matchStatement(sql, dialect, { ...context, isNested: true }).length > 0;
+  if (sketch !== null && statements.length > 0 && statements.every(({ sql }) => isKnown(sql))) {
+    return [{ kind: "nested", sql: sketch, offset: null }];
+  }
+  return [
+    rule(
+      "unreadable-sql",
+      null,
+      "dynamic SQL",
+      "runs SQL built at run time that the script does not show: check by hand what it does to the schema and the data",
+    ),
+  ];
 }
 
 /**
@@ -668,8 +706,8 @@ export function matchStatement(sql: string, dialect: SqlDialect, context: MatchC
   if (dialect === "postgres" && /^EXCEPTION\b/i.test(sql)) return [];
   const wrapped = getWrappedStatement(sql, dialect) ?? getStatementAfterCte(sql, dialect);
   if (wrapped !== null) return [{ kind: "nested", ...wrapped }];
-  const exec = EXEC_LITERAL.exec(sql);
-  if (exec) return [{ kind: "nested", sql: unescapeSqlString(exec[1] as string), offset: null }];
+  const dynamic = findDynamicSql(sql, dialect, context.isNested === true);
+  if (dynamic) return matchDynamicSql(dynamic, dialect, context);
   if (dialect === "postgres") {
     const doBlock = DO_BLOCK.exec(sql);
     if (doBlock) {

@@ -675,9 +675,14 @@ Rules and classes:
 | Class | Rule ids |
 | --- | --- |
 | `safe` | `create-schema`, `create-table`, `add-column`, `create-index` |
-| `needs-action` | `add-unique-index`, `add-constraint`, `drop-default`, `update-data`, `delete-data`, `merge-data`, `insert-explicit-id`, `object-redefined`, `migration-modified`, `migration-removed` |
+| `needs-action` | `add-unique-index`, `add-constraint`, `drop-default`, `update-data`, `delete-data`, `merge-data`, `insert-explicit-id`, `object-redefined`, `unreadable-sql`, `migration-modified`, `migration-removed` |
 | `rollback-risk` | `drop-not-null`, `enum-value-added` |
 | `breaking` | `add-required-column`, `drop-table`, `drop-column`, `drop-object`, `rename-table`, `rename-column`, `move-table`, `change-column-type`, `alter-column`, `set-not-null`, `enum-value-renamed`, `truncate` |
+
+Dynamic SQL (`EXEC(...)`, `EXEC sp_executesql ...`, `EXECUTE ...` inside a `DO` body) is read like any other statement
+when it is a literal, and as far as its literals show it otherwise (`EXECUTE format('ALTER TABLE %I DROP COLUMN x', t)`
+is a `drop-column`, with `dynamic_part` for what only the database knows). Dynamic SQL that shows no such statement
+(`EXEC(@sql)`) is `unreadable-sql`.
 
 Statements on a table created by the same set of new migrations are `safe`. `insert-explicit-id` reports the id
 range and the precondition (for example "production `max(Id) < 418`"). When the same migration later moves the
