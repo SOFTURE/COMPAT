@@ -20,10 +20,10 @@ type Options = {
 };
 
 /**
- * What an expression may request. Without a path that it reaches, it either gets one from the callers of its function
- * (`isHandedIn`) or shows none (`isUnknown`).
+ * What an expression may request. Without a path that it reaches, it either gets a text from the callers of its function
+ * (`handedIn`, a `path` by its name or some `value`) or shows none (`isUnknown`).
  */
-export type Guess = { paths: string[]; isHandedIn?: boolean; isUnknown?: boolean };
+export type Guess = { paths: string[]; handedIn?: "path" | "value"; isUnknown?: boolean };
 
 /** A path text; `isPart` when code may put more behind it than the expression shows. */
 type PathText = { path: string; isRead: boolean; isPart: boolean };
@@ -296,6 +296,11 @@ export function createPathGuesser({ s, isParameter, read, bases }: Options) {
     return [];
   };
 
+  const endsInPath = (pieces: readonly Piece[]) => {
+    const last = pieces.flatMap((piece) => ("tokens" in piece ? [piece.tokens] : [])).at(-1) ?? [];
+    return last.some((token) => isWord(token) && PATH_NAME.test(token.text));
+  };
+
   /** The paths that a base nobody names gives a request whose own part is `rest`, `/${id}` or a bare `id`. */
   const guessFromBases = (
     pieces: readonly Piece[],
@@ -305,9 +310,7 @@ export function createPathGuesser({ s, isParameter, read, bases }: Options) {
   ): string[] => {
     const [behind = isRequest && rest === PARAMETER_HOLE ? `/${rest}` : undefined] =
       /(?:\/\{=?\})+$/.exec(rest) ?? [];
-    const last = pieces.flatMap((piece) => ("tokens" in piece ? [piece.tokens] : [])).at(-1) ?? [];
-    const isPath = last.some((token) => isWord(token) && PATH_NAME.test(token.text));
-    if (behind === undefined || !behind.includes(PARAMETER_HOLE) || isPath) return [];
+    if (behind === undefined || !behind.includes(PARAMETER_HOLE) || endsInPath(pieces)) return [];
     if (JOINS.test(findDeclaration(s, at)?.name ?? "")) return [];
     return bases.map((base) => base + behind);
   };
@@ -337,6 +340,7 @@ export function createPathGuesser({ s, isParameter, read, bases }: Options) {
     const rest = readRest(pieces, start);
     const paths = guessFromBases(pieces, rest, isRequest, start);
     if (paths.length > 0) return { paths };
-    return rest.includes(PARAMETER_HOLE) ? { paths, isHandedIn: true } : { paths, isUnknown: true };
+    if (!rest.includes(PARAMETER_HOLE)) return { paths, isUnknown: true };
+    return { paths, handedIn: endsInPath(pieces) ? "path" : "value" };
   };
 }

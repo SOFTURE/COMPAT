@@ -497,6 +497,8 @@ type OperationRead = {
   /** Indexes of the string tokens the operations were read from. */
   read: Set<number>;
   unreadUrls: UnreadUrl[];
+  /** Whether one of them stands in a request of its own, not in a function that gets its path. */
+  isIncomplete: boolean;
   /** Indexes of the name tokens of the functions the operations were read from. */
   declared: Set<number>;
   /** These functions: inside one its name is a parameter (`createPet = (createPet: CreatePet) => ...`) or a recursion. */
@@ -554,17 +556,18 @@ function readOperations(s: Scan): OperationRead {
   s.tokens.forEach(({ kind, text }, index) => {
     // A key of the openapi-typescript `paths`.
     const isKey = isPunctuation(s.tokens[index + 1], ":") && isPunctuation(s.tokens[index + 2], "{");
-    if (kind === "string" && isKey && text.startsWith("/") && !read.has(index)) unread.push(index);
+    if (kind === "string" && isKey && text.startsWith("/") && !read.has(index)) unread.set(index, false);
   });
   operations.sort((a, b) => a.line - b.line);
-  const unreadUrls = unread
+  const unreadUrls = [...unread.keys()]
     .sort((a, b) => a - b)
     .map((index) => {
       const { text, line } = s.tokens[index] as Token;
       // biome-ignore lint/suspicious/noTemplateCurlyInString: a hole is written as in the text of the token.
       return { text: text.replaceAll(CONSTANT_HOLE, "${}"), line };
     });
-  return { operations: operations.map(toPlainPath), read, unreadUrls, declared, functions };
+  const isIncomplete = [...unread.values()].includes(false);
+  return { operations: operations.map(toPlainPath), read, unreadUrls, isIncomplete, declared, functions };
 }
 
 /** A call and the argument that may be its URL; `isHelper` for one that hands it to another call. */
@@ -661,12 +664,19 @@ const isJoin = (s: Scan, index: number) =>
 
 /**
  * Adds an operation that `isPossible` for every path that a request may ask for without showing it (see
- * `createPathGuesser`), and gives the strings of requests that show no path at all.
+ * `createPathGuesser`), and gives the strings of requests that show no path at all, each with whether a caller of the
+ * function around it writes the path.
  */
 function addPossibleOperations(
   s: Scan,
-  { operations, read, declared, functions, bare }: Omit<OperationRead, "unreadUrls"> & { bare: number[] },
-): number[] {
+  {
+    operations,
+    read,
+    declared,
+    functions,
+    bare,
+  }: Omit<OperationRead, "unreadUrls" | "isIncomplete"> & { bare: number[] },
+): Map<number, boolean> {
   const clients = findHttpClients(s);
   const calls = findUrlCalls(s, clients);
   const guess = createPathGuesser({
@@ -702,11 +712,11 @@ function addPossibleOperations(
   for (const { open, isHelper, start, end } of calls) {
     if (isPunctuation(s.tokens[start], "{")) continue;
     const isRequest = isClientRequest(s, open, clients);
-    const { paths, isHandedIn, isUnknown } = guess(start, end, { isRequest, isHelper });
+    const { paths, handedIn, isUnknown } = guess(start, end, { isRequest, isHelper });
     add(start, paths, isHelper ? "*" : undefined);
     const to = readCalleeName(s, open) ?? "";
     if (isUnknown) unknown.add(to);
-    if (isHandedIn) handedOn.push({ from: findDeclaration(s, open)?.name ?? "", to });
+    if (handedIn !== undefined) handedOn.push({ from: findDeclaration(s, open)?.name ?? "", to });
   }
   for (const name of unknown) for (const { from, to } of handedOn) if (from === name) unknown.add(to);
   const places = new Set(bare);
@@ -718,14 +728,15 @@ function addPossibleOperations(
     if (isKey && isPunctuation(s.tokens[(s.block[index] ?? -1) - 1], "(")) places.add(index + 2);
   });
   const unread = findUnreadStrings(s, read, calls);
-  const unreadable: number[] = [];
+  const unreadable = new Map<number, boolean>();
   for (const index of [...places, ...unread]) {
     const { start, end } = findExpression(s, index);
-    const { paths, isUnknown, isHandedIn } = guess(start, end);
+    const { paths, isUnknown, handedIn } = guess(start, end);
     add(start, paths);
     const isSlash = !isJoin(s, index - 2);
-    const isShown = !isHandedIn || !isSlash || getsPaths(s, findDeclaration(s, index)?.name ?? "", unknown);
-    if (unread.has(index) && (isUnknown || !isShown)) unreadable.push(index);
+    const isShown =
+      handedIn === undefined || !isSlash || getsPaths(s, findDeclaration(s, index)?.name ?? "", unknown);
+    if (unread.has(index) && (isUnknown || !isShown)) unreadable.set(index, handedIn === "path");
   }
   return unreadable;
 }
@@ -1502,15 +1513,16 @@ function withoutTypes(s: Scan): Scan {
   return scanTokens(kept);
 }
 
-/** The scan of a file whose exports a client passes on, and every operation that some code in it may request. */
-export function readPassedOnFile(text: string): { s: Scan; operations: ClientOperation[] } {
+/**
+ * The scan of a file whose exports a client passes on, and every operation that some code in it may request; no
+ * operations when a request in it shows no path, so that it may be any. A function that gets its path makes none by itself.
+ */
+export function readPassedOnFile(text: string): { s: Scan; operations: ClientOperation[] | undefined } {
   const { s, doubtLine } = scanSource(text);
-  const code = markConstantHoles(doubtLine === undefined ? withoutTypes(s) : s);
-  const read = readOperations(code);
-  const unread = read.unreadUrls.map(
-    ({ text: url, line }): ClientOperation => ({ method: "*", path: normalizePath(`/${url}`), line }),
+  const { operations, isIncomplete } = readOperations(
+    markConstantHoles(doubtLine === undefined ? withoutTypes(s) : s),
   );
-  return { s, operations: [...read.operations, ...unread] };
+  return { s, operations: isIncomplete ? undefined : operations };
 }
 
 const WORD = /(?<![\w$\u00c0-\uffff])[A-Za-z_$\u00c0-\uffff][\w$\u00c0-\uffff]*/g;

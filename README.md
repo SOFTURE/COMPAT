@@ -635,8 +635,8 @@ Paths are compared from their end, so a client may leave out or add a prefix, bu
 replace: `/backend/pets` does not count for `/api/pets` (keep `/backend` in the base URL).
 A file whose exports the generated client passes on (`export * from "./pets"`, also by an alias or by an import that it
 exports) is not read as a client of its own, unless the configuration names it: an operation that code in it may request
-is never "not called" and keeps its class, and the message and a note name the file. When the file is not there, that
-goes for every operation. `export type` and the types in the file count for nothing.
+is never "not called" and keeps its class, and the message and a note name the file. When the file is not there, or a request in it
+shows no path, that goes for every operation. `export type` and the types in the file count for nothing.
 It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent,
 yields no operation, a request whose URL shows no path at all (`axios.get(PETS + "/" + id)` with `PETS` of another file), or
 `sources` that match no file fail the layer and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever

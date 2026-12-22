@@ -32,7 +32,7 @@ const PROPERTY_RULES: Record<string, "required" | "not-nullable"> = {
 
 const MAX_EVIDENCE = 10;
 
-/** A file whose exports the generated client passes on; one that is not there has no operations to tell. */
+/** A file whose exports the generated client passes on; without operations it may request any. */
 export type PassedOnFile = { path: string; operations?: ClientOperation[] };
 
 /** What one client ref calls, read from its generated client. */

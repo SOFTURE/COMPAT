@@ -221,7 +221,8 @@ const SCRIPT_OR_COMPONENT = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 
 /**
  * The files whose exports the client passes on, directly or through others, with the operations that code in them may
- * request. A file that is not there may request any; one that requests nothing is left out.
+ * request. A file that is not there, or that
+ * makes a request without a path the reader can tell, may request any; one that requests nothing is left out.
  */
 async function readPassedOnFiles(
   tree: RefTree,
@@ -247,7 +248,8 @@ async function readPassedOnFiles(
       const read = await tree.readFile(module);
       if (!read.ok) return read;
       const { s, operations } = readPassedOnFile(read.value ?? "");
-      if (operations.length > 0) files.push({ path: module, operations });
+      if (operations === undefined) files.push({ path: module });
+      else if (operations.length > 0) files.push({ path: module, operations });
       pending.push(...readPassedOnModules(s).map((next) => ({ from: module, specifier: next })));
     }
   }
