@@ -582,6 +582,22 @@ describe("readSeedStatements: dynamic SQL and bulk loads", () => {
     expect(statements).toHaveLength(2);
   });
 
+  it("reads the writes that psql runs from the rows of a query, and the statement after it", () => {
+    const sql = [
+      "SELECT 'CREATE ROLE app' WHERE NOT EXISTS (SELECT FROM pg_roles) \\gexec",
+      "SELECT 'DELETE FROM roles' WHERE EXISTS (SELECT FROM roles) \\gexec",
+      "SELECT format('DELETE FROM %I', tablename) FROM pg_tables \\gexec",
+      "TRUNCATE roles;",
+      "DELETE FROM jobs RETURNING 'CREATE ROLE a' \\gexec",
+    ].join("\n");
+    expect(readSeedStatements(sql, "postgres")).toMatchObject([
+      { kind: "delete", table: { display: "roles" }, line: 2 },
+      { kind: "unknown-write", line: 3 },
+      { kind: "truncate", table: { display: "roles" }, line: 4 },
+      { kind: "delete", table: { display: "jobs" }, line: 5 },
+    ]);
+  });
+
   it("reports nested SQL beyond the nesting limit instead of dropping it", () => {
     const wrap = (sql: string) => `EXEC(N'${sql.replaceAll("'", "''")}')`;
     const nested = wrap(wrap(wrap(wrap("DELETE FROM t"))));

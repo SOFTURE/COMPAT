@@ -1,4 +1,4 @@
-import { type DynamicSql, findDynamicSql, skipQuoted } from "../../sql/dynamic-sql.js";
+import { type DynamicSql, findDynamicSql, readQueriedSql, skipQuoted } from "../../sql/dynamic-sql.js";
 import {
   IDENTIFIER_PATTERN,
   NAME_PATTERN,
@@ -668,7 +668,9 @@ function readDoBlock(reader: Reader, piece: Piece, doBlock: RegExpExecArray): vo
 
 function readSequence(reader: Reader, text: string, firstLine: number): void {
   for (const statement of splitStatements(text, reader.dialect)) {
-    readPiece(reader, { sql: statement.sql, line: firstLine + statement.line - 1 });
+    const piece = { sql: statement.sql, line: firstLine + statement.line - 1 };
+    readPiece(reader, piece);
+    if (statement.runsResult) readDynamicSql(reader, piece, readQueriedSql(piece.sql, reader.dialect), null);
   }
 }
 

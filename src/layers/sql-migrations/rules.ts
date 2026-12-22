@@ -1,5 +1,5 @@
 import type { FindingClass } from "../../model/finding.js";
-import { type DynamicSql, findDynamicSql, sketchDynamicSql } from "../../sql/dynamic-sql.js";
+import { type DynamicSql, findDynamicSql, readQueriedSql, sketchDynamicSql } from "../../sql/dynamic-sql.js";
 import {
   IDENTIFIER_PATTERN,
   isSessionName,
@@ -11,6 +11,7 @@ import {
   unquoteIdentifier,
 } from "../../sql/identifiers.js";
 import {
+  blankParentheses,
   findClosingParen,
   maskComments,
   maskLiterals,
@@ -141,6 +142,8 @@ type MatchContext = {
   existenceChecks?: ExistenceChecks;
   /** Whether the statement comes from inside another one (a `DO` body); only there Postgres `EXECUTE` runs text. */
   isNested?: boolean;
+  /** Whether psql runs the rows of the statement as SQL (`\gexec`). */
+  runsResult?: boolean;
 };
 
 const NAME = NAME_PATTERN;
@@ -268,18 +271,6 @@ function unreadableName(subject: string, table: SqlName | null = null): RuleMatc
     statement,
     `${statement} with a name that cannot be read: check by hand what it does to the schema and the data`,
   );
-}
-
-/** The text with everything inside parentheses blanked, the outer parentheses kept. */
-function blankParentheses(text: string): string {
-  let depth = 0;
-  let blanked = "";
-  for (const char of text) {
-    if (char === ")") depth -= 1;
-    blanked += depth > 0 ? " ".repeat(char.length) : char;
-    if (char === "(") depth += 1;
-  }
-  return blanked;
 }
 
 /** The lowercase type name that a column definition starts with, however it is quoted: `[sys].[timestamp]` gives `timestamp`. */
@@ -965,7 +956,8 @@ function matchDynamicSql(dynamic: DynamicSql, dialect: SqlDialect, context: Matc
   const sketch = sketchDynamicSql(dynamic.text, dialect);
   const statements = sketch === null ? [] : splitStatements(sketch, dialect);
   const isKnown = (sql: string) =>
-    HARMLESS_DYNAMIC_SQL.test(sql) || matchStatement(sql, dialect, { ...context, isNested: true }).length > 0;
+    HARMLESS_DYNAMIC_SQL.test(sql) ||
+    matchStatement(sql, dialect, { ...context, isNested: true, runsResult: false }).length > 0;
   const known = statements.filter(({ sql }) => isKnown(sql));
   if (sketch === null || known.length === 0) return [UNREADABLE_SQL];
   const nested: StatementMatch = { kind: "nested", sql: sketch, offset: null };
@@ -977,6 +969,10 @@ function matchDynamicSql(dynamic: DynamicSql, dialect: SqlDialect, context: Matc
  * more matches; a statement no rule knows returns none.
  */
 export function matchStatement(sql: string, dialect: SqlDialect, context: MatchContext): StatementMatch[] {
+  if (context.runsResult) {
+    const itself = matchStatement(sql, dialect, { ...context, runsResult: false });
+    return [...itself, ...matchDynamicSql(readQueriedSql(sql, dialect), dialect, context)];
+  }
   const identityInsert = IDENTITY_INSERT.exec(sql);
   if (identityInsert) {
     const table = parseName(identityInsert[1] as string, dialect);

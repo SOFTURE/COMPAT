@@ -213,6 +213,33 @@ describe("classifyMigrations", () => {
     ]);
   });
 
+  it.each(["\\g", "\\gx", "\\gset", "\\gset next_", "\n\\gexec"])(
+    "reports the statement after a query that psql sends with %j",
+    (send) => {
+      const sql = `SELECT 'CREATE ROLE app' AS a WHERE NOT EXISTS (SELECT FROM pg_roles)${send}\nALTER TABLE users\n  DROP COLUMN email;`;
+      const [finding, ...others] = classify([migration("0002", sql)]);
+      expect(finding?.finding).toMatchObject({ id: "drop-column", subject: "0002: users.email" });
+      expect(finding?.finding.evidence[0]?.line).toBe(sql.split("\n").length - 1);
+      expect(others).toEqual([]);
+    },
+  );
+
+  it("reads the statements that psql runs from the rows of a query", () => {
+    const sql = [
+      "SELECT 'DROP TABLE legacy' WHERE EXISTS (SELECT FROM pg_tables WHERE tablename = 'legacy') \\gexec",
+      "WITH t AS (SELECT 1) SELECT 'ALTER TABLE ' || tablename || ' DROP COLUMN note' FROM pg_tables \\gexec",
+      "SELECT statement FROM pending_changes \\gexec",
+      "WITH d AS (DELETE FROM jobs RETURNING id) SELECT 'DROP TABLE job_' || id FROM d \\gexec",
+    ].join("\n");
+    expect(summary(classify([migration("0002", sql)]))).toEqual([
+      "drop-table breaking 0002: legacy",
+      "drop-column breaking 0002: dynamic_part.note",
+      "unreadable-sql needs-action 0002: dynamic SQL",
+      "delete-data needs-action 0002: jobs",
+      "drop-table breaking 0002: job_dynamic_part",
+    ]);
+  });
+
   it("reads DbUp's $schema$ qualifier in Postgres as a name, not as a dollar quote", () => {
     const sql = [
       "ALTER TABLE $schema$.users DROP COLUMN legacy;",
