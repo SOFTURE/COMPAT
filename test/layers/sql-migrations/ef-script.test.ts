@@ -79,4 +79,31 @@ describe("parseEfScript", () => {
       [appended.split(";")[0], line],
     ]);
   });
+
+  it("returns a SQL Server block appended after the last guard as unguarded", () => {
+    const text = `${fixture("ef-sqlserver/base.sql")}\nIF EXISTS (SELECT 1 FROM [Orders])\nBEGIN\n    DROP TABLE [Orders];\nEND;\nGO\n`;
+    const parsed = parseEfScript(text, "sqlserver", HISTORY);
+    const original = parseEfScript(fixture("ef-sqlserver/base.sql"), "sqlserver", HISTORY);
+    if (!parsed.ok || !original.ok) throw new Error("the script was not read");
+    expect(parsed.value.migrations).toEqual(original.value.migrations);
+    expect(parsed.value.unguarded.map((statement) => statement.sql)).toEqual([
+      "IF EXISTS (SELECT 1 FROM [Orders])\nBEGIN\n    DROP TABLE [Orders]",
+    ]);
+  });
+
+  it("keeps a guarded SQL Server block whole when a string in it has a GO line", () => {
+    const guard =
+      "IF NOT EXISTS (\n SELECT * FROM [__EFMigrationsHistory]\n WHERE [MigrationId] = N'1'\n)\nBEGIN\n";
+    const parsed = parseEfScript(
+      `${guard}INSERT INTO [T] ([N]) VALUES ('a\nGO\nb');\nDROP TABLE [X];\nEND;\nGO\n`,
+      "sqlserver",
+      HISTORY,
+    );
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.value.migrations[0]?.statements.map((statement) => statement.sql)).toEqual([
+      "INSERT INTO [T] ([N]) VALUES ('a\nGO\nb')",
+      "DROP TABLE [X]",
+    ]);
+    expect(parsed.value.unguarded).toEqual([]);
+  });
 });

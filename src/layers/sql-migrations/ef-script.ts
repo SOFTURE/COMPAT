@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "../../result.js";
 import {
   createLineIndex,
+  findGoLines,
   maskComments,
   type SqlDialect,
   type SqlStatement,
@@ -30,7 +31,7 @@ function createGuardPattern(dialect: SqlDialect, historyTable: string): RegExp {
 
 type FindBlockEndOptions = { masked: string; start: number; limit: number; dialect: SqlDialect };
 
-/** Where a guarded block ends: the last `END IF` (Npgsql) or `END` (SqlServer) before the next guard. */
+/** Where a guarded block ends: the last `END IF` (Npgsql) or `END` (SqlServer) before `limit`. */
 function findBlockEnd({ masked, start, limit, dialect }: FindBlockEndOptions): number {
   const terminator = dialect === "postgres" ? /\bEND\s+IF\b/gi : /\bEND\b/gi;
   let end = -1;
@@ -80,10 +81,14 @@ export function parseEfScript(text: string, dialect: SqlDialect, historyTable: s
   const migrations = new Map<string, SqlStatement[]>();
   const gaps: [number, number][] = [];
   let gapStart = 0;
+  // EF ends every guarded batch with `GO`; an `END` after it belongs to SQL that somebody appended.
+  const goLines = dialect === "sqlserver" ? findGoLines(masked) : [];
+  let nextGo = 0;
   guards.forEach((guard, index) => {
     const id = guard[1] as string;
     const bodyStart = guard.index + guard[0].length;
-    const limit = guards[index + 1]?.index ?? masked.length;
+    while (nextGo < goLines.length && (goLines[nextGo]?.[0] ?? 0) < bodyStart) nextGo += 1;
+    const limit = Math.min(guards[index + 1]?.index ?? masked.length, goLines[nextGo]?.[0] ?? masked.length);
     const bodyEnd = findBlockEnd({ masked, start: bodyStart, limit, dialect });
     const statements = splitRegion(bodyStart, bodyEnd).filter((statement) => !isBookkeeping(statement));
     migrations.set(id, [...(migrations.get(id) ?? []), ...statements]);
