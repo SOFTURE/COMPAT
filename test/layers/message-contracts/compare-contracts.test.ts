@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildContractIndex,
   type ContractIndex,
-  compareContracts,
-} from "../../../src/layers/message-contracts/compare-contracts.js";
+} from "../../../src/layers/message-contracts/build-contract-index.js";
+import { compareContracts } from "../../../src/layers/message-contracts/compare-contracts.js";
 import { parseContracts } from "../../../src/layers/message-contracts/parse-contracts.js";
 
 /** One index from `path -> C# text`, all in the source `internal`. */

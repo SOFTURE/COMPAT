@@ -3,7 +3,7 @@ import { ok, type Result } from "../../result.js";
 import { stripComments } from "../config/comments.js";
 import { CSHARP_NAME, CSHARP_NAME_PART } from "../persisted-enums/tokenize.js";
 import { createLineLocator } from "../text.js";
-import type { Site } from "./compare-contracts.js";
+import type { Site } from "./build-contract-index.js";
 
 /** Generic broker APIs whose type arguments name messages: MassTransit's consumers, contexts and clients. */
 export const BROKER_GENERIC = /\b(IConsumer|ConsumeContext|IRequestClient|Publish|Send)\s*</g;

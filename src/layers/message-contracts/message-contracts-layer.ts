@@ -7,13 +7,12 @@ import { createLineLocator } from "../text.js";
 import { findBrokerUsage, type MessageUsage } from "./broker-usage.js";
 import {
   buildContractIndex,
-  type ContractChange,
   type ContractIndex,
-  compareContracts,
   type LocatedEnum,
   type LocatedType,
   type Site,
-} from "./compare-contracts.js";
+} from "./build-contract-index.js";
+import { type ContractChange, compareContracts } from "./compare-contracts.js";
 import { type ComposedQueueNames, composeQueueParts, type QueueNames } from "./compose-queues.js";
 import {
   type AcceptEntry,

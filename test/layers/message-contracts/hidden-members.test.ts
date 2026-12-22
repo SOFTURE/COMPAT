@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildContractIndex,
-  compareContracts,
-} from "../../../src/layers/message-contracts/compare-contracts.js";
+import { buildContractIndex } from "../../../src/layers/message-contracts/build-contract-index.js";
+import { compareContracts } from "../../../src/layers/message-contracts/compare-contracts.js";
 import { parseContracts } from "../../../src/layers/message-contracts/parse-contracts.js";
 
 function index(text: string) {
