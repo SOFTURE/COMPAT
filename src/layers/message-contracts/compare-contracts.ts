@@ -5,6 +5,7 @@ import { CSHARP_NAME, CSHARP_NAME_PART } from "../persisted-enums/tokenize.js";
 import {
   type ContractIndex,
   createNameFiller,
+  getDefaultEntityName,
   getWireKey,
   type LocatedType,
   type Site,
@@ -387,7 +388,7 @@ function compareType(
     base: { path: old.path, line: old.type.line },
     revision: { path: current.path, line: current.type.line },
   };
-  if (old.type.entityName !== current.type.entityName) {
+  if (!isSameEntityName(old, current)) {
     changes.push({
       id: "message-entity-name-changed",
       class: "breaking",
@@ -511,6 +512,11 @@ function compareType(
   }
   return changes;
 }
+
+/** Whether both publish to one exchange; `[EntityName]` may also write out the name a type has without it. */
+const isSameEntityName = ({ type: old }: LocatedType, { type: current }: LocatedType) =>
+  old.entityName === current.entityName ||
+  (old.entityName ?? getDefaultEntityName(old)) === (current.entityName ?? getDefaultEntityName(current));
 
 /** Whether a base type is one of these; one the sources declare is written with its namespace. */
 const isSystemInterface = (baseType: string) => SYSTEM_INTERFACES.has(baseType.replace(/<.*$/, ""));

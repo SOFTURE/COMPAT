@@ -1387,7 +1387,9 @@ failed, the layer fails without consumer findings and names the consumer source,
 `queueFrom`, an endpoint rename reports every consumer of an existing message as `message-consumer-moved`.
 
 What counts: every public, non-static `class`, `record`, `record struct`, `struct` and `interface` (nested ones too),
-identified by its full name (`Namespace.Outer+Inner`, generic arity as `` `1 ``) or its `[MessageUrn]`. Its wire
+identified by its message URN: the one its full name gives (`Acme.Orders:Outer+Placed` for `Acme.Orders.Outer+Placed`,
+generic arity as `` `1 ``) or its `[MessageUrn]`, with or without `useDefaultPrefix` and a leading `urn:message:`. So a
+type that moves to another namespace with `[MessageUrn("Acme.Orders:Placed")]` keeps its identity. Its wire
 properties are the public instance properties with a public getter and the positional parameters of a record; fields,
 static and computed (`=>`) properties, methods and `[JsonIgnore]` members are not. `[JsonPropertyName]` sets the wire
 name; names are compared case-insensitively. Properties of base types declared in the sources are inherited, but for a
@@ -1409,7 +1411,7 @@ as the other ref tells which one it is. Public enums follow the [`persisted-enum
 | `message-added` | `safe`; `needs-action` when one project publishes it and another consumes it (see below) |
 | `message-removed` | `needs-action`: drain its queues before the deploy |
 | `message-renamed` | `breaking`: a new full name or namespace changes the message URN; paired by simple name, else by an identical wire shape |
-| `message-entity-name-changed` | `breaking`: `[EntityName]` changed, the builds publish to different exchanges |
+| `message-entity-name-changed` | `breaking`: `[EntityName]` changed, the builds publish to different exchanges; not when it only writes out the exchange RabbitMQ gets without it (`Acme.Orders:Placed`) |
 | `message-base-added` | `safe` |
 | `message-base-removed` | `breaking`: consumers of the base type or interface stop receiving it; not when the message still derives from it through another type of the sources, and not for `IEquatable<T>`, `IComparable`, `ICloneable`, `IFormattable`, `IDisposable` and `IAsyncDisposable` of .NET |
 | `message-property-added` | `safe` when nullable (`T?`) or initialized (`= null!` and `= default` do not count); `rollback-risk` otherwise; `breaking` when `required` or `[JsonRequired]` |
