@@ -953,7 +953,9 @@ longer has, like a `MERGE` that deletes missing rows.
 Dynamic SQL with a literal body (`EXEC(N'...')`, `EXEC sp_executesql N'...'`, `EXECUTE '...'` inside a `DO` body)
 is unwrapped and its statements are compared like any other, with the lines of the outer file. Dynamic SQL without a
 literal body (`EXEC(@sql)`, `EXECUTE format(...)`, concatenation), `COPY ... FROM` and `BULK INSERT` are reported as
-`unreadable-write`. psql's `\copy` is a client command and is not read, and files that a seed includes (`\i`, `:r`) are
+`unreadable-write`. A write is compared with the common table expressions before it. Rows that reach it another way are
+not: through a T-SQL variable (`DECLARE @json nvarchar(max) = N'...'`), or a temporary table filled by `SELECT ... INTO` or
+`CREATE TABLE ... AS`. psql's `\copy` is a client command and is not read, and files that a seed includes (`\i`, `:r`) are
 compared only when `files` lists them.
 
 When [`persisted-enums`](#persisted-enums) runs too, a `row-added` or `row-changed` finding whose rows write a string

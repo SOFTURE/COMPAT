@@ -118,6 +118,7 @@ const ELSIF = /^ELS(?:E\s+)?IF\b/i;
 const IF_NOT_EXISTS = /^IF\s+NOT\s+EXISTS\s*\(/i;
 const LOOP_OPENER = /^(?:WHILE|FOR|FOREACH|LOOP)\b/i;
 const WRITE_WORD = /\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE)\b/i;
+const WRITE_START = /^(?:INSERT|UPDATE|DELETE|MERGE)\b/i;
 const NOT_A_WRITE = /^(?:GRANT|REVOKE|CREATE|ALTER|DROP|COMMENT|EXPLAIN)\b/i;
 /** Dynamic SQL that writes no rows, provided that no word of a write stands in its literals. */
 const HARMLESS_DYNAMIC_SQL =
@@ -549,6 +550,12 @@ function readPieceHead(reader: Reader, { piece, inlineGuard }: GuardedPiece): Gu
     if (WHOLE_BATCH_STATEMENT.test(sql)) return null;
     const next = findNextTsqlStatement(sql);
     if (next !== -1) {
+      const end = findCteWriteEnd(sql, next);
+      if (end !== -1) {
+        const whole = { sql: sql.slice(0, end).trimEnd(), line: piece.line };
+        readCteWrite(reader, { whole, writeStart: next, guard: inlineGuard ?? getGuard(reader) });
+        return continueAfter(end);
+      }
       readPiece(reader, { sql: sql.slice(0, next).trimEnd(), line: piece.line }, inlineGuard);
       return continueAfter(next);
     }
@@ -574,6 +581,32 @@ function readPieceHead(reader: Reader, { piece, inlineGuard }: GuardedPiece): Gu
     pushUnknownWrite(reader, piece);
   }
   return null;
+}
+
+/**
+ * Where the statement ends that starts with T-SQL common table expressions and whose own write starts a line, at
+ * `writeStart`; -1 when `sql` is not such a statement (`WITH a AS (...) SELECT ...` before another one).
+ */
+function findCteWriteEnd(sql: string, writeStart: number): number {
+  if (!/^WITH\b/i.test(sql) || !WRITE_START.test(sql.slice(writeStart, writeStart + 10))) return -1;
+  // The queries of the expressions stand in parentheses, so a `SELECT` outside them is the statement itself.
+  if (findTopLevelWord(sql.slice(0, writeStart), /^SELECT\b/i, "sqlserver") !== -1) return -1;
+  const next = findNextTsqlStatement(sql, writeStart + 1);
+  return next === -1 ? sql.length : next;
+}
+
+type CteWrite = { whole: Piece; writeStart: number; guard: string | null };
+
+/** Reads the write after common table expressions; its text holds them, because they may hold the rows it writes. */
+function readCteWrite(reader: Reader, { whole, writeStart, guard }: CteWrite): void {
+  const write = readWrite({ ...whole, sql: whole.sql.slice(writeStart) }, guard, reader.dialect);
+  if (write === null || write.kind === "rows" || write.kind === "unknown-write")
+    pushUnknownWrite(reader, whole);
+  else {
+    const text = normalizeSql(whole.sql, reader.dialect);
+    const isGuarded = write.kind === "insert-query" && guard !== null;
+    reader.out.push({ ...write, text: isGuarded ? `IF NOT EXISTS ${guard} ${text}` : text });
+  }
 }
 
 function pushUnknownWrite(reader: Reader, piece: Piece): void {
