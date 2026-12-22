@@ -34,6 +34,8 @@ const NON_NULLISH_BASES = new Set([
 /** Member calls whose result the reader does not follow. */
 const UNFOLLOWED_CALLS = new Set(["transform", "pipe", "catch", "or", "and", "promise"]);
 
+const VARIABLES = new Set(["const", "let", "var"]);
+
 /** A schema `const`: its own `z.object` members, or another schema `const` it only refines. */
 type SchemaDefinition = { kind: "object"; members: SchemaMember[] } | { kind: "derived"; from: string };
 
@@ -47,13 +49,13 @@ type SchemaDefinition = { kind: "object"; members: SchemaMember[] } | { kind: "d
 export function readZodTypes(scans: readonly Scan[]): Map<string, Map<string, TypeMember>> {
   const definitions = new Map<string, SchemaDefinition | undefined>();
   for (const s of scans) {
-    for (let index = 0; index < s.tokens.length - 3; index++) {
-      if (!isIdentifier(s.tokens[index], "const") || !isIdentifier(s.tokens[index + 1])) continue;
-      if (!isPunctuation(s.tokens[index + 2], "=")) continue;
+    for (let index = 0; index < s.tokens.length - 1; index++) {
+      if (!VARIABLES.has(s.tokens[index]?.text ?? "") || !isIdentifier(s.tokens[index + 1])) continue;
       const name = (s.tokens[index + 1] as Token).text;
-      const definition = readSchemaDefinition(s, index + 3);
-      if (definition === undefined) continue;
-      definitions.set(name, definitions.has(name) ? undefined : definition);
+      const isRead = isIdentifier(s.tokens[index], "const") && isPunctuation(s.tokens[index + 2], "=");
+      // Any second variable of the name, readable or not, leaves open which one `typeof` means.
+      const isSecond = definitions.has(name);
+      definitions.set(name, isRead && !isSecond ? readSchemaDefinition(s, index + 3) : undefined);
     }
   }
   const schemas = new Map<string, SchemaMember[] | undefined>();
