@@ -216,7 +216,10 @@ characters is left alone). Any other secret a command prints stays as printed, s
 Outputs: `exit-code` (0 passed, 1 gate failed, 2 could not run), `report` (path of the Markdown report) and
 `json-report` (path of the JSON report from the same run). The step
 fails when the gate fails, after the summary and the comment are written. Without `pull-requests: write` (for example
-on a pull request from a fork) the comment is skipped with a warning and the summary still has the report.
+on a pull request from a fork) the comment is skipped with a warning and the summary still has the report. The
+comment that gets updated is the one a bot, or the owner, a member or a collaborator of the repository, wrote for
+that `comment-key`; a comment of anyone else is never taken for it. A report longer than a comment allows is cut and
+ends with a link to the job summary.
 
 Without the action, run the CLI yourself. The check needs both refs in the clone, so fetch the full history (or at
 least the production tag):
