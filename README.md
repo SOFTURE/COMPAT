@@ -689,13 +689,17 @@ dropped and that statement is added as evidence.
 stale number in an `accept` reason. It runs once per source, in the repository's working directory (not a
 checked-out ref), and only when an `insert-explicit-id` finding with integer ids exists. `COMPAT_TABLES` holds the
 tables, one per line as the report shows them (`dictionaries.PetBreeds`); the command prints `table<TAB>maxId`
-lines, an empty or `NULL` max meaning an empty table. Nothing else from the output is kept or printed.
+lines, `NULL` meaning an empty table. An empty max is ignored, because a failed query prints one too: make the script
+print `NULL` and exit non-zero when the query fails. Nothing else from the output is kept or printed.
 
 ```sh
 #!/usr/bin/env bash
 # scripts/prod-max-ids.sh
+set -euo pipefail
 while read -r table; do
-  printf '%s\t%s\n' "$table" "$(psql "$PROD_READONLY_URL" -At -c "SELECT max(\"Id\") FROM $table")"
+  quoted=\"${table//./'"."'}\"
+  max=$(psql "$PROD_READONLY_URL" -v ON_ERROR_STOP=1 -At -c "SELECT coalesce(max(\"Id\")::text, 'NULL') FROM $quoted")
+  printf '%s\t%s\n' "$table" "$max"
 done <<< "$COMPAT_TABLES"
 ```
 

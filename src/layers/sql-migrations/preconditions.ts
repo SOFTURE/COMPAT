@@ -36,8 +36,9 @@ export function getPreconditionTables(classified: ClassifiedFinding[]): string[]
 }
 
 /**
- * Reads `table<TAB>maxId` lines. An empty or `NULL` max means an empty table; blank lines, `#`
- * comments and lines without an integer max are skipped, so nothing else from the output is kept.
+ * Reads `table<TAB>maxId` lines. `NULL` means an empty table. An empty max says nothing (a failed
+ * query prints one too), so it is skipped like blank lines, `#` comments and lines without an
+ * integer max; nothing else from the output is kept.
  */
 export function parsePreconditionsOutput(output: string, dialect: SqlDialect): MaxIds {
   const maxIds: MaxIds = new Map();
@@ -53,7 +54,7 @@ export function parsePreconditionsOutput(output: string, dialect: SqlDialect): M
       continue;
     }
     const { key } = parseName(table, dialect);
-    if (max === "" || max.toLowerCase() === "null") maxIds.set(key, null);
+    if (max.toLowerCase() === "null") maxIds.set(key, null);
     else if (/^-?\d+$/.test(max)) maxIds.set(key, Number(max));
   }
   return maxIds;
