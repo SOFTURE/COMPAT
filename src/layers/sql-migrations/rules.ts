@@ -140,8 +140,9 @@ const ALTER_TABLE = pattern(
 );
 const ALTER_TYPE = pattern(`^ALTER\\s+TYPE\\s+(${NAME})\\s+(ADD|RENAME)\\s+VALUE\\b`);
 const SCHEMA_TRANSFER = pattern(`^ALTER\\s+SCHEMA\\s+${IDENT}\\s+TRANSFER\\s+(?:OBJECT\\s*::\\s*)?(${NAME})`);
+/** `EXEC` is optional for the first statement of a batch. */
 const SP_RENAME = pattern(
-  `^EXEC(?:UTE)?\\s+(?:\\[?sys\\]?\\s*\\.\\s*)?\\[?sp_rename\\]?\\s+(?:@objname\\s*=\\s*)?(${STRING})\\s*,\\s*(?:@newname\\s*=\\s*)?(${STRING})(?:\\s*,\\s*(?:@objtype\\s*=\\s*)?(${STRING}))?`,
+  `^(?:EXEC(?:UTE)?\\s+)?(?:\\[?sys\\]?\\s*\\.\\s*)?\\[?sp_rename\\]?\\s+(?:@objname\\s*=\\s*)?(${STRING})\\s*,\\s*(?:@newname\\s*=\\s*)?(${STRING})(?:\\s*,\\s*(?:@objtype\\s*=\\s*)?(${STRING}))?`,
 );
 const SETVAL = pattern("^(?:SELECT|PERFORM)\\s+(?:pg_catalog\\s*\\.\\s*)?setval\\s*\\(");
 const SERIAL_SEQUENCE = pattern(

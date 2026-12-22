@@ -83,6 +83,12 @@ describe("matchStatement rules", () => {
     ["postgres", 'ALTER TABLE "Pets" RENAME TO "Animals"', ["rename-table breaking Pets"]],
     ["sqlserver", "EXEC sp_rename N'[Pets]', N'Animals', N'OBJECT'", ["rename-table breaking Pets"]],
     ["sqlserver", "EXEC sp_rename N'[Pets]', N'Animals'", ["rename-table breaking Pets"]],
+    ["sqlserver", "sp_rename 'dbo.Orders', 'Purchases'", ["rename-table breaking dbo.Orders"]],
+    [
+      "sqlserver",
+      "sp_rename 'dbo.Orders.Total', 'Sum', 'COLUMN'",
+      ["rename-column breaking dbo.Orders.Total"],
+    ],
     ["sqlserver", "EXEC(@sql)", ["unreadable-sql needs-action dynamic SQL"]],
     ["sqlserver", "EXEC sp_rename N'[PK_Pets]', N'PK_Animals'", []],
     ["sqlserver", "EXEC sp_rename N'[Pets].[MyIndex]', N'Other', N'INDEX'", []],
