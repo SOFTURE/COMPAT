@@ -559,6 +559,21 @@ const endpoints = makeApi([
     expect(refine(`${subject}/photos`)).toBe("safe");
   });
 
+  it.each([
+    ["an axios call", "export const getProduct = (key: number) => axios.get(`/odata/Products(${key})`);"],
+    [
+      "a key of paths",
+      'export interface paths { "/odata/Products({key})": { get: operations["GetProduct"] } }',
+    ],
+  ])("counts an operation on an OData entity as called by %s", (_, client) => {
+    const model = readTypescriptClient(`${client}\nexport const ping = () => axios.get("/api/ping");`);
+    const refine = (subject: string) =>
+      refineFindings([finding({ id: "response-property-removed", subject })], [usage({ model })]).revisions[0]
+        ?.finding.class;
+    expect(refine("GET /odata/Products({key})")).toBe("breaking");
+    expect(refine("GET /odata/Orders({key})")).toBe("safe");
+  });
+
   it("uses sources to tell called functions from generated ones", () => {
     const subject = "POST /api/pets/{petId}/medications";
     const removed = finding({ id: "api-path-removed-without-deprecation", subject });

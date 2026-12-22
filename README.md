@@ -569,9 +569,11 @@ template literals included (`` `/api/pets/${encodeURIComponent(`${petId}`)}` ``)
 colon parameters (`/api/pets/:petId`, as Zodios and ts-rest write them). A hole glued to the end of a path
 (`` `/api/pets${query}` ``, `"/api/pets" + query`) may be a query string, so such a call counts for `/api/pets` too.
 It fails closed: a client ref missing from the clone (fetch tags, `fetch-depth: 0`), a generated client that is absent or
-yields no operation, a URL string (`const url = ...`, `url: ...`) the reader could not turn into an operation, or
-`sources` that match no file fail the layer and refine nothing. A path whose HTTP method cannot be read counts as
-called with every method.
+yields no operation, a URL string (`const url = ...`, `url: ...`, or a relative one passed to a request, as
+`axios.get("api/pets")`) the reader could not turn into an operation, or `sources` that match no file fail the layer
+and refine nothing. Every string that starts with `/`, also behind a host or a base URL hole, is a path, whatever
+characters it holds (`/odata/Products({key})`). A path whose HTTP method cannot be read counts as called with every
+method.
 
 For a client with `deployedWith: "revision"`, the layer also takes the rollback view. After a rollback the base
 server serves every tab opened since the deploy, so the revision build of the client (its generated client and

@@ -269,6 +269,77 @@ export const ping = () => axios.request({ url: "/api/ping", method: "GET" });
     expect(model.operations.map(({ path }) => path)).toEqual(["/api/ping"]);
   });
 
+  it.each([
+    ["an OData key", "axios.get(`/odata/Products(${key})`, options)", "/odata/products({})"],
+    ["an OData text key", "axios.get(`/odata/Products('${key}')/Tags`)", "/odata/products('{}')/tags"],
+    ["a list, a wildcard and signs", 'axios.get("/api/a,b;c/*/d+e!")', "/api/a,b;c/*/d+e!"],
+    ["letters of any language", 'axios.get("/api/caf\u00e9")', "/api/caf\u00e9"],
+    ["a blank", 'axios.get("/api/my pets")', "/api/my pets"],
+    ["a host", 'axios.get("https://api.test:8080/api/pets")', "/api/pets"],
+    ["a host and a port in holes", "axios.get(`${host}:${port}/api/pets`)", "/api/pets"],
+    ["a scheme and a host in holes", "axios.get(`${scheme}://${host}/api/pets`)", "/api/pets"],
+  ])("reads a path with %s", (_, call, path) => {
+    const model = readTypescriptClient(`export const load = (key: string) => ${call};`);
+    expect(model.operations).toEqual([{ method: "get", path, line: 1, functionName: "load" }]);
+    expect(model.unreadUrls).toEqual([]);
+  });
+
+  it.each([
+    ["a hole", 'axios.get(`${old ? "/api/v1/pets" : route}`)', ["/api/v1/pets"]],
+    [
+      "a hole behind the path",
+      'axios.get(`/api/pets${id ? `/${id}` : ""}`)',
+      ["/api/pets{}", "/api/pets/{}"],
+    ],
+    ["an operand", 'axios.get("/api/pets" + (id ? `/${id}` : ""))', ["/api/pets{}", "/api/pets/{}"]],
+    ["a hole behind a host", 'axios.get(`${base}${old ? "/api/a" : "/api/b"}`)', ["/api/a", "/api/b"]],
+  ])("reads a path that stands in %s", (_, call, paths) => {
+    const model = readTypescriptClient(`export const load = (id?: string) => ${call};`);
+    expect(model.operations.map(({ method, path }) => [method, path])).toEqual(
+      paths.map((path) => ["get", path]),
+    );
+  });
+
+  it.each([
+    'export const BASE_PATH = "https://api.test/v1".replace(/x/, "");',
+    'class Client { constructor(baseUrl?: string) { this.baseUrl = baseUrl ?? "https://api.test/v1"; } }',
+    'const client = createClient({ baseUrl: "https://api.test/v1" });',
+  ])("does not read the base URL of the client as an operation: %s", (client) => {
+    expect(readTypescriptClient(client)).toMatchObject({ operations: [], unreadUrls: [] });
+  });
+
+  it("reads openapi-typescript paths of OData entities", () => {
+    const model = readTypescriptClient(`
+export interface paths {
+  "/odata/Products({key})": { get: operations["GetProduct"]; delete: operations["DeleteProduct"] };
+}`);
+    expect(model.operations.map(({ method, path }) => [method, path])).toEqual([
+      ["get", "/odata/products({})"],
+      ["delete", "/odata/products({})"],
+    ]);
+  });
+
+  it.each([
+    ["a relative path", 'axios.get<Pet>("api/pets/" + id)', "api/pets/"],
+    ["a path glued to a base", "http.delete(`${base}api/pets`)", "${}api/pets"],
+    ["a relative path behind a base", 'fetchJson(base + "api/pets")', "api/pets"],
+    ["a path after the method", 'this.http.request("get", "api/pets")', "api/pets"],
+  ])("reports %s of a request it cannot read", (_, call, text) => {
+    const model = readTypescriptClient(`export const load = (id: string) => ${call};`);
+    expect(model.unreadUrls).toEqual([{ text, line: 1 }]);
+  });
+
+  it.each([
+    [
+      "a media type",
+      'fetch(url, { headers: { Accept: "text/plain" } }).then((r) => r.headers.get("text/plain"))',
+    ],
+    ["the path of a mock handler", 'http.get("*/api/pets", async () => new HttpResponse(null))'],
+    ["a text", 'badRequest("name and/or tag is missing")'],
+  ])("reports no unread URL for %s", (_, call) => {
+    expect(readTypescriptClient(`export const load = () => ${call};`).unreadUrls).toEqual([]);
+  });
+
   it("reports no unread URL for the clients it reads", () => {
     for (const client of [NSWAG, SWAGGIE, ORVAL, AXIOS, OPENAPI_TYPESCRIPT]) {
       expect(readTypescriptClient(client).unreadUrls).toEqual([]);

@@ -30,7 +30,7 @@ export type TypeMember = {
   line: number;
 };
 
-/** A string assigned to a URL variable or key that no operation was read from. */
+/** A string where a request URL stands that no operation was read from. */
 export type UnreadUrl = { text: string; line: number };
 
 export type ClientModel = {
@@ -72,11 +72,22 @@ const MEMBER_MODIFIERS = new Set([
 ]);
 const NOT_A_DECLARATION = new Set(["if", "for", "while", "switch", "catch", "with", "return", "constructor"]);
 const BODY_KEYS = new Set(["body", "data", "json"]);
-const PATH_LITERAL = /^\/[A-Za-z0-9_\-.~/{}$?=&%:@]+$/;
-/** Template holes in front of a path, such as `` `${baseUrl}/api/pets` ``. */
-const LEADING_HOLES = /^(\$\{\})+(?=\/)/;
+/**
+ * A path from its first `/`, in whatever characters the spec writes it (`/odata/Products({key})`): a string that is no
+ * path adds an operation nobody asks about, one that is left out would read as "not called".
+ */
+const PATH_LITERAL = /^\/(?![/*\s])[^\n]+$/;
+/** What stands in front of a path: a host (`https://api.test`, `//${host}`) or template holes (`${host}:${port}`). */
+const LEADING_BASE =
+  /^(?:(?:(?:[a-z][a-z\d+.-]*|\$\{\}):)?\/\/[^\s/?#]+|\$\{\}(?:[:.]?(?:\$\{\}|\d+))*)(?=\/)/i;
 /** Variables and keys that hold a request URL: `const url = ...`, `let url_ = ...`, `{ url: ... }`. */
 const URL_NAME = /^(url|uri|path|endpoint)_?$/i;
+/** Variables that hold the base URL of a client, whose own path is no operation. */
+const BASE_NAME = /base|host|server|origin/i;
+/** Functions that take a request URL besides those named by an HTTP method: `fetch`, `fetchJson`, `request`. */
+const REQUEST_NAME = /^fetch|(?:fetch|request)$/i;
+/** Strings with a `/` in a request that are no URL: a media type, and the `*\/api/pets` of a generated mock handler. */
+const NO_URL = /^(?:\*|(?:application|audio|font|image|message|model|multipart|text|video)\/)|\s/;
 
 function scan(text: string): Scan {
   return scanTokens(tokenize(text, "typescript"));
@@ -155,9 +166,19 @@ function skipGenericBackwards(tokens: Token[], close: number): number {
   return -1;
 }
 
-/** Reads `"/a/" + id + "/b"` starting at a path literal; returns the joined path and the index after it. */
-function readConcatenatedPath(s: Scan, start: number): { path: string; end: number } {
-  let path = readPathText(s.tokens[start]) ?? "";
+type JoinedPath = {
+  path: string;
+  /** Longer paths that a string inside a hole or an operand may give: `/pets/{}` of `` `/pets${id ? `/${id}` : ""}` ``. */
+  alternatives: string[];
+  /** The index after the expression. */
+  end: number;
+};
+
+/** Reads `"/a/" + id + "/b"` starting at a path literal. */
+function readConcatenatedPath(s: Scan, start: number): JoinedPath {
+  const first = s.tokens[start] as Token;
+  const alternatives = readHolePaths(first);
+  let path = readPathText(first) ?? "";
   let index = start + 1;
   while (isPunctuation(s.tokens[index], "+")) {
     index++;
@@ -168,7 +189,7 @@ function readConcatenatedPath(s: Scan, start: number): { path: string; end: numb
       continue;
     }
     // A non-literal operand is a path parameter; skip it up to the next `+` or the end of the expression.
-    path += "{}";
+    const from = index;
     while (index < s.tokens.length) {
       const token = s.tokens[index] as Token;
       if (token.kind === "punctuation") {
@@ -179,17 +200,44 @@ function readConcatenatedPath(s: Scan, start: number): { path: string; end: numb
       }
       index++;
     }
+    for (const part of s.tokens.slice(from, index)) {
+      const inner = readPathText(part);
+      if (inner !== undefined) alternatives.push(path + inner);
+    }
+    path += "{}";
   }
-  return { path, end: index };
+  return { path, alternatives, end: index };
+}
+
+/**
+ * The paths a template literal may stand for besides its own text: a path inside a hole, after the text in front of
+ * that hole (`` `${cached ? "/api/pets" : url}` ``).
+ */
+function readHolePaths(token: Token): string[] {
+  const paths: string[] = [];
+  const positions = [...token.text.matchAll(/\$\{\}/g)].map((match) => match.index);
+  for (const [index, source] of (token.holes ?? []).entries()) {
+    const before = token.text.slice(0, positions[index]);
+    for (const inner of tokenize(source, "typescript")) {
+      const text = readPathText(inner);
+      if (text !== undefined) paths.push(readPath(before + text) ?? text);
+      paths.push(...readHolePaths(inner));
+    }
+  }
+  return paths;
+}
+
+/** The name called by the `(` at `open`, before its type arguments: `get` of `this.http.get<T>(`. */
+function readCalleeName(s: Scan, open: number): string | undefined {
+  let callee = open - 1;
+  if (countClosedAngles(s.tokens[callee]) > 0) callee = skipGenericBackwards(s.tokens, callee) - 1;
+  const token = s.tokens[callee];
+  return token?.kind === "identifier" ? token.text : undefined;
 }
 
 /** `axios.post("/x")`, `client.POST("/x")`, `this.http.get<T>("/x")`: the method named by the callee. */
 function readCalleeMethod(s: Scan, pathIndex: number): HttpMethod | undefined {
-  if (!isPunctuation(s.tokens[pathIndex - 1], "(")) return undefined;
-  let callee = pathIndex - 2;
-  if (countClosedAngles(s.tokens[callee]) > 0) callee = skipGenericBackwards(s.tokens, callee) - 1;
-  const token = s.tokens[callee];
-  return token?.kind === "identifier" ? toMethod(token.text) : undefined;
+  return isPunctuation(s.tokens[pathIndex - 1], "(") ? toMethod(readCalleeName(s, pathIndex - 1)) : undefined;
 }
 
 /** Methods declared under an openapi-typescript `paths` key: `"/x": { get: ...; put?: never }`. */
@@ -253,11 +301,14 @@ function isPathLiteral(token: Token | undefined): boolean {
   return readPathText(token) !== undefined;
 }
 
-/** The path a string token holds, without leading template holes, or `undefined` when it is not a path. */
+/** The path a string token holds, without the host or the template holes in front, or `undefined` when it is not a path. */
 function readPathText(token: Token | undefined): string | undefined {
-  if (token?.kind !== "string") return undefined;
-  const text = token.text.replace(LEADING_HOLES, "");
-  return text.length > 1 && PATH_LITERAL.test(text) ? text : undefined;
+  return token?.kind === "string" ? readPath(token.text) : undefined;
+}
+
+function readPath(text: string): string | undefined {
+  const path = text.replace(LEADING_BASE, "");
+  return path.length > 1 && PATH_LITERAL.test(path) ? path : undefined;
 }
 
 /**
@@ -421,6 +472,15 @@ function readBody(s: Scan, declaration: Declaration): ClientOperation["body"] {
   };
 }
 
+/** Whether the string is the default of a base URL: `baseUrl ?? "https://api.test/v1"`, `BASE_PATH = "https://..."`. */
+function isBaseUrl(s: Scan, index: number): boolean {
+  if (!/^(?:[a-z][a-z\d+.-]*:)?\/\//i.test((s.tokens[index] as Token).text)) return false;
+  let cursor = index - 1;
+  while (["=", ":", "?", "|"].some((operator) => isPunctuation(s.tokens[cursor], operator))) cursor--;
+  const name = s.tokens[cursor];
+  return cursor < index - 1 && name?.kind === "identifier" && BASE_NAME.test(name.text);
+}
+
 type OperationRead = {
   operations: ClientOperation[];
   /** Indexes of the string tokens the operations were read from. */
@@ -437,11 +497,15 @@ function readOperations(s: Scan): OperationRead {
   let consumedUntil = 0;
   for (let index = 0; index < s.tokens.length; index++) {
     const token = s.tokens[index] as Token;
-    if (index < consumedUntil || !isPathLiteral(token)) continue;
-    const concatenated = readConcatenatedPath(s, index);
-    consumedUntil = concatenated.end;
-    for (let part = index; part < concatenated.end; part++) read.add(part);
-    const path = normalizePath(concatenated.path);
+    if (index < consumedUntil || token.kind !== "string" || isBaseUrl(s, index)) continue;
+    const joined = isPathLiteral(token)
+      ? readConcatenatedPath(s, index)
+      : { path: undefined, alternatives: readHolePaths(token), end: index + 1 };
+    const written = joined.path === undefined ? joined.alternatives : [joined.path, ...joined.alternatives];
+    const [path, ...others] = new Set(written.map(normalizePath));
+    if (path === undefined) continue;
+    consumedUntil = joined.end;
+    for (let part = index; part < joined.end; part++) read.add(part);
     const keyed = readPathsKeyMethods(s, index);
     if (keyed !== undefined) {
       const methods: (HttpMethod | "*")[] = keyed.length > 0 ? keyed : ["*"];
@@ -457,7 +521,7 @@ function readOperations(s: Scan): OperationRead {
       const body = readBody(s, declaration);
       if (body !== undefined) operation.body = body;
     }
-    operations.push(operation);
+    for (const item of [path, ...others]) operations.push({ ...operation, path: item });
   }
   return { operations, read, declared };
 }
@@ -633,28 +697,56 @@ function findWrappers(s: Scan, referenced: ReadonlySet<string>): Map<string, Set
 }
 
 /**
- * Strings with a `/` assigned to a URL variable or key (`const url = ...`, `url: ...`) that no operation
- * was read from. Such a string is a request the reader missed, so the caller must not treat its
- * operation as "not called".
+ * Strings with a `/` that no operation was read from although they stand where a request URL does: assigned to a URL
+ * variable or key (`const url = ...`, `url: ...`), passed to a request (`axios.get("api/pets")`), or a key of the
+ * openapi-typescript `paths`. Such a string is a request the reader missed, so the caller must not treat its operation
+ * as "not called".
  */
 function findUnreadUrls(s: Scan, read: Set<number>): UnreadUrl[] {
-  const unread: UnreadUrl[] = [];
+  const found = new Set<number>();
+  const add = (index: number) => {
+    const token = s.tokens[index] as Token;
+    if (token.kind === "string" && token.text.includes("/") && !read.has(index)) found.add(index);
+  };
+  let assignedUntil = 0;
   for (let index = 0; index < s.tokens.length; index++) {
-    const name = s.tokens[index] as Token;
-    if (name.kind !== "identifier" || !URL_NAME.test(name.text)) continue;
-    const operator = s.tokens[index + 1];
-    const isAssigned = isPunctuation(operator, "=") && !isPunctuation(s.tokens[index + 2], "=");
-    if (!isAssigned && !isPunctuation(operator, ":")) continue;
-    const end = findExpressionEnd(s, index + 2);
-    for (let value = index + 2; value < end; value++) {
-      const token = s.tokens[value] as Token;
-      if (token.kind === "string" && token.text.includes("/") && !read.has(value)) {
-        unread.push({ text: token.text, line: token.line });
-      }
+    const token = s.tokens[index] as Token;
+    if (token.kind === "string") {
+      const isKey = isPunctuation(s.tokens[index + 1], ":") && isPunctuation(s.tokens[index + 2], "{");
+      if (isKey && token.text.startsWith("/")) add(index);
+    } else if (isPunctuation(token, "(")) {
+      for (const argument of findRequestStrings(s, index)) add(argument);
+    } else if (index >= assignedUntil && token.kind === "identifier" && URL_NAME.test(token.text)) {
+      const operator = s.tokens[index + 1];
+      const isAssigned = isPunctuation(operator, "=") && !isPunctuation(s.tokens[index + 2], "=");
+      if (!isAssigned && !isPunctuation(operator, ":")) continue;
+      assignedUntil = findExpressionEnd(s, index + 2);
+      for (let value = index + 2; value < assignedUntil; value++) add(value);
     }
-    index = end - 1;
   }
-  return unread;
+  return [...found]
+    .sort((a, b) => a - b)
+    .map((index) => ({ text: (s.tokens[index] as Token).text, line: (s.tokens[index] as Token).line }));
+}
+
+/** The strings that may be the URL of the request whose arguments open at `open`; none when it is no request. */
+function findRequestStrings(s: Scan, open: number): number[] {
+  const close = s.match[open] ?? -1;
+  const name = readCalleeName(s, open);
+  if (name === undefined || close < 0) return [];
+  const isRequest = REQUEST_NAME.test(name);
+  if (!isRequest && toMethod(name) === undefined) return [];
+  const strings: number[] = [];
+  for (let index = open + 1; index < close; index++) {
+    const token = s.tokens[index] as Token;
+    // Only `request("post", "/x")` takes the URL after its first argument.
+    if (!isRequest && isPunctuation(token, ",")) break;
+    if (token.kind === "string" && !NO_URL.test(token.text)) strings.push(index);
+    if (token.kind === "punctuation" && OPENERS[token.text] !== undefined) {
+      index = Math.max(index, s.match[index] ?? index);
+    }
+  }
+  return strings;
 }
 
 /** Index after an expression starting at `start`: a `,` or `;` at its depth, an unmatched closer, or a new statement line. */
