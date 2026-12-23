@@ -181,7 +181,7 @@ jobs:
   compat:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # both refs must be in the clone
       - uses: SOFTURE/COMPAT@v0.15.0   # base, revision and fail-on come from "check" in compat.config.json
@@ -226,10 +226,10 @@ Without the action, run the CLI yourself. The check needs both refs in the clone
 least the production tag):
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: actions/setup-node@v4
+- uses: actions/setup-node@v7
   with:
     node-version: 22
 - run: npm ci
