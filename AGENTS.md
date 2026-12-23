@@ -70,11 +70,11 @@ The full contract is in `node_modules/@softure-ai/skills/WORKFLOW.md`.
 
 `context/state.json` is the machine-readable state of the project (WORKFLOW §12). Only scripts write
 it (`wt-roadmap.py`, and `context_state.py write --staged` in `softure-archive` and `softure-roadmap`),
-in the same commit as the markdown; never edit it by hand. CI runs `npx softure-skills doctor` in the job `context-doctor` (keep that name), on `pull_request` and on `push` to
+in the same commit as the markdown; never edit it by hand. CI runs `npx --yes --package @softure-ai/skills@<version> softure-skills doctor` in the job `context-doctor` (keep that name), on `pull_request` and on `push` to
 the main branch with no paths filter and no condition, which fails on drift in `context/` and on a `context-doctor`
 job that misses pushes to the main branch (`ci-doctor-trigger`): fix the file it names, never the check.
 The main branch requires every pull-request CI job as a status check before a merge, administrators
-included: `npx softure-skills doctor --protection` asks the forge and names what is missing
+included: `npx --no softure-skills doctor --protection` asks the forge and names what is missing
 (`main-checks-not-required`); only the owner (or an admin token) can turn it on, so it goes to the owner.
 
 **Every change goes through the chain, however small.** A one-line fix reported in chat is a change
@@ -86,7 +86,7 @@ source code. Only the owner can waive this, for one named change, and only in ma
 **The project's operating mode** is `mode` in `context/workflow.json`: `manual` (also when the key is
 missing) or `autonomous`. Its rules are the `## Operating mode` section below; it is the only mode
 section in this block. Switch modes only on the owner's explicit word: set `mode`, re-run the installer
-(`npx softure-skills`) so this block follows, commit both as `docs(rules): switch to <mode> mode`.
+(`npx --no softure-skills`) so this block follows, commit both as `docs(rules): switch to <mode> mode`.
 
 **Project files and evidence (WORKFLOW §11).** No screenshot, frame grab or recording enters git
 (visual-regression baselines next to their tests excepted). Save each with `softure-evidence` to the
