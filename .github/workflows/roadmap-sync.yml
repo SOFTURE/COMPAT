@@ -22,14 +22,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: master
       - id: sync
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          npx --yes --package @softure-ai/skills@0.51.0 softure-skills roadmap-sync --push
+          npx --yes --package @softure-ai/skills@0.51.1 softure-skills roadmap-sync --push
         env:
           npm_config_ignore_scripts: "true"
       - if: steps.sync.outputs.pushed == 'true'
