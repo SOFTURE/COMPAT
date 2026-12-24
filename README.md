@@ -184,10 +184,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # both refs must be in the clone
-      - uses: SOFTURE/COMPAT@v0.15.0   # base, revision and fail-on come from "check" in compat.config.json
+      - uses: SOFTURE/COMPAT@v0.16.0   # base, revision and fail-on come from "check" in compat.config.json
 ```
 
-Use the tag of a release (`@v0.15.0`); every release has one. The action runs the CLI version released
+Use the tag of a release (`@v0.16.0`); every release has one. The action runs the CLI version released
 from the same commit, so the action and the CLI never drift apart.
 
 | Input | Default | Meaning |
@@ -201,7 +201,7 @@ from the same commit, so the action and the CLI never drift apart.
 | `comment` | `true` | create or update the report comment on pull requests |
 | `comment-key` | `default` | one comment per key, for several checks on one pull request; use letters, digits, `.`, `_` and `-` (it is part of the artifact name) |
 | `artifact` | `true` | upload the report (Markdown and JSON) and the command logs (`--log-dir`) as the artifact `softure-compat-report-<comment-key>` |
-| `package` | the released version | the CLI to run instead: a version or dist-tag of `@softure-ai/compat` (`0.15.0`, `next`), a full npm package spec or a tarball path |
+| `package` | the released version | the CLI to run instead: a version or dist-tag of `@softure-ai/compat` (`0.16.0`, `next`), a full npm package spec or a tarball path |
 | `node-version` | `22` | Node.js set up for the CLI; empty keeps the job's Node.js |
 | `github-token` | `github.token` | token for the resolvers and the comment; see below |
 
@@ -1576,7 +1576,7 @@ its message contracts and queues (`test/e2e/message-contracts.test.ts`). Query-s
 opened by old app versions and behaviour of refactored code are caught only by your own black-box tests through the
 [`behaviour`](#behaviour) layer; messaging library behaviour beyond the version change is not checked.
 
-Known gaps in 0.15.0:
+Known gaps in 0.16.0:
 
 - psql's `\copy` meta-command in a seed script is not read; the statement after it is reported as `unreadable-write`.
 - MSBuild `Condition` attributes are decided only for `'$(Name)' == ''` and `!= ''`; a property that other conditions
