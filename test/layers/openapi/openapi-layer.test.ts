@@ -403,7 +403,7 @@ describe("openapi layer without oasdiff on PATH", () => {
   }
 
   const skippedReason =
-    "oasdiff not found on PATH and downloading is turned off (set layers.openapi.oasdiff.path or SOFTURE_COMPAT_OASDIFF, or install it with `go install github.com/oasdiff/oasdiff@v1.33.0`)";
+    "oasdiff not found on PATH and downloading is turned off (set layers.openapi.oasdiff.path or SOFTURE_COMPAT_OASDIFF, or install it with `go install github.com/oasdiff/oasdiff@v1.46.0`)";
 
   it("is skipped with an install hint when downloading is turned off in the config", async () => {
     const fetchSpy = vi.fn();
@@ -453,7 +453,7 @@ describe("openapi layer without oasdiff on PATH", () => {
     onTestFinished(() => {
       if (pinnedSha !== undefined) binarySha[key] = pinnedSha;
     });
-    const cached = join(cacheDir, "oasdiff", "1.33.0", key, binaryName);
+    const cached = join(cacheDir, "oasdiff", "1.46.0", key, binaryName);
     await mkdir(dirname(cached), { recursive: true });
     await copyFile(FAKE_OASDIFF, cached);
     return cached;

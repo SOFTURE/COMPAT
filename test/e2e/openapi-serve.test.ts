@@ -70,6 +70,10 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi serve source with real 
         subject: "POST /api/pets/{petId}/medications",
         evidence: [
           expect.objectContaining({ side: "base", path: "http://127.0.0.1:{port}/swagger/v1/swagger.json" }),
+          expect.objectContaining({
+            side: "revision",
+            path: "http://127.0.0.1:{port}/swagger/v1/swagger.json",
+          }),
         ],
       }),
     ]);

@@ -121,7 +121,7 @@ describe("README reference", () => {
   it("says where `command` spec sources run and how to install oasdiff", () => {
     expect(getSection("openapi")).toContain("the command runs twice");
     expect(getSection("openapi")).toContain("COMPAT_SIDE");
-    expect(readme).toContain("go install github.com/oasdiff/oasdiff@v1.33.0");
+    expect(readme).toContain("go install github.com/oasdiff/oasdiff@v1.46.0");
   });
 
   it("lists every input of the GitHub Action", () => {

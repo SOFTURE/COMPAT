@@ -2,7 +2,10 @@ import type { OasdiffChange } from "./oasdiff.js";
 import type { Both } from "./pair-types.js";
 import { getRefName, isRecord, type Schema, type SchemaDocument } from "./schema-document.js";
 
-/** Lets oasdiff compare the values of an enum that is the whole body of a response; it has a check only for properties. */
+/**
+ * Lets oasdiff compare the values of an enum that is the whole body of a response. oasdiff 1.46 has a check of its own
+ * (`response-mediatype-enum-value-added`), which misses a nullable reference; its findings are shown the same way.
+ */
 export type BodyEnums = {
   /** The media types of a response, with the values of each body that is an enum repeated as a property of that body. */
   repeatValues(content: Schema, components: Schema): Schema;
@@ -13,6 +16,9 @@ export type BodyEnums = {
 const PROPERTY = "whole-body";
 const PROPERTY_VALUE_ADDED = "response-property-enum-value-added";
 const BODY_VALUE_ADDED = "response-body-enum-value-added";
+const MEDIA_TYPE_VALUE_ADDED = "response-mediatype-enum-value-added";
+/** How oasdiff names the body in its own check, in English. */
+const MEDIA_TYPE_SCHEMA = / response schema `[^`]*`/;
 /** oasdiff names the media type when a response has several; one new value is one finding all the same. */
 const MEDIA_TYPE = / \(media type: [^()]*\)$/;
 
@@ -27,8 +33,11 @@ export function createBodyEnums(documents: Both<SchemaDocument>): BodyEnums {
     const type = components[getRefName(isRecord(body) ? body.schema : undefined) ?? ""];
     if (!isRecord(body) || !isRecord(type) || !Array.isArray(type.enum)) return body;
     // A copy in place: the component may be the type of a property or a parameter too.
-    const values = { type: type.type, enum: type.enum };
-    return { ...body, schema: { ...type, properties: { [property]: values } } };
+    const { enum: listed, ...rest } = type;
+    const values = { type: type.type, enum: listed };
+    // Without values of its own the body is compared once, through the property: oasdiff 1.46 also compares the
+    // values of a body itself, but misses a nullable reference.
+    return { ...body, schema: { ...rest, properties: { [property]: values } } };
   };
 
   return {
@@ -37,11 +46,13 @@ export function createBodyEnums(documents: Both<SchemaDocument>): BodyEnums {
         Object.entries(content).map(([mediaType, body]) => [mediaType, repeatInBody(body, components)]),
       ),
     readChange(change) {
-      if (!change.text.includes(property)) return change;
-      if (change.id !== PROPERTY_VALUE_ADDED) return undefined;
+      const isOwnCheck = change.id === MEDIA_TYPE_VALUE_ADDED;
+      if (!isOwnCheck && !change.text.includes(property)) return change;
+      if (!isOwnCheck && change.id !== PROPERTY_VALUE_ADDED) return undefined;
       const text = change.text
         .replace(MEDIA_TYPE, "")
         .replace(`the ${quoted} response property`, "the response body")
+        .replace(MEDIA_TYPE_SCHEMA, " response body")
         // A text in another language (`--lang`).
         .replace(quoted, "`body`")
         // oasdiff writes a number with decimals; a string of the specs stays as it is.

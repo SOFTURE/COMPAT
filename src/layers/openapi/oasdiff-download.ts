@@ -30,21 +30,21 @@ export type OasdiffRelease = {
  * the package, so a tampered mirror, release or cache entry cannot pass.
  */
 export const PINNED_OASDIFF: OasdiffRelease = {
-  version: "1.33.0",
-  urlTemplate: "https://github.com/oasdiff/oasdiff/releases/download/v1.33.0/{asset}",
+  version: "1.46.0",
+  urlTemplate: "https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/{asset}",
   sha256: {
-    darwin_all: "2a479337c15afdcbf0b1e89c0b4d0cf0176472dbc11483358fed1f831d1e46c5",
-    linux_amd64: "43a4e328e2d13ba1552d760aa68d2485c75c5621f309f6ff64ae895188345247",
-    linux_arm64: "4ae3c362d6074d919aada2dea82d0ee84366591600384455d0bdc658ddf8f7ae",
-    windows_amd64: "22f98c7247075f8a446e783595802d6d38637de1760df264f3d4b3309f766c5b",
-    windows_arm64: "d51bd1ea4b05ff9b314245d1e97f84c222b22ce34a930e8e305c68c32edbe951",
+    darwin_all: "a3e21a4d715f4b53ab2cef7cc5c8ec3da5916eefb60c318bf34a829ec0ab05ec",
+    linux_amd64: "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9",
+    linux_arm64: "10b4eaab5e1f43021a9963b9087710b0603c430cb14b24c5897568cffce275a9",
+    windows_amd64: "972b2ebd524e16100839f1e476f4844df4fa2e3ed88ccbabc3e5406eb48a5474",
+    windows_arm64: "0822efec1fb459aef147a976988e7b8c51d680c74af722416115b5ad229af6cd",
   },
   binarySha256: {
-    darwin_all: "14259eae1a315b73ea730e9f5ad4dc30eef4c1caaf0fe6511da913c74ec3106d",
-    linux_amd64: "fa65aae43c867e9f79da9cb121d3c1a113637883afe014c0680fd5b50696f416",
-    linux_arm64: "05baaaad3cf4576f95b72ebd0f40052ef3a6873c6c347fb5e5905071255e4aff",
-    windows_amd64: "f450465c0f4bd35ec49ba35b436820730843c5b21b5499e618963803bd8da919",
-    windows_arm64: "e6295057b3627a250fa3e05e5e60fdf26dac7e2108b3b05700d66b5f849b73ad",
+    darwin_all: "36b65ca8418a985b1515179e8ee7d4b18b81fb2e88eb627cfe94683c9aac4f9d",
+    linux_amd64: "94c8b508a5eefec0295328fe5231b270876ef8de1a1fa3b35122a7e5589f26f7",
+    linux_arm64: "a760a77df905a6feca1407526e2dd46199f6f3433b5c1a1debc93e68aea88062",
+    windows_amd64: "d9a5217c243f6fabf8e25e4b5cf9cef51d631665764716281d8221eb315ebbe2",
+    windows_arm64: "b6f648775e33618e2e0366541a32334c9fb454287356d9fe7a87b76c96da9bf6",
   },
 };
 

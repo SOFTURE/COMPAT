@@ -26,9 +26,9 @@ It works only from git. It never connects to a production server or database.
 npm install --save-dev @softure-ai/compat
 ```
 
-Node.js 22 or newer and `git` are required. The `openapi` layer uses **oasdiff v1.33.0**. You do not have to
+Node.js 22 or newer and `git` are required. The `openapi` layer uses **oasdiff v1.46.0**. You do not have to
 install it: the CLI looks for oasdiff in `layers.openapi.oasdiff.path`, the `SOFTURE_COMPAT_OASDIFF` environment
-variable and `PATH`, and when none has it, downloads the pinned v1.33.0 release for your OS and CPU from
+variable and `PATH`, and when none has it, downloads the pinned v1.46.0 release for your OS and CPU from
 [github.com/oasdiff/oasdiff/releases](https://github.com/oasdiff/oasdiff/releases). The archive is checked against
 a SHA-256 shipped inside this package before it is used, and the binary is cached, so later runs work offline.
 A cached binary is used only while it matches its shipped SHA-256, also when downloading is turned off.
@@ -45,7 +45,7 @@ downloading turned off and no oasdiff found, the layer is skipped, and a skipped
 pass `--allow-incomplete`. The report notes which oasdiff ran and where it came from. To install oasdiff yourself:
 
 ```sh
-go install github.com/oasdiff/oasdiff@v1.33.0
+go install github.com/oasdiff/oasdiff@v1.46.0
 ```
 
 ## Quick start
@@ -329,19 +329,20 @@ the line of a YAML spec; for a JSON spec oasdiff gives none.
 Parameters declared for a whole path count for each of its operations (`--flatten-params`).
 
 Not compared, because oasdiff does not: `servers`, `callbacks`, `style` and `explode`, a parameter described by
-`content`, the header name of an `apiKey` scheme, `additionalProperties` that becomes `false`, an operation that loses
-its own `security: []` under a global requirement, the type and the enum values of response headers, limits on the items
-of an array parameter, the items of an array that becomes one of several types, and the removal of an operation whose
-`x-sunset` date has passed or that is marked `x-stability-level: alpha`.
+`content`, the enum values of response headers (oasdiff lists a new type of a response header as safe), limits on the
+items of an array parameter, the items of an array that becomes one of several types, and the removal of an operation
+whose `x-sunset` date has passed or that is marked `x-stability-level: alpha`.
 
 oasdiff also reads its own `.oasdiff.yaml` from the working directory and follows remote `$ref`s. Finding ids are
 oasdiff check ids (for example `endpoint-added`, `request-property-became-not-nullable`); see the [oasdiff
 checks](https://github.com/oasdiff/oasdiff/blob/main/docs/BREAKING-CHANGES-EXAMPLES.md). One is the tool's own, because
-oasdiff has no check for it: `response-body-enum-value-added` (`breaking`), a new value of an enum that is the whole body
-of a response. oasdiff compares such a body as a property named `whole-body`, so its arguments and its severity for
+oasdiff misses it behind a nullable reference: `response-body-enum-value-added` (`breaking`), a new value of an enum
+that is the whole body of a response. When the body refers to the enum, oasdiff compares it as a property named `whole-body`, so its arguments and its severity for
 `response-property-enum-value-added` count for it too. A line of an `--err-ignore` file reads ``GET /status added the new
 `Paid` enum value to the `whole-body` response property for the response status `200` ``, and ends with
-`(media type: application/json)` when the response has several media types.
+`(media type: application/json)` when the response has several media types. A body that writes its enum in place, not
+through a reference, is compared by oasdiff's own `response-mediatype-enum-value-added`, which an `--err-ignore` line
+names as oasdiff prints it; the report shows it as `response-body-enum-value-added` all the same.
 
 ```json
 {
