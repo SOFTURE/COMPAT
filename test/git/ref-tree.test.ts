@@ -141,6 +141,19 @@ describe("openRefTree", () => {
     withSubmodule.cleanup();
   });
 
+  it("reads a file from git once, however often it is asked for", async () => {
+    const tree = await open("v1");
+    expect(await tree.readFile("api/openapi.yaml")).toEqual({ ok: true, value: "v1" });
+    // git can no longer find the repository, so only a read that does not ask git again still works.
+    vi.stubEnv("GIT_DIR", join(tempRoot, "no-repository"));
+    try {
+      expect(await tree.readFile("api/openapi.yaml")).toEqual({ ok: true, value: "v1" });
+      expect((await tree.readFile("db/migrations/0001.sql")).ok).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("materializes the commit including export-ignore paths, once", async () => {
     const tree = await open("v2", "revision");
     const first = await tree.materialize();
