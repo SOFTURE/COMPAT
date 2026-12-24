@@ -53,9 +53,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: npx --yes --package @softure-ai/skills@0.51.1 softure-skills doctor
-        env:
-          npm_config_ignore_scripts: "true"  # run the doctor only, no install into the checkout
+      - run: npx --yes --ignore-scripts --package @softure-ai/skills@0.52.0 softure-skills doctor
 
   # Runs action.yml from this commit against a throwaway repository whose seed truncates a table (a needs-action
   # finding), with the CLI packed from this commit, so the action and the CLI it runs are tested together.

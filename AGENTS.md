@@ -70,7 +70,7 @@ The full contract is in `node_modules/@softure-ai/skills/WORKFLOW.md`.
 
 `context/state.json` is the machine-readable state of the project (WORKFLOW §12). Only scripts write
 it (`wt-roadmap.py`, and `context_state.py write --staged` in `softure-archive` and `softure-roadmap`),
-in the same commit as the markdown; never edit it by hand. CI runs `npx --yes --package @softure-ai/skills@<version> softure-skills doctor` in the job `context-doctor` (keep that name), on `pull_request` and on `push` to
+in the same commit as the markdown; never edit it by hand. CI runs `npx --yes --ignore-scripts --package @softure-ai/skills@<version> softure-skills doctor` in the job `context-doctor` (keep that name), on `pull_request` and on `push` to
 the main branch with no paths filter and no condition, which fails on drift in `context/` and on a `context-doctor`
 job that misses pushes to the main branch (`ci-doctor-trigger`): fix the file it names, never the check.
 The main branch requires every pull-request CI job as a status check before a merge, administrators
