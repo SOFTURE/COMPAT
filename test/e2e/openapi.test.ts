@@ -80,6 +80,12 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer with real oasdiff
     const f2 = layer.findings.find((finding: { id: string }) => finding.id === F2.id);
     expect(f2.evidence).toEqual([
       expect.objectContaining({ side: "base", ref: "2.2.4", path: "api/b2c.yaml", line: expect.any(Number) }),
+      expect.objectContaining({
+        side: "revision",
+        ref: "2.3.4",
+        path: "api/b2c.yaml",
+        line: expect.any(Number),
+      }),
     ]);
   });
 
@@ -99,7 +105,7 @@ describe("openapi layer without oasdiff", () => {
     const run = createIo(repo.dir);
     expect(await main(check("missing.json", "--no-download"), { ...run.io, env })).toBe(1);
     expect(run.stdout()).toContain("| openapi | skipped |");
-    expect(run.stdout()).toContain("go install github.com/oasdiff/oasdiff@v1.33.0");
+    expect(run.stdout()).toContain("go install github.com/oasdiff/oasdiff@v1.46.0");
     expect(run.stdout()).toContain("oasdiff not found on PATH");
   });
 

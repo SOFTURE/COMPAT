@@ -27,9 +27,9 @@ const CLIENT_VISIBLE_INFO_IDS: ReadonlySet<string> = new Set([
  */
 const LOWERED_IN_ALL_OF = "all-of-not-flattened";
 
-/** The checks oasdiff 1.33 rates as a warning by themselves (`oasdiff checks changelog`). */
+/** The checks oasdiff 1.46 rates as a warning by themselves (`oasdiff checks changelog`). */
 const WARNING_CHECK =
-  /^(?:request|response)-(?:body|property)-prefix-items-(?:added|removed)$|-wrapped-in-one-of-original-preserved$|-pattern-changed$|^request-parameter-property-type-changed$|^request-(?:parameter|property)-removed$|^response-media-type-name-changed$/;
+  /^(?:request|response)-(?:body|property)-prefix-items-(?:added|removed)$|-wrapped-in-one-of-original-preserved$|-pattern-changed$|^request-parameter-property-(?:type-changed|removed)$|^request-(?:parameter|property)-removed$|^response-media-type-name-changed$|^api-security-component-(?:oauth-(?:refresh-|token-)?|openid-connect-)url-changed$|^request-(?:optional|required)-property-became-read-only$/;
 
 /** Whether oasdiff would call the change breaking if it were not inside an `allOf`. */
 export function isLoweredBreaking(change: OasdiffChange): boolean {

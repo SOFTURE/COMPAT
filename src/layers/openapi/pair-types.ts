@@ -34,9 +34,17 @@ const MIXED = "mixed";
 const PREFIX = "compat__";
 const REFERENCE = /#\/components\/schemas\/(compat__[\w.-]+)/g;
 
+/** oasdiff 1.46 writes a change of a schema used in several places once, naming the schema: ``(shared schema: `X`, ...``. */
+const SHARED_SCHEMA = /(shared schema: )`(compat__[\w.-]+)`/g;
+
 /** Puts the names of the specs back into a text about the components. */
 export const restoreNames = (text: string, names: ReadonlyMap<string, string>) =>
-  text.replace(REFERENCE, (reference, name: string) => names.get(name) ?? reference);
+  text
+    .replace(REFERENCE, (reference, name: string) => names.get(name) ?? reference)
+    .replace(SHARED_SCHEMA, (shared, label: string, name: string) => {
+      const restored = names.get(name);
+      return restored === undefined ? shared : `${label}\`${restored.replace(SCHEMA_REF, "")}\``;
+    });
 
 const toRef = (name: string) => ({ $ref: `${SCHEMA_REF}${name}` });
 /** oasdiff matches the types of a `oneOf` by their reference, so a name holds only what a reference can hold. */

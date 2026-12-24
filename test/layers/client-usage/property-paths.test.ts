@@ -25,7 +25,7 @@ const toObject = (properties: Schema): Schema => ({ type: "object", properties }
 const toArray = (items: Schema): Schema => ({ type: "array", items });
 
 /**
- * Every form in which oasdiff 1.33 writes the way to a request property. `Leaf` always holds `x`; `Loose` and the
+ * Every form in which oasdiff 1.46 writes the way to a request property. `Leaf` always holds `x`; `Loose` and the
  * types around it only hold it where the finding does not mean it.
  */
 const FORMS: Record<string, Form> = {
@@ -261,7 +261,7 @@ describe("the property paths of oasdiff", () => {
       writeFileSync(baseFile, createSpec(false));
       writeFileSync(revisionFile, createSpec(true));
       const changes = await runOasdiffChangelog({
-        oasdiff: { path: oasdiff as string, version: "1.33.0", source: "path" },
+        oasdiff: { path: oasdiff as string, version: "1.46.0", source: "path" },
         baseFile,
         revisionFile,
         env: process.env,

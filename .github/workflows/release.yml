@@ -84,7 +84,7 @@ jobs:
           go-version: "1.26"
           cache: false
       - name: Install oasdiff
-        run: go install github.com/oasdiff/oasdiff@v1.33.0
+        run: go install github.com/oasdiff/oasdiff@v1.46.0
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint

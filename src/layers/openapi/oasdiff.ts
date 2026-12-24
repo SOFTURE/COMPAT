@@ -4,7 +4,7 @@ import { getTailLines, runProcess } from "../../process/run-process.js";
 import { err, ok, type Result } from "../../result.js";
 
 export const OASDIFF_ENV_VAR = "SOFTURE_COMPAT_OASDIFF";
-export const OASDIFF_INSTALL_HINT = "install it with `go install github.com/oasdiff/oasdiff@v1.33.0`";
+export const OASDIFF_INSTALL_HINT = "install it with `go install github.com/oasdiff/oasdiff@v1.46.0`";
 
 const sourceSchema = z.looseObject({ file: z.string(), line: z.number().int().optional() });
 
@@ -82,7 +82,7 @@ export async function probeOasdiff(options: {
       isMissing: false,
     });
   }
-  // `oasdiff --version` prints `oasdiff version 1.33.0`; keep the version only.
+  // `oasdiff --version` prints `oasdiff version 1.46.0`; keep the version only.
   const version = probe.value.stdout.trim().replace(/^oasdiff version\s+/, "");
   return ok({ path: options.path, version, source: options.source });
 }

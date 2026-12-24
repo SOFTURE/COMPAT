@@ -331,8 +331,9 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))("openapi layer on composed types
       revision,
     );
     const messages = findings.map(({ message }) => message);
-    expect(messages).toHaveLength(2); // Once for the list and once for the single property.
-    expect(new Set(messages).size).toBe(2);
-    expect(messages.join()).not.toContain("__");
+    // oasdiff names the type once, with every place that uses it: the list and the single property.
+    expect(messages).toEqual([
+      "the `list/items/oneOf[#/components/schemas/Card]/last4` request property `type` changed from `string` to `integer` (shared schema: `Card`, also at `one/oneOf[#/components/schemas/Card]/last4`)",
+    ]);
   });
 });

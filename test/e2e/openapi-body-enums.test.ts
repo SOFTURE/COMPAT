@@ -68,6 +68,21 @@ describe.skipIf(shouldSkipRealOasdiff(oasdiff))(
       expect(await compare(base, toSpec(STATUS, MORE, mediaTypes))).toHaveLength(1);
     });
 
+    it("reports a new value of a body written in place once, as for a reference", async () => {
+      const mediaTypes = ["application/json", "text/json"];
+      const [base, revision] = [values("New", "Paid"), MORE].map((body) =>
+        toSpec(body, undefined, mediaTypes),
+      ) as [object, object];
+      const findings = await compare(base, revision);
+      expect(findings.map(({ id, message, class: found }) => [id, found, message])).toEqual([
+        [
+          ID,
+          "breaking",
+          "added the new `Refunded` enum value to the response body for the response status `200`",
+        ],
+      ]);
+    });
+
     it("finds it when the media type has parameters in one spec only", async () => {
       const revision = toSpec(STATUS, MORE, ["application/json; charset=utf-8"]);
       expect((await compare(toSpec(STATUS), revision)).map(({ id }) => id)).toContain(ID);
