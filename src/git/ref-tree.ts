@@ -108,6 +108,7 @@ export async function openRefTree(options: OpenRefTreeOptions): Promise<Result<R
   const ref = options.label ?? options.ref;
   let allFiles: Promise<Result<Set<string>>> | undefined;
   let materialized: Promise<Result<string>> | undefined;
+  const contents = new Map<string, Promise<Result<string | null>>>();
 
   const listAllFiles = (): Promise<Result<Set<string>>> => {
     // `--full-tree` keeps paths relative to the repository root whatever the cwd.
@@ -115,6 +116,19 @@ export async function openRefTree(options: OpenRefTreeOptions): Promise<Result<R
       result.ok ? ok(new Set(listBlobPaths(result.value))) : err(`git ls-tree failed: ${result.error}`),
     );
     return allFiles;
+  };
+
+  // A commit never changes, so each file is read from git once, however many layers and sources ask for it.
+  const readBlob = async (path: string): Promise<Result<string | null>> => {
+    const files = await listAllFiles();
+    if (!files.ok) return files;
+    if (!files.value.has(path)) return ok(null);
+    // `latin1` keeps every byte, so the encoding is decided here from the BOM, not by the pipe.
+    const content = await runGit(repoDir, ["cat-file", "blob", `${commit.value}:${path}`], {
+      stdoutEncoding: "latin1",
+    });
+    if (!content.ok) return err(`cannot read ${path} at ${ref}: ${content.error}`);
+    return ok(decodeText(Buffer.from(content.value, "latin1")));
   };
 
   const tree: RefTree = {
@@ -127,16 +141,13 @@ export async function openRefTree(options: OpenRefTreeOptions): Promise<Result<R
       const patterns = (Array.isArray(globs) ? globs : [globs]).map(globToRegExp);
       return ok([...files.value].filter((path) => patterns.some((pattern) => pattern.test(path))).sort());
     },
-    async readFile(path) {
-      const files = await listAllFiles();
-      if (!files.ok) return files;
-      if (!files.value.has(path)) return ok(null);
-      // `latin1` keeps every byte, so the encoding is decided here from the BOM, not by the pipe.
-      const content = await runGit(repoDir, ["cat-file", "blob", `${commit.value}:${path}`], {
-        stdoutEncoding: "latin1",
-      });
-      if (!content.ok) return err(`cannot read ${path} at ${ref}: ${content.error}`);
-      return ok(decodeText(Buffer.from(content.value, "latin1")));
+    readFile(path) {
+      let content = contents.get(path);
+      if (content === undefined) {
+        content = readBlob(path);
+        contents.set(path, content);
+      }
+      return content;
     },
     materialize() {
       materialized ??= materializeTree(repoDir, commit.value, side, tempRoot);
