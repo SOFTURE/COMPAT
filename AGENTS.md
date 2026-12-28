@@ -205,7 +205,9 @@ Only a "stop" or "pause" from the owner, recorded in memory, holds it back.
 - **A new roadmap is two steps, never one thread.** When the owner hands over a new roadmap (or a
   revision), brief one roadmap thread that only shapes, records, commits and merges `roadmap.md`
   **and** opens the change of every new item (`context/changes/<change-id>/change.md`, with the item
-  block and the findings gathered for it) in the same pull request, then ends. Once it is merged,
+  block and the findings gathered for it; a queued roadmap's items go to
+  `context/backlog/roadmap-<slug>/<change-id>/change.md` instead, since `context/changes/` holds only the
+  active roadmap's work) in the same pull request, then ends. Once it is merged,
   start one thread per ready item, as for any run; each item thread starts from its change, not
   from the roadmap row. Never brief a single thread to record a roadmap and implement its items, or
   to implement a whole roadmap.
