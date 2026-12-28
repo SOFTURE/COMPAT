@@ -539,6 +539,21 @@ project-specific consequence in memory, file the generic gap.
 - SQL is always parameterized. Migrations move forward only and say how to roll back.
 - A write that depends on a read happens in one transaction, with a conditional `UPDATE` or a lock.
 
+**Performance**
+- Speed work starts with budgets as numbers (cold and warm request, save to refreshed page, payload size,
+  statements per request, write time) and a heavy, deterministic seed; a benchmark command judges them. Nothing is
+  optimised before a measurement names the cost.
+- Tests assert counts (SQL statements, payload bytes, units of work), never durations. A count that must not grow
+  with the data is asserted at two data sizes. A change that makes something cheaper lowers its guard's ceiling in
+  the same change.
+- A cache is keyed by the content of its whole input (owner and day included), never by time; nothing is purged.
+  A derived result is computed once per state, shared by every reader, and persisted when recomputing it after a
+  restart is visible to a user.
+- A write that touches N rows sends a number of statements that does not depend on N.
+- A list crosses to a client component as plain values, each repeated identity once; a row never carries its editor.
+- Benchmarks and seeds run only against a local database. Durations are compared only from the same machine, close
+  in time.
+
 **Security**
 - Secrets come from the environment and are never logged.
 - Every server action and route checks authorization, not just a session.
