@@ -437,7 +437,9 @@ shows a re-worded entry as changed since the answer). `yes`: carry it out and ti
 can still do goes to the later roadmap as a new item (to `## Before the next release` when it gates a release). `no`:
 tick it `— declined: #N` and record what follows. `later`: move the item to `context/foundation/roadmaps/roadmap-later.md`
 as a new item with the next number of that roadmap's own prefix (its backlog entry moves with it), set the old row
-`carried (to roadmaps/roadmap-later.md <new ID>, #N)` and tick the entry `— later: #N → <new ID>`. An `entry` no longer
+`carried (to roadmaps/roadmap-later.md <new ID>, #N)` and tick the entry `— later: #N → <new ID>`. An entry with an
+`origin:` (carried from a closed roadmap) is settled at its origin: its outcome goes on the archived line it came from
+and the entry leaves the queued roadmap in the same commit (`doctor --fix --write` does both). An `entry` no longer
 in the queue gets a comment saying so (WORKFLOW §8.6).
 An entry whose `source` is `context/workflow.json#routines.packageUpdates.*` (a package bump's owner work,
 routines/package-updates.md) is settled there: `yes` on an `ownerSteps` entry sets `"confirmed": "#N"`; the answer to
