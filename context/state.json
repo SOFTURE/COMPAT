@@ -4,9 +4,39 @@
   "mode": "autonomous",
   "main_branch": "master",
   "chat_language": "pl",
-  "updated_at": "2026-12-22T15:32:06Z",
+  "updated_at": "2027-01-02T06:48:51Z",
   "active_roadmap": null,
-  "queued": [],
+  "queued": [
+    {
+      "slug": "ci-usage",
+      "title": "Roadmap ci-usage: fewer CI minutes for the same checks",
+      "status": "waiting",
+      "path": "context/foundation/roadmaps/roadmap-ci-usage.md",
+      "start_condition": "the owner starts it (#249: savings are ordered project by project, by priority)",
+      "done": 0,
+      "total": 3,
+      "items": [
+        {
+          "id": "CU-1",
+          "change_id": "release-gates-only-when-pending",
+          "outcome": "the release workflow runs the gates only when there is a version to release",
+          "status": "proposed"
+        },
+        {
+          "id": "CU-2",
+          "change_id": "reuse-tested-tree-on-master",
+          "outcome": "a push to `master` whose tree a green pull request already tested does not test it again",
+          "status": "proposed"
+        },
+        {
+          "id": "CU-3",
+          "change_id": "cache-oasdiff-binary",
+          "outcome": "CI restores the oasdiff binary from the cache instead of compiling it in every job",
+          "status": "proposed"
+        }
+      ]
+    }
+  ],
   "open_changes": [],
   "owner_queue": [],
   "owner_queue_pending": [],
