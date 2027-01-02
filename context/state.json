@@ -4,40 +4,82 @@
   "mode": "autonomous",
   "main_branch": "master",
   "chat_language": "pl",
-  "updated_at": "2027-01-02T06:48:51Z",
-  "active_roadmap": null,
-  "queued": [
+  "updated_at": "2027-01-02T07:40:47Z",
+  "active_roadmap": {
+    "slug": "ci-usage",
+    "title": "Roadmap ci-usage: fewer CI minutes for the same checks",
+    "status": "ready",
+    "version": "2",
+    "path": "context/foundation/roadmap.md",
+    "done": 0,
+    "total": 3,
+    "items": [
+      {
+        "id": "CU-1",
+        "change_id": "release-gates-only-when-pending",
+        "outcome": "the release workflow runs the gates only when there is a version to release",
+        "status": "ready",
+        "stage": null,
+        "since": null,
+        "detail": null,
+        "prerequisites": [],
+        "mode": "autonomous"
+      },
+      {
+        "id": "CU-2",
+        "change_id": "reuse-tested-tree-on-master",
+        "outcome": "a push to `master` whose tree a green pull request already tested does not test it again",
+        "status": "ready",
+        "stage": null,
+        "since": null,
+        "detail": null,
+        "prerequisites": [
+          "CU-1"
+        ],
+        "mode": "autonomous"
+      },
+      {
+        "id": "CU-3",
+        "change_id": "cache-oasdiff-binary",
+        "outcome": "CI restores the oasdiff binary from the cache instead of compiling it in every job",
+        "status": "ready",
+        "stage": null,
+        "since": null,
+        "detail": null,
+        "prerequisites": [
+          "CU-2"
+        ],
+        "mode": "autonomous"
+      }
+    ]
+  },
+  "queued": [],
+  "open_changes": [
     {
-      "slug": "ci-usage",
-      "title": "Roadmap ci-usage: fewer CI minutes for the same checks",
-      "status": "waiting",
-      "path": "context/foundation/roadmaps/roadmap-ci-usage.md",
-      "start_condition": "the owner starts it (#249: savings are ordered project by project, by priority)",
-      "done": 0,
-      "total": 3,
-      "items": [
-        {
-          "id": "CU-1",
-          "change_id": "release-gates-only-when-pending",
-          "outcome": "the release workflow runs the gates only when there is a version to release",
-          "status": "proposed"
-        },
-        {
-          "id": "CU-2",
-          "change_id": "reuse-tested-tree-on-master",
-          "outcome": "a push to `master` whose tree a green pull request already tested does not test it again",
-          "status": "proposed"
-        },
-        {
-          "id": "CU-3",
-          "change_id": "cache-oasdiff-binary",
-          "outcome": "CI restores the oasdiff binary from the cache instead of compiling it in every job",
-          "status": "proposed"
-        }
-      ]
+      "change_id": "cache-oasdiff-binary",
+      "title": "Cached oasdiff binary",
+      "status": "new",
+      "roadmap_item": "CU-3",
+      "updated": "2027-01-02",
+      "stage": "ready"
+    },
+    {
+      "change_id": "release-gates-only-when-pending",
+      "title": "Release gates only when a release is pending",
+      "status": "new",
+      "roadmap_item": "CU-1",
+      "updated": "2027-01-02",
+      "stage": "ready"
+    },
+    {
+      "change_id": "reuse-tested-tree-on-master",
+      "title": "No second test of an identical tree",
+      "status": "new",
+      "roadmap_item": "CU-2",
+      "updated": "2027-01-02",
+      "stage": "ready"
     }
   ],
-  "open_changes": [],
   "owner_queue": [],
   "owner_queue_pending": [],
   "release_pending": null,
