@@ -1,7 +1,7 @@
 ---
 change_id: reuse-tested-tree-on-master
 title: "No second test of an identical tree"
-status: backlog
+status: new
 roadmap_item: CU-2
 branch: null
 created: 2027-01-02
@@ -13,11 +13,11 @@ archived_at: null
 On a push to `master`, `gates` and `action` are skipped when the merged tree equals the tree of a pull request head whose CI was green; any other push, and a manual run, tests in full.
 
 ## Context
-From `context/foundation/roadmaps/roadmap-ci-usage.md` (cockpit issue #249):
+From `context/foundation/roadmap.md` (cockpit issue #249):
 
 #### CU-2: No second test of an identical tree
 - **Change ID:** `reuse-tested-tree-on-master`
-- **Status:** proposed
+- **Status:** ready
 - **Outcome:** on a push to `master`, `gates` and `action` are skipped when the merged tree equals the tree of a pull request head whose CI was green; any other push, and a manual run, tests in full.
 - **Saves (estimate):** about 27 min per quiet week (33 to 6), about 260 in a busy one (322 to 60), counting one minute per push for the lookup.
 - **Prerequisites:** CU-1 (both lean on the other run of the same tree; CU-1 lands first, so a release still runs every gate).
