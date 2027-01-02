@@ -305,4 +305,70 @@ describe("the release workflow", () => {
       expect(installs).toEqual(["npm ci --ignore-scripts"]);
     },
   );
+
+  /** The steps of `validate` that come after the lookup of what is not released yet. */
+  const gatedSteps = getJob("validate")
+    .split(/\n(?= {6}- )/)
+    .slice(1)
+    .filter((_step, index, steps) => index > steps.findIndex((step) => step.includes("id: pending")));
+
+  it("runs every gate, and only then packs, when a release is pending", () => {
+    const commands = gatedSteps.flatMap((step) => /run: (npm .+)$/m.exec(step)?.[1] ?? []);
+    expect(commands).toEqual([
+      "npm ci",
+      "npm run typecheck",
+      "npm run lint",
+      "npm test",
+      "npm run build",
+      "npm run test:pack",
+      "npm pack",
+    ]);
+  });
+
+  it("gates and publishes on the same answer, so nothing goes out without the gates", () => {
+    const conditions = gatedSteps.map((step) => /^ {8}if: (.+)$/m.exec(step)?.[1]);
+    expect(new Set(conditions)).toEqual(new Set(["steps.pending.outputs.release == 'true'"]));
+    expect(getJob("validate")).toContain("release: ${{ steps.pending.outputs.release }}");
+    expect(getJob("publish-npm")).toContain("if: needs.validate.outputs.release == 'true'\n");
+  });
+
+  it.each([
+    ["nothing when npm and GitHub both have the version", 0, 0, "false"],
+    ["a release when npm does not have it, or does not answer", 1, 0, "true"],
+    ["a release when GitHub does not have it, or does not answer", 0, 1, "true"],
+  ])("finds %s", (_what, npmExit, ghExit, expected) => {
+    const dir = mkdtempSync(join(tmpdir(), "compat-release-"));
+    try {
+      for (const [name, exitCode] of [
+        ["npm", npmExit],
+        ["gh", ghExit],
+      ] as const) {
+        writeFileSync(join(dir, name), `#!/usr/bin/env bash\nexit ${exitCode}\n`);
+        chmodSync(join(dir, name), 0o755);
+      }
+      const step = release.slice(release.indexOf("        id: pending\n"));
+      const lines = step.slice(step.indexOf("        run: |\n")).split("\n").slice(1);
+      const end = lines.findIndex((line) => !line.startsWith("          "));
+      writeFileSync(
+        join(dir, "step.sh"),
+        lines
+          .slice(0, end)
+          .map((line) => line.slice(10))
+          .join("\n"),
+      );
+      execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir, "step.sh")], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${dir}:${process.env.PATH}`,
+          GITHUB_OUTPUT: join(dir, "output"),
+          PACKAGE: "@softure-ai/compat",
+          VERSION: "1.2.3",
+        },
+      });
+      expect(readFileSync(join(dir, "output"), "utf8")).toBe(`release=${expected}\n`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
