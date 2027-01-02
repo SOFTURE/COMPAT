@@ -15,8 +15,35 @@ permissions:
   contents: read
 
 jobs:
+  # A merge whose files pull request CI already tested does not test them again: `gates` and `action` skip. Only a push
+  # asks; a pull request and a manual run always test in full, and so does a push this job cannot answer for.
+  lookup:
+    name: lookup (tested tree)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.tree.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the script compares the merge with the history of both parents
+          filter: blob:none
+          persist-credentials: false
+      - id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_BRANCH: ${{ github.ref_name }}
+        run: scripts/find-tested-tree.sh "${GITHUB_SHA}"
+
   gates:
     name: gates (Node ${{ matrix.node }})
+    needs: lookup
+    if: ${{ !cancelled() && needs.lookup.outputs.tested != 'true' }} # also when the lookup was skipped or failed
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -61,6 +88,8 @@ jobs:
   # finding), with the CLI packed from this commit, so the action and the CLI it runs are tested together.
   action:
     name: action (self-test)
+    needs: lookup
+    if: ${{ !cancelled() && needs.lookup.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

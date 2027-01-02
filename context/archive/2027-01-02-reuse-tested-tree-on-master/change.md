@@ -1,12 +1,12 @@
 ---
 change_id: reuse-tested-tree-on-master
 title: "No second test of an identical tree"
-status: new
+status: archived
 roadmap_item: CU-2
-branch: null
+branch: claude/adoring-darwin-dmq99n
 created: 2027-01-02
 updated: 2027-01-02
-archived_at: null
+archived_at: 2027-01-02
 ---
 
 ## Intent
@@ -31,3 +31,11 @@ Measurement and causes: `context/archive/2027-01-02-ci-usage-report/research.md`
 ## Constraints
 - Owns: `.github/workflows/ci.yml`.
 - Full gates before a merge and before a publish stay.
+
+## Notes
+- frame skipped: the measurement names the problem and the item its fix.
+- Archived 2027-01-02: a push to `master` skips `gates` and `action` when pull request CI tested the same tree.
+
+## Roadmap handoff
+- **Status:** done
+- **Done:** a push to `master` whose tree a green pull request already tested skips the gates and the action self-test
