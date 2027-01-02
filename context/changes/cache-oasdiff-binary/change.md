@@ -1,7 +1,7 @@
 ---
 change_id: cache-oasdiff-binary
 title: "Cached oasdiff binary"
-status: backlog
+status: new
 roadmap_item: CU-3
 branch: null
 created: 2027-01-02
@@ -13,11 +13,11 @@ archived_at: null
 The gates jobs restore oasdiff from the Actions cache, keyed by its version, the Go version and the runner OS, and compile it only on a miss.
 
 ## Context
-From `context/foundation/roadmaps/roadmap-ci-usage.md` (cockpit issue #249):
+From `context/foundation/roadmap.md` (cockpit issue #249):
 
 #### CU-3: Cached oasdiff binary
 - **Change ID:** `cache-oasdiff-binary`
-- **Status:** proposed
+- **Status:** ready
 - **Outcome:** the gates jobs restore oasdiff from the Actions cache, keyed by its version, the Go version and the runner OS, and compile it only on a miss.
 - **Saves (estimate):** about 2 min per quiet week, about 80 in a busy one (pull request gates only, after CU-2), and about 27 s off every gates job.
 - **Prerequisites:** CU-2 (same file).

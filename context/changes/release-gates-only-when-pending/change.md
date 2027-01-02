@@ -1,7 +1,7 @@
 ---
 change_id: release-gates-only-when-pending
 title: "Release gates only when a release is pending"
-status: backlog
+status: new
 roadmap_item: CU-1
 branch: null
 created: 2027-01-02
@@ -13,11 +13,11 @@ archived_at: null
 `validate` in `release.yml` skips the Go setup, oasdiff, install, gates, build, pack and upload when its "Check what is not released yet" step finds nothing to release.
 
 ## Context
-From `context/foundation/roadmaps/roadmap-ci-usage.md` (cockpit issue #249):
+From `context/foundation/roadmap.md` (cockpit issue #249):
 
 #### CU-1: Release gates only when a release is pending
 - **Change ID:** `release-gates-only-when-pending`
-- **Status:** proposed
+- **Status:** ready
 - **Outcome:** `validate` in `release.yml` skips the Go setup, oasdiff, install, gates, build, pack and upload when its "Check what is not released yet" step finds nothing to release.
 - **Saves (estimate):** about 10 min per quiet week (16 to 6), about 50 in a busy one (109 to 57).
 - **Prerequisites:** none.
