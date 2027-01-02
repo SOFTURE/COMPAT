@@ -1,12 +1,12 @@
 ---
 change_id: release-gates-only-when-pending
 title: "Release gates only when a release is pending"
-status: new
+status: archived
 roadmap_item: CU-1
-branch: null
+branch: claude/adoring-darwin-dmq99n
 created: 2027-01-02
 updated: 2027-01-02
-archived_at: null
+archived_at: 2027-01-02
 ---
 
 ## Intent
@@ -31,3 +31,11 @@ Measurement and causes: `context/archive/2027-01-02-ci-usage-report/research.md`
 ## Constraints
 - Owns: `.github/workflows/release.yml`, `test/action.test.ts` (reads that file).
 - Full gates before a merge and before a publish stay.
+
+## Notes
+- frame skipped: the measurement names the problem and the item its fix.
+- Archived 2027-01-02: `validate` stops after the lookup when nothing is pending.
+
+## Roadmap handoff
+- **Status:** done
+- **Done:** the release workflow runs its gates, build and pack only when a version is waiting to be released

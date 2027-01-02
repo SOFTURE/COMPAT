@@ -1,8 +1,8 @@
 name: SOFTURE COMPAT - RELEASE
 
 # Modelled on SOFTURE/skills `release.yml`, but releases are fully automatic: merging a version bump to master
-# releases it. On every push to master (and on a manual run from master) the workflow validates the commit and, when
-# the `package.json` version is not released yet, publishes it:
+# releases it. On every push to master (and on a manual run from master) the workflow checks whether the `package.json`
+# version is released; only when it is not, it runs every gate on the commit and then publishes it:
 #   1. npmjs.com       @softure-ai/compat  (with provenance; trusted publishing over OIDC, `NPM_TOKEN` as fallback)
 #   2. GitHub Packages @softure/compat     (GitHub Packages requires the scope to equal the org)
 #   3. GitHub Release  vX.Y.Z              (creates the tag on the released commit; generated notes + the tarball)
@@ -76,28 +76,40 @@ jobs:
             RELEASE="true"
           fi
           if [ "${RELEASE}" = "false" ]; then
-            echo "Version ${VERSION} is fully released; this run only validates."
+            echo "Version ${VERSION} is fully released; nothing to validate or publish."
           fi
           echo "release=${RELEASE}" >> "$GITHUB_OUTPUT"
+      # Every step below carries the same condition: with nothing to release there is nothing to gate (ci.yml tests the
+      # commit). When the lookup above cannot tell, it says `true`, so the gates run.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.pending.outputs.release == 'true'
         with:
           go-version: "1.26"
           cache: false
       - name: Install oasdiff
+        if: steps.pending.outputs.release == 'true'
         run: go install github.com/oasdiff/oasdiff@v1.46.0
       - run: npm ci
+        if: steps.pending.outputs.release == 'true'
       - run: npm run typecheck
+        if: steps.pending.outputs.release == 'true'
       - run: npm run lint
+        if: steps.pending.outputs.release == 'true'
       - name: ✅ Test (real oasdiff required)
+        if: steps.pending.outputs.release == 'true'
         run: npm test
         env:
           COMPAT_REQUIRE_OASDIFF: "1"
       - run: npm run build
+        if: steps.pending.outputs.release == 'true'
       - name: 🧪 Test the packed CLI
+        if: steps.pending.outputs.release == 'true'
         run: npm run test:pack
       - name: 📦 Pack
+        if: steps.pending.outputs.release == 'true'
         run: npm pack
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.pending.outputs.release == 'true'
         with:
           name: package
           path: "*.tgz"

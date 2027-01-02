@@ -1608,7 +1608,8 @@ that holds workflow files.
 
 A version with a prerelease suffix (`0.2.0-rc.1`) goes to the `next` dist-tag and is marked as a prerelease. A
 version already on a registry is skipped, so re-running the workflow (Actions → *SOFTURE COMPAT - RELEASE* → *Run
-workflow* on `master`) only fills in what is missing. A push that does not change the version only validates.
+workflow* on `master`) only fills in what is missing. A push that does not change the version stops after that check:
+CI tests the commit.
 
 npm authentication, once per repository:
 1. **First version:** add the repository secret `NPM_TOKEN` (an npm granular access token with read and write access
