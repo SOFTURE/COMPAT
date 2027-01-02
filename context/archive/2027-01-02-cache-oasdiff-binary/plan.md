@@ -21,4 +21,4 @@ adds one more third-party action to pin for a few seconds.
 #### Automated
 - [x] 1.1 Cache on in `ci.yml`, off in `release.yml`, both asserted
 - [x] 1.2 Gates green (typecheck, lint, test, build, test:pack)
-- [ ] 1.3 A second run on the pull request restores the cache: step times recorded
+- [x] 1.3 A second run on the pull request restores the cache: step times recorded — 6a1a6e1
