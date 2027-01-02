@@ -1,12 +1,12 @@
 ---
 change_id: cache-oasdiff-binary
 title: "Cached oasdiff binary"
-status: new
+status: archived
 roadmap_item: CU-3
-branch: null
+branch: claude/adoring-darwin-dmq99n
 created: 2027-01-02
 updated: 2027-01-02
-archived_at: null
+archived_at: 2027-01-02
 ---
 
 ## Intent
@@ -31,3 +31,11 @@ Measurement and causes: `context/archive/2027-01-02-ci-usage-report/research.md`
 ## Constraints
 - Owns: `.github/workflows/ci.yml`, `.github/workflows/release.yml`.
 - Full gates before a merge and before a publish stay.
+
+## Notes
+- frame skipped: the measurement names the problem and the item its fix.
+- Archived 2027-01-02: the gates jobs read compiled oasdiff from the Actions cache; a release still compiles it.
+
+## Roadmap handoff
+- **Status:** done
+- **Done:** the gates jobs restore compiled oasdiff from the Actions cache and compile it only on a miss

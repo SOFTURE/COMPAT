@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { PINNED_OASDIFF } from "../../src/layers/openapi/oasdiff-download.js";
 
 const SCRIPT = fileURLToPath(new URL("../../scripts/find-tested-tree.sh", import.meta.url));
 const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
@@ -137,6 +138,24 @@ describe("the CI workflow", () => {
 
   it("asks the lookup only on a push, so a pull request and a manual run test in full", () => {
     expect(getJob("lookup")).toContain("    if: github.event_name == 'push'\n");
+  });
+
+  it("keys the oasdiff cache by the file that pins the version it installs", () => {
+    const keyFile = /cache-dependency-path: (.+)$/m.exec(getJob("gates"))?.[1];
+    expect(keyFile).toBe("src/layers/openapi/oasdiff-download.ts");
+    expect(getJob("gates")).toContain(
+      `run: go install github.com/oasdiff/oasdiff@v${PINNED_OASDIFF.version}\n`,
+    );
+  });
+
+  it("compiles oasdiff from source for a release", () => {
+    const release = readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8");
+    const setup = release.slice(
+      release.indexOf("uses: actions/setup-go@"),
+      release.indexOf("name: Install oasdiff"),
+    );
+    expect(setup).toContain("          cache: false\n");
+    expect(release).not.toContain("actions/cache");
   });
 
   it("checks the context contract on every run", () => {
