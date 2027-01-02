@@ -32,7 +32,7 @@ every pull request and push, CodeQL.
 
 | ID | Change | Outcome | Depends on | Mode | Status |
 | --- | --- | --- | --- | --- | --- |
-| **CU-1** | `release-gates-only-when-pending` | the release workflow runs the gates only when there is a version to release | — | autonomous | ready |
+| **CU-1** | `release-gates-only-when-pending` | the release workflow runs the gates only when there is a version to release | — | autonomous | done |
 | **CU-2** | `reuse-tested-tree-on-master` | a push to `master` whose tree a green pull request already tested does not test it again | CU-1 | autonomous | ready |
 | **CU-3** | `cache-oasdiff-binary` | CI restores the oasdiff binary from the cache instead of compiling it in every job | CU-2 | autonomous | ready |
 
@@ -44,7 +44,7 @@ after CU-2 fewer jobs compile oasdiff.
 
 ### CU-1: Release gates only when a release is pending
 - **Change ID:** `release-gates-only-when-pending`
-- **Status:** ready
+- **Status:** done
 - **Outcome:** `validate` in `release.yml` skips the Go setup, oasdiff, install, gates, build, pack and upload when its "Check what is not released yet" step finds nothing to release.
 - **Saves (estimate):** about 10 min per quiet week (16 to 6), about 50 in a busy one (109 to 57).
 - **Prerequisites:** none.
@@ -90,3 +90,4 @@ after CU-2 fewer jobs compile oasdiff.
 ## Owner decisions and checks
 
 ## Done
+- **CU-1** `release-gates-only-when-pending`: the release workflow runs its gates, build and pack only when a version is waiting to be released; archived in `archive/2027-01-02-release-gates-only-when-pending/`
