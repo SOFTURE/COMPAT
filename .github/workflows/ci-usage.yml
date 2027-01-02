@@ -14,7 +14,7 @@ on:
         default: "7"
       threshold:
         description: Billed minutes per 7 days that count as a finding
-        default: "300"
+        default: "200"
 
 concurrency:
   group: ci-usage
@@ -42,7 +42,7 @@ jobs:
         id: usage
         env:
           DAYS: ${{ inputs.days || '7' }}
-          THRESHOLD: ${{ inputs.threshold || '300' }}
+          THRESHOLD: ${{ inputs.threshold || '200' }}
         run: node scripts/measure-ci-usage.ts --days "${DAYS}" --threshold "${THRESHOLD}" --output "${RUNNER_TEMP}/report.md"
       - name: Report the finding
         if: steps.usage.outputs.exceeded == 'true'

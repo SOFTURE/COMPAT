@@ -247,7 +247,7 @@ async function main(): Promise<void> {
       days: { type: "string", default: "7" },
       since: { type: "string" },
       until: { type: "string" },
-      threshold: { type: "string", default: "300" },
+      threshold: { type: "string", default: "200" },
       output: { type: "string" },
     },
   });
