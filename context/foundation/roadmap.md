@@ -34,7 +34,7 @@ every pull request and push, CodeQL.
 | --- | --- | --- | --- | --- | --- |
 | **CU-1** | `release-gates-only-when-pending` | the release workflow runs the gates only when there is a version to release | — | autonomous | done |
 | **CU-2** | `reuse-tested-tree-on-master` | a push to `master` whose tree a green pull request already tested does not test it again | CU-1 | autonomous | done |
-| **CU-3** | `cache-oasdiff-binary` | CI restores the oasdiff binary from the cache instead of compiling it in every job | CU-2 | autonomous | ready |
+| **CU-3** | `cache-oasdiff-binary` | CI restores the oasdiff binary from the cache instead of compiling it in every job | CU-2 | autonomous | done |
 
 ## Order
 CU-1 is the safest. CU-2 saves the most and changes what `master` CI proves, so it follows with CU-1 in place. CU-3 last:
@@ -68,7 +68,7 @@ after CU-2 fewer jobs compile oasdiff.
 
 ### CU-3: Cached oasdiff binary
 - **Change ID:** `cache-oasdiff-binary`
-- **Status:** ready
+- **Status:** done
 - **Outcome:** the gates jobs restore oasdiff from the Actions cache, keyed by its version, the Go version and the runner OS, and compile it only on a miss.
 - **Saves (estimate):** about 2 min per quiet week, about 80 in a busy one (pull request gates only, after CU-2), and about 27 s off every gates job.
 - **Prerequisites:** CU-2 (same file).
@@ -92,3 +92,4 @@ after CU-2 fewer jobs compile oasdiff.
 ## Done
 - **CU-1** `release-gates-only-when-pending`: the release workflow runs its gates, build and pack only when a version is waiting to be released; archived in `archive/2027-01-02-release-gates-only-when-pending/`
 - **CU-2** `reuse-tested-tree-on-master`: a push to `master` whose tree a green pull request already tested skips the gates and the action self-test; archived in `archive/2027-01-02-reuse-tested-tree-on-master/`
+- **CU-3** `cache-oasdiff-binary`: the gates jobs restore compiled oasdiff from the Actions cache and compile it only on a miss; archived in `archive/2027-01-02-cache-oasdiff-binary/`

@@ -4,42 +4,19 @@
   "mode": "autonomous",
   "main_branch": "master",
   "chat_language": "pl",
-  "updated_at": "2027-01-02T07:53:09Z",
+  "updated_at": "2027-01-02T08:00:06Z",
   "active_roadmap": {
     "slug": "ci-usage",
     "title": "Roadmap ci-usage: fewer CI minutes for the same checks",
     "status": "ready",
     "version": "2",
     "path": "context/foundation/roadmap.md",
-    "done": 2,
+    "done": 3,
     "total": 3,
-    "items": [
-      {
-        "id": "CU-3",
-        "change_id": "cache-oasdiff-binary",
-        "outcome": "CI restores the oasdiff binary from the cache instead of compiling it in every job",
-        "status": "ready",
-        "stage": null,
-        "since": null,
-        "detail": null,
-        "prerequisites": [
-          "CU-2"
-        ],
-        "mode": "autonomous"
-      }
-    ]
+    "items": []
   },
   "queued": [],
-  "open_changes": [
-    {
-      "change_id": "cache-oasdiff-binary",
-      "title": "Cached oasdiff binary",
-      "status": "new",
-      "roadmap_item": "CU-3",
-      "updated": "2027-01-02",
-      "stage": "ready"
-    }
-  ],
+  "open_changes": [],
   "owner_queue": [],
   "owner_queue_pending": [],
   "release_pending": null,
