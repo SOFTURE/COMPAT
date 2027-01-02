@@ -15,7 +15,7 @@ on every queued roadmap, merge on green CI).
 
 Scope: `@softure-ai/skills` ^0.58.0 -> ^0.59.0 (devDependency, lockfile), its pinned version in `roadmap-sync.yml` and
 the `context-doctor` job of `ci.yml`, the managed block in `AGENTS.md`, and `ci-usage.yml`, where the packaged report
-replaces this repository's own script and its test.
+replaces this repository's own script and its test, with the threshold in `context/workflow.json`.
 Out of scope: `context/state.json` (`cloudState: "action"`), the other workflows, releasing, tagging, publishing or
 deploying.
 

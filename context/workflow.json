@@ -10,5 +10,6 @@
   "migrations": null,
   "worktree": { "setup": ["npm ci"], "maxParallel": 4, "cloudState": "action", "syncPush": "token" },
   "release": { "owner": false },
-  "autonomy": {"source": "issues", "merge": "pr", "reports": {"every": 30, "hours": null}}
+  "autonomy": {"source": "issues", "merge": "pr", "reports": {"every": 30, "hours": null}},
+  "ciUsage": { "monthMinutes": 886 }
 }

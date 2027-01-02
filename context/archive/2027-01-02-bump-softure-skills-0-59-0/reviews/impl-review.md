@@ -2,7 +2,7 @@
 
 Verdict: approved.
 
-- Diff: `package.json`, `package-lock.json`, three workflows, the generated block in `AGENTS.md`, the removed
+- Diff: `package.json`, `package-lock.json`, three workflows, `context/workflow.json`, the generated block in `AGENTS.md`, the removed
   `scripts/measure-ci-usage.ts` with its test, and this archive folder. No file under `src/` changed;
   `context/state.json` is not in the diff.
 - Nothing outside `context/archive/` refers to the removed script.
