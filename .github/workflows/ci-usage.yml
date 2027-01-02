@@ -1,63 +1,31 @@
-# Weekly CI usage report: minutes, runs, runners and estimated cost per workflow and job, in the job summary. Above the
-# threshold (billed minutes per 7 days) it also opens an issue, or comments on the one still open.
-# Run it on demand from the Actions tab. @softure-ai/skills has no such report yet (0.58.0); once it ships one
-# (SOFTURE/SKILLS#167), replace this workflow and scripts/measure-ci-usage.ts with it.
 name: ci-usage
 
 on:
   schedule:
-    - cron: "17 5 * * 1"
+    - cron: "17 6 * * 1"  # Mondays, 06:17 UTC
   workflow_dispatch:
-    inputs:
-      days:
-        description: Length of the measured window in days
-        default: "7"
-      threshold:
-        description: Billed minutes per 7 days that count as a finding
-        default: "200"
+
+permissions:
+  actions: read    # workflow runs and their jobs
+  contents: read   # the workflow files, for the likely causes
+  issues: write    # open, update or close the "CI usage above threshold" issue
 
 concurrency:
   group: ci-usage
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  actions: read
-  issues: write # report the finding
-
 jobs:
-  measure:
-    name: measure
-    runs-on: ubuntu-slim # the smallest GitHub-hosted runner
+  ci-usage:
+    runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Measure
-        id: usage
-        env:
-          DAYS: ${{ inputs.days || '7' }}
-          THRESHOLD: ${{ inputs.threshold || '200' }}
-        run: node scripts/measure-ci-usage.ts --days "${DAYS}" --threshold "${THRESHOLD}" --output "${RUNNER_TEMP}/report.md"
-      - name: Report the finding
-        if: steps.usage.outputs.exceeded == 'true'
-        env:
-          MINUTES: ${{ steps.usage.outputs.minutes }}
-          TITLE: CI usage is above the weekly threshold
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          echo "::warning::CI used ${MINUTES} minutes, above the threshold"
-          printf '\nMeasured by %s\n' "${RUN_URL}" >> "${RUNNER_TEMP}/report.md"
-          ISSUES="repos/${GITHUB_REPOSITORY}/issues"
-          OPEN=$(gh api "${ISSUES}?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
-            --jq "[.[] | select(.title == env.TITLE) | .number][0] // empty")
-          if [ -n "${OPEN}" ]; then
-            gh api "${ISSUES}/${OPEN}/comments" -F body=@"${RUNNER_TEMP}/report.md" --silent
-          else
-            gh api "${ISSUES}" -f title="${TITLE}" -F body=@"${RUNNER_TEMP}/report.md" --silent
-          fi
+          fetch-depth: 0     # the history finds each roadmap item's merge commit (the CI estimate, §5.4)
+          filter: blob:none  # commits only; file contents come with the sparse checkout
+          sparse-checkout: |
+            .github
+            context
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: npx --yes --ignore-scripts --package @softure-ai/skills@0.59.0 softure-skills ci-usage --issue

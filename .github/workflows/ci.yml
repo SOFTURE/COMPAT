@@ -85,7 +85,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2  # the merge commit and its base tip: state-written-on-branch reads the pull request's diff
-      - run: npx --yes --ignore-scripts --package @softure-ai/skills@0.58.0 softure-skills doctor
+      - run: npx --yes --ignore-scripts --package @softure-ai/skills@0.59.0 softure-skills doctor
 
   # Runs action.yml from this commit against a throwaway repository whose seed truncates a table (a needs-action
   # finding), with the CLI packed from this commit, so the action and the CLI it runs are tested together.

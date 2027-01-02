@@ -420,7 +420,8 @@ it; the item that needs the fix is `blocked (<repo>#<N>)`.
 **Cockpit issues.** An open issue labelled `cockpit` in this project's repository is the owner's
 word in writing, equal to the same sentence in the main chat: one decision, its scope and any limit
 ("start the queued roadmap payments", "release after the last item", "drop SA-12"). The coordinator acts
-on it like an order in the chat: a roadmap to start goes to a roadmap thread (`--promote`), a release
+on it like an order in the chat: a roadmap to start goes to a roadmap thread (`--promote`; every question that
+asks the owner to start a roadmap states its `ci_estimate` minutes and cost range, WORKFLOW §5.4), a release
 word is recorded where the release rules look for it (the roadmap header's `Release:` order, quoted with
 the issue link), a "no" or "later" is recorded in the roadmap (`## Owner decisions and checks` or the
 item's status). A cockpit issue is also the owner's word for an action this project's rules reserve
